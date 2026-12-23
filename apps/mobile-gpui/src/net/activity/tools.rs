@@ -353,6 +353,32 @@ pub fn output(value: &Value) -> String {
     text
 }
 
+pub fn images(value: &Value) -> usize {
+    let blocks = match value {
+        Value::Array(blocks) => blocks.as_slice(),
+        value => match &value["content"] {
+            Value::Array(blocks) => blocks.as_slice(),
+            _ => std::slice::from_ref(value),
+        },
+    };
+    let image = |block: &&Value| {
+        let source = &block["source"];
+        let mime = if source.is_object() {
+            &source["media_type"]
+        } else {
+            &block["mimeType"]
+        };
+        block["type"] == "image"
+            && (!source.is_object() || source["type"] == "base64")
+            && mime.as_str().is_some_and(|mime| {
+                ["image/png", "image/jpeg", "image/gif", "image/webp"]
+                    .iter()
+                    .any(|known| mime.eq_ignore_ascii_case(known))
+            })
+    };
+    blocks.iter().filter(image).take(8).count()
+}
+
 pub fn file_results(item: &Value) -> String {
     let rows = item["results"].as_array().map_or(&[][..], Vec::as_slice);
     if let [only] = rows

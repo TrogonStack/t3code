@@ -97,6 +97,7 @@ pub struct Access {
     pub read: bool,
     pub operate: bool,
     pub files_read: bool,
+    pub files_write: bool,
     pub git_write: bool,
     pub diagnostics: bool,
     pub settings_write: bool,
@@ -173,6 +174,7 @@ pub enum Command {
     Favicon(favicons::Request),
     ContextFile(Box<context_file::Request>),
     ThreadCall(Box<thread_calls::Request>),
+    Feed(Box<feed::Request>),
     Media(String, media::Request),
     ThreadPeers {
         epoch: u64,
@@ -308,7 +310,7 @@ impl Link {
                 cmd = self.cmds.recv() => match cmd {
                     Err(_) => return Some(Ended::Closed),
                     Ok(Command::Connect(_) | Command::Disconnect) => return Some(Ended::Closed),
-                    Ok(Command::ContextFile(_)|Command::Media(..))=>{},
+                    Ok(Command::ContextFile(_)|Command::Feed(_)|Command::Media(..))=>{},
                     Ok(Command::ThreadPeers { .. } | Command::Queue(_) | Command::ComposerSearch(_) | Command::ThreadCall(_))=>{},
                     Ok(Command::Send {..}) => self.emit(Update::Sent(Err("Connection lost. Check the thread before retrying.".into()))).await,
                     Ok(Command::DraftUploads(_) | Command::Visit(_) | Command::Favicon(_) | Command::Scheduled(_) | Command::RefreshEnvironment {..} | Command::Search {..} | Command::Usage {..} | Command::Limits {..}) => {}
@@ -593,6 +595,7 @@ async fn permissions(client: &reqwest::Client, base: &str, token: &str, epoch: u
         read: compose::may_read(&session),
         operate: compose::may_operate(&session),
         files_read: compose::granted(&session, "filesystem:read"),
+        files_write: compose::granted(&session, "filesystem:write"),
         git_write: compose::granted(&session, "source-control:write"),
         diagnostics: compose::may_read_diagnostics(&session),
         settings_write: compose::granted(&session, "settings:write"),
@@ -653,6 +656,7 @@ pub(crate) mod context_file;
 pub(crate) mod context_usage;
 pub(crate) mod draft_files;
 pub(crate) mod favicons;
+pub(crate) mod feed;
 pub(crate) mod host_pressure;
 pub(crate) mod inspect;
 pub(crate) mod lifecycle;
@@ -660,6 +664,7 @@ pub(crate) mod model_settings;
 pub(crate) mod notices;
 pub(crate) mod queue;
 pub(crate) mod requests;
+pub(crate) mod subagents;
 mod t3_tools;
 pub(crate) mod thread_actions;
 pub(crate) mod thread_calls;
@@ -1218,6 +1223,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mut clipboard = context_file::Calls::default();
     let mut thread_calls = thread_calls::Calls::new(base, token);
     let mut notices = notices::Watch::default();
+    let mut feed = feed::Calls::default();
     if access.read {
         let (id, frame) = match rpc.request::<SubscribeShell>(&SubscribeShellPayload::default()) {
             Ok(request) => request,
@@ -1334,7 +1340,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         for id in thread_calls.expire(Instant::now()) {
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await{return Ended::Stop(error.to_string());}
                         }
-                        for id in clipboard.expire() {
+                        for id in clipboard.expire().into_iter().chain(feed.expire(std::time::Instant::now())) {
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await{return Ended::Stop(error.to_string());}
                         }
                         for (id, reply) in icons.expire(Instant::now()) {
@@ -1449,6 +1455,9 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         }
                         Ok(Command::ThreadCall(request)) => {
                             if let Some(frame)=thread_calls.start(&mut rpc,access,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
+                        }
+                        Ok(Command::Feed(request)) => {
+                            if let Some(frame)=feed.start(&mut rpc,access,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
                         }
                         Ok(Command::ThreadPeers{epoch,reply}) => {
                             if access.epoch==epoch && calls.offers_links(access)
@@ -1736,7 +1745,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                     continue;
                                 }
                                 if icons.receive(&event) || thread_calls.receive(&event) || notices.receive(&event) { continue; }
-                                if clipboard.receive(&event,base) {continue;}
+                                if clipboard.receive(&event,base) || feed.receive(&event) {continue;}
                                 if calls.upload.receive(&event,base,link,access.epoch) || calls.edit_upload.receive(&event,base,link,access.epoch){continue;}
                                 if let Some(reply)=inspector.receive(&event,&shell){link.emit(Update::Inspect(reply)).await;continue;}
                                 if let Some(reply)=archive.receive(&event,&shell){link.emit(Update::Archive(reply)).await;continue;}

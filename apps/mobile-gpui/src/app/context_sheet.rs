@@ -58,6 +58,8 @@ pub(super) enum Part {
     Link(String, String),
     Quote(quotes::Quoted),
     Group(Vec<Part>),
+    Setup,
+    SignIn,
 }
 
 pub(super) struct Code {
@@ -67,9 +69,11 @@ pub(super) struct Code {
     scroll: ScrollHandle,
 }
 
+/// A note on a part of a change, with the lines it is about.
 pub(super) struct Comment {
     path: String,
-    about: String,
+    section: String,
+    range: String,
     text: String,
     blocks: Rc<[transcript::Block]>,
     diff: Option<Diff>,
@@ -87,6 +91,41 @@ impl Code {
             lines,
             syntax: Source::default(),
             scroll: ScrollHandle::new(),
+        }
+    }
+}
+
+impl Comment {
+    pub(super) fn new(
+        [path, section, range, text]: [String; 4],
+        patch: &str,
+        language: Option<&str>,
+    ) -> Self {
+        let changes = language.is_none_or(|language| language == "diff");
+        let lines = changes.then(|| code::diff(patch)).flatten();
+        let diff = match lines {
+            Some(lines) => {
+                let shown = lines.iter().map(|line| match line.kind {
+                    Kind::Hunk => "",
+                    _ => &line.text,
+                });
+                let source = shown.collect::<Vec<_>>().join("\n");
+                Some(Diff::Lines(Code::new(source, lines)))
+            }
+            None if patch.trim().is_empty() => None,
+            None => {
+                let language = language.unwrap_or("diff").to_owned();
+                let patch = patch.trim_end_matches('\n').to_owned();
+                Some(Diff::Plain(language, patch, Source::default()))
+            }
+        };
+        Self {
+            path,
+            section,
+            range,
+            blocks: transcript::blocks(&text),
+            text,
+            diff,
         }
     }
 }
@@ -161,6 +200,20 @@ impl App {
         self.present_context(title.into(), self.context_parts(record), window, cx);
     }
 
+    pub(super) fn open_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.local("Worktree setup");
+        self.present_context(title.into(), vec![Part::Setup], window, cx);
+    }
+
+    pub(super) fn show_sign_in(
+        &mut self,
+        title: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.present_context(title.into(), vec![Part::SignIn], window, cx);
+    }
+
     pub(super) fn present_context(
         &mut self,
         title: SharedString,
@@ -195,7 +248,6 @@ impl App {
 
     /// Closes the sheet without saving what was changed in it.
     pub(super) fn drop_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.dismiss_virtual_keyboard();
         window.blur(cx);
         self.glide_context(Stop::Closed, window, cx);
     }
@@ -235,6 +287,10 @@ impl App {
         let from = sheet.lift(target(sheet.stop, sizes), now);
         sheet.stop = stop;
         sheet.touch = None;
+        if stop == Stop::Closed {
+            self.sign_ins.close();
+            window.dismiss_virtual_keyboard();
+        }
         sheet.glide = (!still).then_some((now, from));
         if still && stop == Stop::Closed {
             self.media.context = None;
@@ -440,46 +496,12 @@ impl App {
             ));
         }
         if !text(&record["sectionId"]).starts_with("pull-request:") {
-            let range = text(&record["rangeLabel"]);
-            let line = |text: &str| {
-                let digits = text.trim_start_matches(['+', '-']).trim_start_matches('L');
-                !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-            };
-            let range = match range.split_once(" to ") {
-                Some((start, end)) if line(start) && line(end) => self
-                    .local("{start} to {end}")
-                    .replace("{start}", start)
-                    .replace("{end}", end),
-                _ => range,
-            };
-            let patch = text(&record["diff"]);
-            let language = record["fenceLanguage"].as_str();
-            let changes = language.is_none_or(|language| language == "diff");
-            let lines = changes.then(|| code::diff(&patch)).flatten();
-            let diff = match lines {
-                Some(lines) => {
-                    let shown = lines.iter().map(|line| match line.kind {
-                        Kind::Hunk => "",
-                        _ => &line.text,
-                    });
-                    let source = shown.collect::<Vec<_>>().join("\n");
-                    Some(Diff::Lines(Code::new(source, lines)))
-                }
-                None if patch.trim().is_empty() => None,
-                None => {
-                    let language = language.unwrap_or("diff").to_owned();
-                    let patch = patch.trim_end_matches('\n').to_owned();
-                    Some(Diff::Plain(language, patch, Source::default()))
-                }
-            };
-            let words = text(&record["text"]);
-            parts.push(Part::Comment(Comment {
-                path: text(&record["filePath"]),
-                about: format!("{} · {range}", text(&record["sectionTitle"])),
-                blocks: transcript::blocks(&words),
-                text: words,
-                diff,
-            }));
+            let words = ["filePath", "sectionTitle", "rangeLabel", "text"];
+            parts.push(Part::Comment(Comment::new(
+                words.map(|key| text(&record[key])),
+                &text(&record["diff"]),
+                record["fenceLanguage"].as_str(),
+            )));
         }
         let url = text(&pull["url"]);
         let scheme = url
@@ -601,7 +623,7 @@ impl App {
         cx: &Context<Self>,
     ) -> AnyElement {
         let prefs = &self.settings.prefs.appearance;
-        let (p, mono, light) = (prefs.palette(), prefs.mono(), prefs.is_light());
+        let (p, mono) = (prefs.palette(), prefs.mono());
         let sized = |text: f32, line: f32| {
             div()
                 .min_w_0()
@@ -623,6 +645,8 @@ impl App {
         };
         match part {
             Part::Quote(quoted) => self.quote_part(quoted, s, cx),
+            Part::Setup => self.setup_details(s, cx).into_any_element(),
+            Part::SignIn => self.sign_in_form(s, window, cx).into_any_element(),
             Part::Note(text) => sized(14., 19.)
                 .text_color(rgb(p.muted))
                 .child(text.clone())
@@ -659,7 +683,7 @@ impl App {
             .into_any_element(),
             Part::Code(name, path, code) => {
                 let rows = code.lines.len() as f32;
-                let body = self.code_lines(code, path, id, s, window, cx);
+                let body = self.code_lines(code, path, id, s, cx);
                 let body = div()
                     .h(px((rows * CODE_ROW + 36.).clamp(100., 260.) * s))
                     .rounded(px(10.5 * s))
@@ -706,83 +730,119 @@ impl App {
                     .into_any_element()
             }
             Part::Comment(comment) => {
-                let side = 10.5 * s;
-                let head = div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7. * s))
-                    .px(px(side))
-                    .py(px(7. * s))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(21. * s))
-                            .rounded(px(7. * s))
-                            .bg(rgb(p.subtle))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(icons::feed("doc.text", 13. * s, p.muted)),
-                    )
-                    .child(
-                        sized(13., 17.)
-                            .flex_1()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_family(mono)
-                                    .child(comment.path.clone()),
-                            )
-                            .child(div().text_color(rgb(p.muted)).child(comment.about.clone())),
-                    );
-                let ruled = || div().border_t_1().border_color(rgb(p.line));
-                let words = (!comment.text.is_empty()).then(|| {
-                    let row = SharedString::from("context");
-                    let width = width - 2. * side - 2.;
-                    let body = transcript::message(&comment.blocks, self, &row, false, width, cx);
-                    let size = self.settings.prefs.appearance.text_size();
-                    selectable(
-                        ruled().p(px(side)).text_size(px(size)).child(body),
-                        &comment.text,
-                    )
-                });
-                let diff = comment.diff.as_ref().map(|diff| match diff {
-                    Diff::Lines(code) => {
-                        let rows = code.lines.len() as f32;
-                        ruled()
-                            .h(px((rows * CODE_ROW + 6.).clamp(48., 360.) * s))
-                            .child(self.code_lines(code, &comment.path, id, s, window, cx))
-                    }
-                    Diff::Plain(language, text, syntax) => ruled().bg(rgb(p.code_bg)).child(
-                        div()
-                            .id(SharedString::from(format!("context-plain-{id}")))
-                            .flex()
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .p(px(10. * s))
-                                    .whitespace_nowrap()
-                                    .font_family(mono)
-                                    .text_size(px(12. * s))
-                                    .line_height(px(CODE_ROW * s))
-                                    .child(syntax.highlight(language, text.clone(), light, cx)),
-                            ),
-                    ),
-                });
-                div()
-                    .rounded(px(16. * s))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .bg(rgb(p.card))
-                    .overflow_hidden()
-                    .child(head)
-                    .children(words)
-                    .children(diff)
+                let row = SharedString::from("context");
+                self.comment_card(comment, id, &row, false, (s, width), cx)
                     .into_any_element()
             }
         }
+    }
+
+    fn comment_range(&self, range: &str) -> String {
+        let line = |text: &str| {
+            let digits = text.trim_start_matches(['+', '-']).trim_start_matches('L');
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        };
+        match range.split_once(" to ") {
+            Some((start, end)) if line(start) && line(end) => self
+                .local("{start} to {end}")
+                .replace("{start}", start)
+                .replace("{end}", end),
+            _ => range.to_owned(),
+        }
+    }
+
+    pub(super) fn comment_card(
+        &mut self,
+        comment: &Comment,
+        id: &str,
+        row: &SharedString,
+        user: bool,
+        (s, width): (f32, f32),
+        cx: &Context<Self>,
+    ) -> Div {
+        let prefs = &self.settings.prefs.appearance;
+        let (p, mono, light) = (prefs.palette(), prefs.mono(), prefs.is_light());
+        let about = format!(
+            "{} · {}",
+            comment.section,
+            self.comment_range(&comment.range)
+        );
+        let side = 10.5 * s;
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(7. * s))
+            .px(px(side))
+            .py(px(7. * s))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(21. * s))
+                    .rounded(px(7. * s))
+                    .bg(rgb(p.subtle))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icons::feed("doc.text", 13. * s, p.muted)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13. * s))
+                    .line_height(px(17. * s))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(mono)
+                            .child(comment.path.clone()),
+                    )
+                    .child(div().text_color(rgb(p.muted)).child(about)),
+            );
+        let ruled = || div().border_t_1().border_color(rgb(p.line));
+        let words = (!comment.text.is_empty()).then(|| {
+            let width = width - 2. * side - 2.;
+            let body = transcript::message(&comment.blocks, self, row, user, width, cx);
+            let size = self.settings.prefs.appearance.text_size();
+            selectable(
+                ruled().p(px(side)).text_size(px(size)).child(body),
+                &comment.text,
+            )
+        });
+        let diff = comment.diff.as_ref().map(|diff| match diff {
+            Diff::Lines(code) => {
+                let rows = code.lines.len() as f32;
+                ruled()
+                    .h(px((rows * CODE_ROW + 6.).clamp(48., 360.) * s))
+                    .child(self.code_lines(code, &comment.path, id, s, cx))
+            }
+            Diff::Plain(language, text, syntax) => ruled().bg(rgb(p.code_bg)).child(
+                div()
+                    .id(SharedString::from(format!("context-plain-{id}")))
+                    .flex()
+                    .overflow_x_scroll()
+                    .restrict_scroll_to_axis()
+                    .child(
+                        div()
+                            .flex_none()
+                            .p(px(10. * s))
+                            .whitespace_nowrap()
+                            .font_family(mono)
+                            .text_size(px(12. * s))
+                            .line_height(px(CODE_ROW * s))
+                            .child(syntax.highlight(language, text.clone(), light, cx)),
+                    ),
+            ),
+        });
+        div()
+            .rounded(px(16. * s))
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.card))
+            .overflow_hidden()
+            .child(head)
+            .children(words)
+            .children(diff)
     }
 
     /// Code with line numbers that stay in place when long lines scroll.
@@ -792,7 +852,6 @@ impl App {
         path: &str,
         id: &str,
         s: f32,
-        window: &mut Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let prefs = &self.settings.prefs.appearance;
@@ -859,32 +918,43 @@ impl App {
         )
         .absolute()
         .size_full();
+        let marks: Vec<_> = code
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| !line.changed.is_empty())
+            .filter_map(|(at, line)| {
+                let text = SharedString::from(line.text.clone());
+                Some((at, text, line.changed.clone(), bar(line.kind)?))
+            })
+            .collect();
         let font = gpui::font(mono);
-        let mut marks = vec![];
-        for (at, line) in code.lines.iter().enumerate() {
-            let Some(color) = bar(line.kind).filter(|_| !line.changed.is_empty()) else {
-                continue;
-            };
-            let run = gpui::TextRun {
-                len: line.text.len(),
-                font: font.clone(),
-                ..Default::default()
-            };
-            let shaped = window
-                .text_system()
-                .layout_line(&line.text, px(12. * s), &[run], None);
-            marks.extend(line.changed.iter().map(|range| {
-                let start = shaped.x_for_index(range.start);
-                div()
-                    .absolute()
-                    .top(px(at as f32 * row + (row - 14.3 * s) / 2.))
-                    .left(px(3.5 * s) + start)
-                    .w(shaped.x_for_index(range.end) - start)
-                    .h(px(14.3 * s))
-                    .rounded(px(3. * s))
-                    .bg(appearance::tint(color, 0.28))
-            }));
-        }
+        let marks = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                for (at, text, changed, color) in marks {
+                    let run = gpui::TextRun {
+                        len: text.len(),
+                        font: font.clone(),
+                        ..Default::default()
+                    };
+                    let system = window.text_system().clone();
+                    let shaped = system.layout_line(&text, px(12. * s), &[run], None);
+                    for range in changed {
+                        let start = shaped.x_for_index(range.start);
+                        let top = at as f32 * row + (row - 14.3 * s) / 2.;
+                        let place = Bounds::new(
+                            bounds.origin + point(px(3.5 * s) + start, px(top)),
+                            size(shaped.x_for_index(range.end) - start, px(14.3 * s)),
+                        );
+                        let mark = fill(place, appearance::tint(color, 0.28));
+                        window.paint_quad(mark.corner_radii(px(3. * s)));
+                    }
+                }
+            },
+        )
+        .absolute()
+        .size_full();
         let hunks = code
             .lines
             .iter()
@@ -918,7 +988,7 @@ impl App {
                     .font_family(mono)
                     .text_size(px(12. * s))
                     .line_height(px(row))
-                    .children(marks)
+                    .child(marks)
                     .child(code.syntax.highlight(path, code.source.clone(), light, cx))
                     .children(hunks),
             );

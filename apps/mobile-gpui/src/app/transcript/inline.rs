@@ -1,9 +1,9 @@
 use super::{Style, links::Mark};
 use gpui::{
     App, AvailableSpace, Bounds, Element, ElementId, FontStyle, FontWeight, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseDownEvent, MouseUpEvent,
-    Pixels, Point, RenderImage, ShapedLine, SharedString, StrikethroughStyle, TextAlign, TextRun,
-    TextStyle, TruncateFrom, Window, accesskit, point, px, size,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, LongPressEvent, MouseDownEvent,
+    MouseUpEvent, Pixels, Point, RenderImage, ShapedLine, SharedString, StrikethroughStyle,
+    TextAlign, TextRun, TextStyle, TruncateFrom, Window, accesskit, point, px, size,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -34,6 +34,7 @@ pub(super) struct Flow {
 }
 
 type Follow = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+type Hold = Rc<dyn Fn(&str, Bounds<Pixels>, &mut Window, &mut App) -> bool>;
 
 struct Source {
     text: SharedString,
@@ -41,6 +42,7 @@ struct Source {
     links: Vec<(Range<usize>, String)>,
     mono: SharedString,
     follow: Follow,
+    hold: Hold,
 }
 
 struct Laid {
@@ -365,6 +367,7 @@ impl Flow {
         links: Vec<(Range<usize>, String)>,
         mono: &'static str,
         follow: Follow,
+        hold: Hold,
     ) -> Self {
         Self {
             source: Rc::new(Source {
@@ -373,6 +376,7 @@ impl Flow {
                 links,
                 mono: mono.into(),
                 follow,
+                hold,
             }),
             laid: Rc::default(),
         }
@@ -541,11 +545,14 @@ fn follow_links(
     window: &mut Window,
 ) {
     let areas = Rc::new(areas);
-    let at = move |position: Point<Pixels>| {
+    let find = move |position: Point<Pixels>| {
         areas
             .iter()
-            .find_map(|(area, link)| area.contains(&position).then_some(*link))
+            .find(|(area, _)| area.contains(&position))
+            .copied()
     };
+    let on = find.clone();
+    let at = move |position: Point<Pixels>| on(position).map(|(_, link)| link);
     // A tap presses and releases within one frame, so both are heard from the start.
     window.with_element_state::<Rc<Cell<Option<usize>>>, _>(id, |pressed, window| {
         let pressed = pressed.unwrap_or_default();
@@ -553,6 +560,21 @@ fn follow_links(
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
             if phase == gpui::DispatchPhase::Bubble && over.is_hovered(window) {
                 held.set(on(event.position));
+            }
+        });
+        let (held, over, own) = (pressed.clone(), hitbox.clone(), source.clone());
+        window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+            // The row around the text also answers to a hold, so the link has to hear it first.
+            if phase == gpui::DispatchPhase::Capture
+                && event.phase == gpui::TouchPhase::Started
+                && over.is_hovered_at(event.start_position, window)
+                && let Some((area, link)) = find(event.start_position)
+                && let Some((_, url)) = own.links.get(link)
+                && (own.hold)(url, area, window, cx)
+            {
+                held.take();
+                window.prevent_default();
+                cx.stop_propagation();
             }
         });
         let (held, source) = (pressed.clone(), source.clone());

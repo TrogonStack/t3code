@@ -539,7 +539,7 @@ impl App {
                     p,
                 );
                 rows.push(another.when(!busy, |row| {
-                    row.on_click(cx.listener(|app, _, _, cx| app.choose_link(Choice::Address, cx)))
+                    row.on_click(cx.listener(|app, _, _, cx| app.choose_environment(Choice::Address, cx)))
                 }));
                 sheet.child(section(self.local("Machine"), rows, p))
             })
@@ -618,7 +618,7 @@ impl App {
         (heading, sheet)
     }
 
-    fn choose_link(&mut self, choice: Choice, cx: &mut Context<Self>) {
+    fn choose_environment(&mut self, choice: Choice, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.panels.link {
             form.choice = Some(choice);
             form.error = None;
@@ -659,7 +659,9 @@ impl App {
             p,
         )
         .when(!busy, |row| {
-            row.on_click(cx.listener(move |app, _, _, cx| app.choose_link(choice.clone(), cx)))
+            row.on_click(
+                cx.listener(move |app, _, _, cx| app.choose_environment(choice.clone(), cx)),
+            )
         })
     }
 }

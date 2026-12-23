@@ -92,7 +92,7 @@ impl Inline {
     }
 }
 
-fn geometry(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<[f32; 8]> {
+pub(super) fn geometry(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Option<[f32; 8]> {
     let visible = bounds.intersect(&mask);
     (visible.size.width > px(0.) && visible.size.height > px(0.)).then(|| {
         [

@@ -96,7 +96,7 @@ fn rows(case: Case) -> Vec<String> {
                     status: status.into(),
                     started_ms: Some(BASE),
                     completed_ms: done.then_some(BASE + 4_700),
-                    waiting: false,
+                    ..Default::default()
                 },
             )
         })
@@ -107,6 +107,8 @@ fn rows(case: Case) -> Vec<String> {
         entries: &entries,
         extras: &extras,
         runs: &runs,
+        agents: &HashMap::new(),
+        providers: &[],
         tools: case.tools,
         open: &case.open.iter().map(|id| (*id).to_owned()).collect(),
         since,
@@ -122,16 +124,67 @@ fn rows(case: Case) -> Vec<String> {
             Row::Fold { label, .. } | Row::Group { label, .. } | Row::Step { label, .. } => label,
             Row::Details(items) => format!("{} details", items.len()),
             Row::Thinking(label) => label,
-            Row::Divider(item) | Row::Question(item) | Row::Notice(item) => {
+            Row::Mark(mark) => match mark {
+                Mark::Switch(label) | Mark::Compaction { label, .. } => label,
+                Mark::Fresh => "new session".into(),
+                Mark::Moved(from) => format!("moved from {from:?}"),
+                Mark::Handoff { .. } => "handoff".into(),
+            },
+            Row::Question(item) | Row::Notice(item) | Row::Plan(item) => {
                 item.activity.label.clone()
             }
             Row::Agents(items) => format!("{} agents", items.len()),
             Row::Sent => "sent".into(),
+            Row::Setup(_) => "setup".into(),
             Row::Render => "render".into(),
+            Row::Images(images) => images
+                .iter()
+                .map(|(path, pending)| format!("{path}{}", if *pending { "…" } else { "" }))
+                .collect::<Vec<_>>()
+                .join(", "),
         };
         format!("{} | {says}", shown.entry.id)
     })
     .collect()
+}
+
+#[test]
+fn a_compact_command_becomes_the_line_of_its_compaction() {
+    let command = |id| {
+        let item = work(id, "user_message", json!({"idleCompaction":"onReturn"}));
+        with(item, "id", COMPACT)
+    };
+    let compacted = json!({"id":"c","type":"compaction","status":"completed",
+        "beforeTokenCount":128_000,"afterTokenCount":1200});
+    assert_eq!(
+        rows(Case {
+            items: vec![command("u"), compacted],
+            run: Some(("run", "completed")),
+            ..Default::default()
+        }),
+        ["c | Context compacted before sending 128K → 1.20K tokens"]
+    );
+    assert_eq!(
+        rows(Case {
+            items: vec![command("u")],
+            run: Some(("run", "running")),
+            ..Default::default()
+        }),
+        ["/compact | Compacting…"]
+    );
+    let arrived = work(
+        "m",
+        "user_message",
+        json!({"freshContext":true,
+        "messageId":"thread:import:0a9f:continue","linkedSender":{"environmentId":"mini"}}),
+    );
+    assert_eq!(
+        rows(Case {
+            items: vec![arrived],
+            ..Default::default()
+        }),
+        ["fresh:m | new session", "m | moved from Some(\"mini\")"]
+    );
 }
 
 #[test]
@@ -336,4 +389,26 @@ fn durations_read_like_the_original() {
     ] {
         assert_eq!(duration(ms), text);
     }
+}
+
+#[test]
+fn viewed_pictures_follow_their_group_once_each() {
+    let picture = |id, path: &str| with(read(id), "viewedImagePath", path);
+    assert_eq!(
+        rows(Case {
+            items: vec![
+                user("u"),
+                picture("a", "/shot.png"),
+                picture("b", "/shot.png"),
+                with(picture("c", "/lost.png"), "status", "failed"),
+                with(picture("d", "/next.png"), "status", "running"),
+                read("e"),
+            ],
+            run: Some(("r", "running")),
+            ..Case::default()
+        })
+        .last()
+        .unwrap(),
+        "viewed-images:a | /shot.png, /next.png…"
+    );
 }

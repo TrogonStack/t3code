@@ -35,6 +35,7 @@ mod usage_limits;
 mod wire;
 
 mod app;
+mod catalog;
 mod compose;
 mod composer_context;
 mod composer_pull_requests;
@@ -56,6 +57,7 @@ mod saved_usage;
 mod scheduled;
 mod search;
 mod shell_model;
+mod skills;
 mod snooze;
 mod thread_controls;
 mod thread_features;

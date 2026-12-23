@@ -41,7 +41,7 @@ impl Source {
         }
     }
 
-    fn id(&self) -> String {
+    pub(super) fn id(&self) -> String {
         match self {
             Self::Sent(file) => file.id.clone(),
             Self::Waiting(file) => media::waiting_key(&file.name, file.size),
@@ -53,7 +53,11 @@ impl Source {
     }
 
     pub(super) fn is_pictorial(&self) -> bool {
-        self.mime().starts_with("image/") || self.is_video()
+        self.is_known() && (self.mime().starts_with("image/") || self.is_video())
+    }
+
+    fn is_known(&self) -> bool {
+        !matches!(self, Self::Sent(file) if !file.known)
     }
 
     fn describe(&self, unknown: String) -> String {
@@ -92,6 +96,10 @@ pub(super) fn readable_size(bytes: u64) -> String {
     } else {
         format!("{:.1} MB", bytes as f64 / (1024. * 1024.))
     }
+}
+
+fn audio_detail(pattern: &str, size: u64) -> String {
+    pattern.replace("{size}", &readable_size(size))
 }
 
 /// Left, top, width and height of each picture, and the height of them all.
@@ -257,13 +265,11 @@ impl App {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.settings.prefs.appearance.palette();
-        let video = file.is_video();
-        let natural = self.media.size(&file.id()).filter(|_| !video);
+        if file.is_video() {
+            return self.video(file, place, cx);
+        }
+        let natural = self.media.size(&file.id());
         let (width, height, radius, fit) = match place {
-            Place::Above(most) if video => {
-                let width = most.min(320.);
-                (width, width * 9. / 16., ROUND, ObjectFit::Contain)
-            }
             Place::Above(most) => {
                 let (width, height) = match natural {
                     Some((wide, high)) => {
@@ -274,60 +280,46 @@ impl App {
                 };
                 (width, height, ROUND, ObjectFit::Contain)
             }
-            Place::Reply(most) if video => {
-                let width = most.min(224.);
-                (width, width * 9. / 16., 14., ObjectFit::Contain)
-            }
-            Place::Inside(width) if video => (width, width * 9. / 16., 14., ObjectFit::Contain),
             Place::Reply(width) => (width, width / UNKNOWN, 18., ObjectFit::Cover),
             Place::Inside(width) => (width, width / UNKNOWN, 14., ObjectFit::Cover),
         };
-        let name = file.name().to_owned();
         let tile = self.picture(file, row, [radius; 4], fit, place, cx);
         div()
             .flex_none()
             .relative()
             .w(px(width))
             .h(px(height))
-            .child(tile.size_full().when(video, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .size(px(42.))
-                                .rounded_full()
-                                .bg(tint(0, 0.6))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icons::composer_action("play.fill", 28., 0xffffff)),
-                        ),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .right(px(GAP))
-                        .bottom(px(GAP))
-                        .max_w(px(width * 0.75))
-                        .px(px(7.))
-                        .py(px(3.5))
-                        .rounded(px(3.5))
-                        .bg(tint(0, 0.6))
-                        .text_size(px(13.))
-                        .line_height(px(17.))
-                        .text_color(rgb(0xffffff))
-                        .truncate()
-                        .child(name),
-                )
-            }))
+            .child(tile.size_full())
             .when(matches!(place, Place::Above(_)), |d| {
                 d.child(outline(radius, p))
             })
+    }
+
+    fn video(&mut self, file: Source, place: Place, cx: &Context<Self>) -> Div {
+        let (width, radius) = match place {
+            Place::Above(most) => (most.min(320.), ROUND),
+            Place::Reply(most) => (most.min(224.), 14.),
+            Place::Inside(width) => (width, 14.),
+        };
+        let (poster, target) = match &file {
+            Source::Sent(file) => (
+                self.thumbnail(file, cx),
+                Some(link_menu::Target::Sent(file.clone())),
+            ),
+            Source::Waiting(file) => (self.waiting_thumbnail(file, cx), None),
+        };
+        let name = file.name().to_owned();
+        self.video_tile(
+            clips::Tile {
+                clip: clips::Clip::File(file),
+                name,
+                width,
+                radius,
+                poster,
+                target,
+            },
+            cx,
+        )
     }
 
     fn picture(
@@ -345,17 +337,15 @@ impl App {
             Source::Waiting(file) => self.waiting_thumbnail(file, cx),
         };
         let key = file.id();
-        let video = file.is_video();
         let label = self.local("Open {name}").replace("{name}", file.name());
         let failed = self.media.failed(&key);
         let loading = self.media.opens(&key) || (image.is_none() && self.media.loads(&key));
-        let ink = if video { 0xffffff } else { p.muted };
+        let ink = p.muted;
         let backdrop = match place {
-            _ if video => rgb(0),
             Place::Reply(_) => rgb(p.subtle_strong),
             _ => tint(p.bubble_text, 0.15),
         };
-        let blank = image.is_none() && !loading && !video;
+        let blank = image.is_none() && !loading;
         let selector = format!("view-attachment-{key}");
         let row = row.clone();
         rounded(div(), corners)
@@ -410,93 +400,32 @@ impl App {
     /// `alone` cards stand outside of a bubble and offer to save the file.
     fn file_card(&self, file: Source, row: &SharedString, alone: bool, cx: &Context<Self>) -> Div {
         let p = self.settings.prefs.appearance.palette();
+        if !file.is_known() {
+            return self.unknown_file(&file);
+        }
         let key = file.id();
-        let (busy, failed) = (self.media.opens(&key), self.media.failed(&key));
-        let selector = format!("view-attachment-{key}");
+        let busy = self.media.opens(&key);
+        let audio = clips::Kind::of(file.name(), file.mime()) == Some(clips::Kind::Audio);
         let name = file.name().to_owned();
-        let detail = if failed {
-            self.local("Retry")
+        let detail = if audio {
+            audio_detail(&self.local("Audio · {size}"), file.size())
         } else {
             file.describe(self.local("File"))
         };
-        let icon = transcript::file_icon(&name);
         let download = self.local("Download {name}").replace("{name}", &name);
-        let (open, save, row) = (file.clone(), file, row.clone());
-        div()
-            .w(px(280.))
-            .max_w_full()
-            .rounded(px(10.5))
-            .border_1()
-            .border_color(rgb(p.line))
-            .bg(rgb(p.card))
-            .text_color(rgb(p.text))
+        let (open, save, row) = (file.clone(), file.clone(), row.clone());
+        let held = file.clone();
+        let app = cx.weak_entity();
+        let head = div()
             .flex()
             .items_center()
             .child(
-                div()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .role(gpui::Role::Button)
-                    .aria_label(self.local("Open {name}").replace("{name}", &name))
-                    .flex_1()
-                    .min_w_0()
-                    .p(px(10.5))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.5))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(35.))
-                            .h(px(42.))
-                            .rounded(px(7.))
-                            .bg(rgb(p.subtle))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .map(|d| {
-                                if busy {
-                                    d.child(self.spinner(20., p.muted, cx))
-                                } else {
-                                    d.children(icon.map(|icon| gpui::img(icon).size(px(26.))))
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.5))
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .line_height(px(19.))
-                                    .font_weight(crate::MEDIUM)
-                                    .line_clamp(2)
-                                    .text_ellipsis()
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .line_height(px(17.))
-                                    .text_color(rgb(if failed { p.danger } else { p.muted }))
-                                    .truncate()
-                                    .child(detail),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .child(icons::feed("chevron.right", 12., p.muted)),
-                    )
+                self.file_head(key.clone(), name, detail, busy, cx)
                     .on_click(cx.listener(move |app, _, window, cx| {
                         app.open_source(&open, &row, window, cx);
                     })),
             )
-            .when(alone, |d| {
+            .when(alone && !audio, |d| {
                 d.child(
                     div()
                         .id(SharedString::from(format!("save-attachment-{key}")))
@@ -515,7 +444,118 @@ impl App {
                             app.share_source(&save, window, cx);
                         })),
                 )
-            })
+            });
+        let head = link_menu::on_hold_first(head, move |_, window, cx| {
+            app.update(cx, |app, cx| app.share_source(&held, window, cx))
+                .is_ok()
+        });
+        self.file_frame().child(head).when(audio, |d| {
+            d.child(self.audio_controls(clips::Clip::File(file), cx))
+        })
+    }
+
+    pub(super) fn file_frame(&self) -> Div {
+        let p = self.settings.prefs.appearance.palette();
+        div()
+            .w(px(280.))
+            .max_w_full()
+            .rounded(px(10.5))
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.card))
+            .text_color(rgb(p.text))
+    }
+
+    /// The part of a file's card that names the file and opens it.
+    pub(super) fn file_head(
+        &self,
+        key: String,
+        name: String,
+        detail: String,
+        busy: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.settings.prefs.appearance.palette();
+        let selector = format!("view-attachment-{key}");
+        let icon = transcript::file_icon(&name);
+        let text = |size: f32, line: f32| {
+            div()
+                .text_size(px(size))
+                .line_height(px(line))
+                .text_ellipsis()
+        };
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(gpui::Role::Button)
+            .aria_label(self.local("Open {name}").replace("{name}", &name))
+            .flex_1()
+            .min_w_0()
+            .p(px(10.5))
+            .flex()
+            .items_center()
+            .gap(px(10.5))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(35.))
+                    .h(px(42.))
+                    .rounded(px(7.))
+                    .bg(rgb(p.subtle))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .map(|d| {
+                        if busy {
+                            d.child(self.spinner(20., p.muted, cx))
+                        } else {
+                            d.children(icon.map(|icon| gpui::img(icon).size(px(26.))))
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.5))
+                    .child(
+                        text(14., 19.)
+                            .font_weight(crate::MEDIUM)
+                            .line_clamp(2)
+                            .child(name),
+                    )
+                    .child(
+                        text(13., 17.)
+                            .text_color(rgb(p.muted))
+                            .truncate()
+                            .child(detail),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .child(icons::feed("chevron.right", 12., p.muted)),
+            )
+    }
+
+    fn unknown_file(&self, file: &Source) -> Div {
+        div()
+            .py(px(3.5))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .children(transcript::file_icon(file.name()).map(|icon| gpui::img(icon).size(px(16.))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(14.))
+                    .line_height(px(19.))
+                    .truncate()
+                    .child(file.name().to_owned()),
+            )
     }
 }
 

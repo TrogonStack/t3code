@@ -1,7 +1,7 @@
 //! The one line that stands for a group of steps, and its symbol.
 
 use super::turns::Step;
-use crate::net::activity::Kind;
+use crate::net::activity::{Kind, Logo};
 use std::collections::HashSet;
 
 struct Part<'a, 'b> {
@@ -21,6 +21,29 @@ fn told<'a, 'b>(steps: &'b [Step<'a>]) -> Vec<&'b Step<'a>> {
         .filter(|step| step.activity.kind != Kind::Approval)
         .collect();
     if asked.is_empty() { acts } else { asked }
+}
+
+/// The logo of the integration that a group used, or else of its latest call that has one.
+pub fn logo(steps: &[Step], latest: &Step) -> Option<Logo> {
+    let own = steps.iter().find_map(|step| step.activity.origin.as_ref());
+    own.and_then(|own| {
+        let same = steps.iter().find_map(|step| {
+            step.activity
+                .origin
+                .as_ref()
+                .filter(|origin| origin.key == own.key)
+                .and(step.activity.logo.as_ref())
+        });
+        same.or(own.logo.as_ref())
+    })
+    .or(latest.activity.logo.as_ref())
+    .or_else(|| {
+        steps
+            .iter()
+            .rev()
+            .find_map(|step| step.activity.logo.as_ref())
+    })
+    .cloned()
 }
 
 fn rank(name: &str) -> u8 {

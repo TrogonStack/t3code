@@ -123,6 +123,7 @@ fn settings_labels() {
         "src/app/messaging.rs",
         "src/app/transcript.rs",
         "src/app/transcript/code.rs",
+        "src/app/transcript/fold.rs",
         "src/app/queue.rs",
         "src/model_catalog.rs",
         "src/model_catalog/notice.rs",
@@ -146,10 +147,21 @@ fn settings_labels() {
         "src/net/composer_search.rs",
         "src/app/mentions.rs",
         "src/app/popup.rs",
+        "src/app/message_files.rs",
         "src/app/message_footer.rs",
+        "src/app/user_message.rs",
         "src/app/work.rs",
         "src/app/work/detail.rs",
         "src/app/work/agents.rs",
+        "src/app/work/dividers.rs",
+        "src/app/work/images.rs",
+        "src/app/work/opening.rs",
+        "src/app/work/links.rs",
+        "src/app/work/plan.rs",
+        "src/app/work/setup.rs",
+        "src/app/work/sign_in.rs",
+        "src/app/work/stream.rs",
+        "src/app/feed/marks.rs",
         "src/app/feed.rs",
         "src/app/feed/summary.rs",
         "src/app/feed/turns.rs",
@@ -158,6 +170,8 @@ fn settings_labels() {
         "src/app/requests.rs",
         "src/app/requests/question.rs",
         "src/app/media.rs",
+        "src/app/clips.rs",
+        "src/app/link_menu.rs",
         "src/net/media.rs",
         "src/app/draft.rs",
         "src/app/draft_uploads.rs",
@@ -467,6 +481,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/tab_bar.m");
     println!("cargo:rerun-if-changed=src/glass.m");
     println!("cargo:rerun-if-changed=src/phone.m");
+    println!("cargo:rerun-if-changed=src/clip_player.m");
+    println!("cargo:rerun-if-changed=src/feed_dialog.m");
     println!("cargo:rerun-if-changed=src/attachment_picker.m");
     println!("cargo:rerun-if-changed=src/clipboard.m");
     println!("cargo:rerun-if-changed=src/edit_menu.m");
@@ -484,6 +500,8 @@ fn main() {
         .file("src/dictation.m")
         .file("src/qr_camera.m")
         .file("src/phone.m")
+        .file("src/clip_player.m")
+        .file("src/feed_dialog.m")
         .file("src/attachment_picker.m")
         .file("src/clipboard.m")
         .file("src/edit_menu.m")

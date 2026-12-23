@@ -83,18 +83,22 @@ impl App {
         ticker.painted.clone()
     }
 
-    pub(in crate::app) fn shimmering(
+    pub(in crate::app) fn shimmering(&self, symbol: Div, label: &str, cx: &Context<Self>) -> Div {
+        let text: SharedString = label.replace('\n', " ").into();
+        let row = icon_and_label(symbol, div().child(text.clone()));
+        self.glowing(row, text, ICON + ICON_GAP, LABEL, cx)
+    }
+
+    /// Moves the light over a row whose text starts `indent` from its left edge.
+    pub(super) fn glowing(
         &self,
-        symbol: &'static str,
-        label: &str,
+        row: Div,
+        text: SharedString,
+        indent: f32,
+        (font, leading): (f32, f32),
         cx: &Context<Self>,
     ) -> Div {
         let p = self.settings.prefs.appearance.palette();
-        let text: SharedString = label.replace('\n', " ").into();
-        let row = icon_and_label(
-            crate::icons::feed(symbol, 14., p.tertiary),
-            div().child(text.clone()),
-        );
         let still = cfg!(test) || motion::reduce_motion(cx) || !self.active;
         if still {
             return row;
@@ -112,9 +116,9 @@ impl App {
                     let Some(progress) = progress(now_ms()) else {
                         return;
                     };
-                    let left = f32::from(bounds.left()) + ICON + ICON_GAP;
+                    let left = f32::from(bounds.left()) + indent;
                     let room = (f32::from(bounds.right()) - left).max(0.);
-                    let font_size = px(LABEL.0);
+                    let font_size = px(font);
                     let font = window.text_style().font();
                     let run = |len: usize, alpha: f32| TextRun {
                         len,
@@ -135,10 +139,10 @@ impl App {
                         &[run(shown.len(), 1.)],
                         None,
                     );
-                    let content = ICON + ICON_GAP + f32::from(line.width);
+                    let content = indent + f32::from(line.width);
                     let start = f32::from(bounds.left()) - BAND + (content + BAND) * progress;
                     let part = BAND / SLICES as f32;
-                    let top = bounds.top() + (bounds.size.height - px(LABEL.1)) / 2.;
+                    let top = bounds.top() + (bounds.size.height - px(leading)) / 2.;
                     for slice in 0..SLICES {
                         let alpha = glow((slice as f32 + 0.5) / SLICES as f32);
                         let x = start + slice as f32 * part;
@@ -158,7 +162,7 @@ impl App {
                         window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
                             let _ = line.paint(
                                 point(px(left), top),
-                                px(LABEL.1),
+                                px(leading),
                                 gpui::TextAlign::Left,
                                 None,
                                 window,

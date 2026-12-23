@@ -462,6 +462,7 @@ impl App {
     pub(super) fn waiting_messages(&mut self, width: f32, cx: &Context<Self>) -> Vec<Div> {
         let p = self.settings.prefs.appearance.palette();
         let mut list = Vec::new();
+        let mut starts = false;
         for index in 0.. {
             let Some(message) = self.waiting(index) else {
                 break;
@@ -475,6 +476,7 @@ impl App {
                 _ => None,
             };
             let sending = message.progress == Progress::Sending;
+            starts = failure.is_none() && text.trim() != "/compact";
             let editable = !sending && (failure.is_some() || !message.sent);
             let measure = conversation::bubble_measure(width);
             let row = SharedString::from(id.clone());
@@ -551,6 +553,7 @@ impl App {
                     })),
             );
         }
+        list.extend(self.pending_turn(cx).filter(|_| starts));
         list
     }
 }

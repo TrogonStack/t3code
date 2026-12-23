@@ -1,36 +1,127 @@
 use super::*;
-use crate::net::activity::Body;
+use crate::app::message_files::Source;
+use crate::net::{activity::Body, media::Asset, transcript::File};
+use gpui::Stateful;
 
 const DETAIL_HEIGHT: f32 = 210.;
 const CODE: (f32, f32) = (12., 18.);
+const INDENT: f32 = 24.5;
 
 impl App {
-    pub(super) fn reasoning(
+    /// Everything the agent thought during these steps, in one box that scrolls.
+    pub(super) fn thoughts(
         &mut self,
-        item: &Item,
+        items: &[Item],
         row: &str,
         max: f32,
         width: f32,
         cx: &Context<Self>,
     ) -> Div {
+        let p = self.settings.prefs.appearance.palette();
+        let width = width - INDENT;
+        let texts: Vec<_> = items
+            .iter()
+            .map(|item| self.thought(item, row, width, cx))
+            .collect();
+        let key = items.first().map(|item| item.id.clone());
+        let id = SharedString::from(format!("reasoning-{}", key.unwrap_or_default()));
+        let handle = self.work.thoughts.entry(id.clone()).or_default().clone();
+        let place = handle.clone();
+        let fade = gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let below = f32::from(place.max_offset().y + place.offset().y);
+                let color = gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(tint(p.bg, 0.), 0.),
+                    gpui::linear_color_stop(tint(p.bg, (below / EDGE).clamp(0., 1.)), 1.),
+                );
+                window.paint_quad(gpui::fill(bounds, color));
+            },
+        );
+        div()
+            .ml(px(INDENT))
+            .relative()
+            .child(
+                div()
+                    .id(id)
+                    .max_h(px(max))
+                    .overflow_y_scroll()
+                    .track_scroll(&handle)
+                    .child(div().py(px(3.5)).children(texts)),
+            )
+            .child(fade.absolute().left_0().right_0().bottom_0().h(px(EDGE)))
+    }
+
+    fn thought(&mut self, item: &Item, row: &str, width: f32, cx: &Context<Self>) -> Div {
+        let p = self.settings.prefs.appearance.palette();
+        let body = &item.activity.body;
+        let output = self.work.outputs.get(&item.id).filter(|_| body.omitted);
+        let text = match output {
+            Some(Output::Ready(full)) => full.body.text.as_str().into(),
+            _ => body.text.as_str().into(),
+        };
+        let status = match output {
+            _ if !body.omitted => None,
+            Some(Output::Ready(_)) => None,
+            Some(Output::Failed(error)) => Some(
+                self.local("Couldn't load output: {error}")
+                    .replace("{error}", error),
+            ),
+            Some(Output::Gone) => Some(self.local("Output is no longer available.")),
+            Some(Output::Loading) | None => Some(self.local("Loading output…")),
+        };
         let entry = Entry {
             id: item.id.clone(),
             kind: Kind::Assistant,
-            text: item.activity.body.text.as_str().into(),
+            text,
         };
         let math = self.settings.prefs.appearance.math;
         let blocks = self.markdown.blocks(&entry, math);
         let row = SharedString::from(row.to_owned());
-        let body = transcript::message(&blocks, self, &row, false, width, cx);
-        let text = self.settings.prefs.appearance.palette().text;
-        div().child(
-            div()
-                .id(SharedString::from(format!("reasoning-{}", item.id)))
-                .max_h(px(max))
-                .overflow_y_scroll()
-                .text_color(rgb(text))
-                .child(body),
-        )
+        div()
+            .text_color(rgb(p.text))
+            .child(transcript::message(&blocks, self, &row, false, width, cx))
+            .children(status.map(|status| {
+                div()
+                    .mt(px(3.5))
+                    .font_family(self.settings.prefs.appearance.mono())
+                    .text_size(px(CODE.0))
+                    .line_height(px(CODE.1))
+                    .text_color(rgb(p.muted))
+                    .child(status)
+            }))
+    }
+
+    /// Asks for the rest of the open thoughts, of which the feed holds only the start.
+    /// Tries again for those that failed in the `tapped` row.
+    pub(in crate::app) fn fetch_thoughts(&mut self, tapped: Option<&str>, cx: &mut Context<Self>) {
+        let mut wanted = vec![];
+        for shown in &self.work.rows {
+            let (items, group) = match &shown.row {
+                Row::Details(items) => (items.as_slice(), true),
+                Row::Step { item, .. } => (std::slice::from_ref(item), false),
+                _ => continue,
+            };
+            let group = group && items.iter().all(|i| i.activity.kind == Act::Reasoning);
+            for item in items {
+                let missing = match self.work.outputs.get(&item.id) {
+                    None => true,
+                    Some(Output::Failed(_)) => tapped == Some(shown.entry.id.as_str()),
+                    Some(_) => false,
+                };
+                if missing
+                    && item.activity.kind == Act::Reasoning
+                    && item.activity.body.omitted
+                    && (group || self.work.open.contains(&item.id))
+                {
+                    wanted.push((item.id.clone(), shown.entry.id.clone()));
+                }
+            }
+        }
+        for (id, row) in wanted {
+            self.fetch_output(&id, &row, cx);
+        }
     }
 
     /// Asks the server for the output that it left out of the feed.
@@ -83,6 +174,42 @@ impl App {
         .detach();
     }
 
+    fn answer_file(&mut self, file: &File, cx: &Context<Self>) -> Stateful<Div> {
+        let ink = self.settings.prefs.appearance.palette().text;
+        let picture = file
+            .mime
+            .starts_with("image/")
+            .then(|| self.thumbnail(file, cx))
+            .flatten();
+        let selector = format!("open-answer-{}", file.id);
+        let source = Source::Sent(file.clone());
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(gpui::Role::Link)
+            .aria_label(file.name.clone())
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(3.5))
+            .active(|d| d.opacity(0.7))
+            .children(picture.map(|picture| {
+                gpui::img(picture)
+                    .w(px(160.))
+                    .h(px(96.))
+                    .object_fit(gpui::ObjectFit::Contain)
+            }))
+            .child(
+                div()
+                    .underline()
+                    .text_color(rgb(ink))
+                    .child(file.name.clone()),
+            )
+            .on_click(cx.listener(move |app, _, window, cx| {
+                app.open_source(&source, &SharedString::default(), window, cx)
+            }))
+    }
+
     pub(super) fn detail(&mut self, item: &Item, row: &str, width: f32, cx: &Context<Self>) -> Div {
         let p = self.settings.prefs.appearance.palette();
         let activity = item.activity.clone();
@@ -94,6 +221,11 @@ impl App {
                 .flex_col()
                 .gap(px(7.))
                 .children(activity.answers.iter().map(|answer| {
+                    let files: Vec<_> = answer
+                        .files
+                        .iter()
+                        .map(|file| self.answer_file(file, cx))
+                        .collect();
                     div()
                         .text_size(px(LABEL.0))
                         .line_height(px(LABEL.1 + 0.33))
@@ -107,22 +239,11 @@ impl App {
                         .when(!answer.text.is_empty(), |d| {
                             d.child(div().ml(px(10.5)).child(answer.text.clone()))
                         })
-                        .children(answer.files.iter().map(|name| {
-                            div()
-                                .underline()
-                                .text_color(rgb(p.text))
-                                .child(name.clone())
-                        }))
+                        .children(files)
                 }));
         }
         if activity.kind == Act::Reasoning {
-            return div().ml(px(24.5)).py(px(3.5)).child(self.reasoning(
-                item,
-                row,
-                DETAIL_HEIGHT,
-                width - 24.5,
-                cx,
-            ));
+            return self.thoughts(std::slice::from_ref(item), row, DETAIL_HEIGHT, width, cx);
         }
         let output = self.work.outputs.get(&item.id);
         let fetched = match output {
@@ -130,7 +251,9 @@ impl App {
             _ => None,
         };
         let body: &Body = fetched.as_ref().map_or(&activity.body, |full| &full.body);
+        let streams = self.streams_output(&activity);
         let notice = match output {
+            _ if streams => None,
             Some(Output::Loading) if body.omitted => Some(self.local("Loading output…")),
             Some(Output::Failed(error)) if body.omitted => Some(
                 self.local("Couldn't load output: {error}")
@@ -138,7 +261,11 @@ impl App {
             ),
             Some(Output::Gone) => Some(self.local("Output is no longer available.")),
             _ if body.omitted => Some(self.local("Output is no longer available.")),
-            Some(Output::Ready(_)) if body.output.trim().is_empty() => {
+            Some(Output::Ready(_))
+                if body.output.trim().is_empty()
+                    && body.images == 0
+                    && activity.image.is_none() =>
+            {
                 Some(self.local("No output."))
             }
             _ => None,
@@ -215,7 +342,7 @@ impl App {
             })
             .collect();
         let shown = body.output.trim_end();
-        let output = (!shown.is_empty()).then(|| {
+        let output = (!streams && !shown.is_empty()).then(|| {
             let line = part(if body.output_json { p.text } else { p.muted })
                 .when(above, |d| d.mt(px(5.25)));
             if body.output_json {
@@ -224,32 +351,56 @@ impl App {
                 line.child(shown.to_owned())
             }
         });
-        div().pt(px(1.75)).pb(px(3.5)).child(
-            div()
-                .id(SharedString::from(format!("detail-{}", item.id)))
-                .debug_selector({
-                    let id = item.id.clone();
-                    move || format!("detail-{id}")
-                })
-                .max_h(px(DETAIL_HEIGHT))
-                .overflow_y_scroll()
-                .pr(px(7.))
-                .children(input.map(|text| part(if muted { p.muted } else { p.text }).child(text)))
-                .children(args)
-                .children(output)
-                .children(notice.map(|text| {
-                    div()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
-                        .text_color(rgb(p.muted))
-                        .when(above, |d| d.mt(px(5.25)))
-                        .child(text)
-                }))
-                .children(
-                    body.exit
-                        .filter(|code| *code != 0)
-                        .map(|code| part(p.danger).mt(px(5.25)).child(format!("exit {code}"))),
-                ),
-        )
+        let image = activity.image.clone().map(Asset::File);
+        let pictures = (0..body.images).map(|index| Asset::Output {
+            item: item.id.clone(),
+            index,
+        });
+        let row = SharedString::from(row.to_owned());
+        let pictures: Vec<_> = image
+            .into_iter()
+            .chain(pictures)
+            .map(|asset| {
+                let key = asset.key();
+                let id = SharedString::from(format!("detail-{key}"));
+                div()
+                    .pb(px(5.25))
+                    .child(self.remote_picture(&row, id, &key, "", width, cx))
+            })
+            .collect();
+        let exit = body
+            .exit
+            .filter(|code| *code != 0)
+            .map(|code| part(p.danger).mt(px(5.25)).child(format!("exit {code}")));
+        let (exit, last) = if streams { (None, exit) } else { (exit, None) };
+        let streamed = streams.then(|| self.stream_view(&item.id)).flatten();
+        let call = div()
+            .id(SharedString::from(format!("detail-{}", item.id)))
+            .debug_selector({
+                let id = item.id.clone();
+                move || format!("detail-{id}")
+            })
+            .max_h(px(DETAIL_HEIGHT))
+            .overflow_y_scroll()
+            .pr(px(7.))
+            .children(input.map(|text| part(if muted { p.muted } else { p.text }).child(text)))
+            .children(args)
+            .children(output)
+            .children(notice.map(|text| {
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(rgb(p.muted))
+                    .when(above, |d| d.mt(px(5.25)))
+                    .child(text)
+            }))
+            .children(exit);
+        div()
+            .pt(px(1.75))
+            .pb(px(3.5))
+            .children(pictures)
+            .child(call)
+            .children(streamed)
+            .children(last)
     }
 }

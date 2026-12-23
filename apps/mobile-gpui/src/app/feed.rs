@@ -1,14 +1,18 @@
 //! Turns a thread's items into the rows of the feed, with the rules of
 //! `packages/client-runtime/src/work-log/threadFeed.ts`.
 
+mod marks;
 mod replies;
+pub mod setup;
 mod summary;
 mod turns;
 
 use super::appearance::Tools;
 use crate::{
+    environment_settings::Provider,
     net::{
-        activity::{Activity, Kind as Act, Stage, thought},
+        activity::{Activity, Kind as Act, Logo, Stage, thought},
+        subagents::Subagent,
         transcript::{Extras, Run},
     },
     thread::{Entry, Kind},
@@ -19,6 +23,7 @@ use std::{
 };
 use turns::{Block, Body, Feed, Step, blocks, retained, turns};
 
+pub use marks::Mark;
 pub(super) use summary::join as join_names;
 pub use turns::duration;
 
@@ -29,6 +34,8 @@ pub struct Source<'a> {
     pub entries: &'a [Entry],
     pub extras: &'a HashMap<String, Extras>,
     pub runs: &'a HashMap<String, Run>,
+    pub agents: &'a HashMap<String, Subagent>,
+    pub providers: &'a [Provider],
     pub tools: Tools,
     pub open: &'a HashSet<String>,
     /// When the work under way started, or None when nothing runs.
@@ -65,6 +72,7 @@ pub enum Row {
     Group {
         key: String,
         symbol: &'static str,
+        logo: Option<Logo>,
         label: String,
         shimmer: bool,
         failed: bool,
@@ -77,10 +85,14 @@ pub enum Row {
         label: String,
         shimmer: bool,
     },
-    Divider(Item),
+    /// The pictures that the work above looked at, and whether each is still being read.
+    Images(Vec<(String, bool)>),
+    Mark(Mark),
+    Setup(setup::Look),
     Agents(Vec<Item>),
     Question(Item),
     Notice(Item),
+    Plan(Item),
     Thinking(String),
 }
 
@@ -159,8 +171,13 @@ pub fn present(source: &Source) -> Vec<Shown> {
         .collect();
     let commanded: HashSet<&str> = all
         .iter()
-        .filter(|block| block.user() && block.entry.text.trim() == COMPACT)
+        .filter(|block| marks::compacts(block))
         .filter_map(|block| block.run)
+        .collect();
+    let idle: HashMap<&str, _> = all
+        .iter()
+        .filter(|block| marks::compacts(block))
+        .filter_map(|block| Some((block.run?, block.extras?.idle?)))
         .collect();
 
     let waiting = feed.waiting(&all);
@@ -300,20 +317,40 @@ pub fn present(source: &Source) -> Vec<Shown> {
             });
         }
         if hidden.contains(block.id)
-            || (block.user()
-                && block.entry.text.trim() == COMPACT
-                && block.run.is_some_and(|run| compacting.contains(run)))
+            || (marks::compacts(block) && block.run.is_some_and(|run| compacting.contains(run)))
         {
             continue;
         }
         let row = match block.body {
-            Body::User => Row::User {
-                joined: blocks.get(index + 1).is_some_and(Block::user),
-            },
+            Body::User => {
+                let active = feed.active.is_some() && block.run == feed.active.as_deref();
+                if marks::around(source, block, active, &mut rows) {
+                    continue;
+                }
+                Row::User {
+                    joined: blocks.get(index + 1).is_some_and(Block::user),
+                }
+            }
             Body::Reply => Row::Reply { footer: false },
             Body::Sent => Row::Sent,
             Body::Render => Row::Render,
-            Body::Work(_) => {
+            Body::Work(ref steps) => {
+                if let Some(step) = steps.first() {
+                    let mark = match step.activity.kind {
+                        Act::Compaction => {
+                            let active =
+                                feed.active.is_some() && block.run == feed.active.as_deref();
+                            let idle = block.run.and_then(|run| idle.get(run)).copied();
+                            Some(marks::compaction(source, step, active, idle))
+                        }
+                        Act::Handoff => Some(marks::handoff(source, step, block.extras)),
+                        _ => None,
+                    };
+                    if let Some(mark) = mark {
+                        rows.push(mark);
+                        continue;
+                    }
+                }
                 let tail = feed.current(block.run) && index + 1 == blocks.len();
                 feed.work(block, tail, &mut rows);
                 continue;
@@ -342,8 +379,7 @@ pub fn present(source: &Source) -> Vec<Shown> {
             .is_some_and(|run| commanded.contains(run))
         && !rows.iter().any(|row| {
             row.entry.id == LIVE
-                || matches!(&row.row, Row::Divider(item)
-                    if item.running && item.activity.kind == Act::Compaction)
+                || matches!(row.row, Row::Mark(Mark::Compaction { active: true, .. }))
         })
     {
         let label = match waiting {
@@ -425,12 +461,29 @@ impl<'a> Feed<'a, '_> {
         ids
     }
 
+    /// The row stays as it was when the agent started, so its state comes from the agent itself.
+    fn agent(&self, step: &Step) -> Item {
+        let mut item = step.item();
+        let live = item
+            .activity
+            .agent
+            .as_ref()
+            .and_then(|id| self.source.agents.get(id));
+        if let Some(live) = live {
+            let (activity, created) = live.follow(&item.activity, item.created);
+            item.activity = Arc::new(activity);
+            item.created = created;
+        }
+        item
+    }
+
     fn work(&self, block: &Block<'a>, tail: bool, rows: &mut Vec<Shown>) {
         let steps = block.steps();
         let Some(first) = steps.first() else { return };
         let alone = match first.activity.kind {
-            Act::Compaction | Act::Handoff => Some(Row::Divider(first.item())),
-            Act::Subagent => Some(Row::Agents(steps.iter().map(Step::item).collect())),
+            Act::Subagent => Some(Row::Agents(
+                steps.iter().map(|step| self.agent(step)).collect(),
+            )),
             _ if !first.activity.answers.is_empty() => Some(Row::Question(first.item())),
             _ => None,
         };
@@ -460,10 +513,14 @@ impl<'a> Feed<'a, '_> {
                 continue;
             }
             if activity.prominent || activity.kind == Act::Notification {
-                self.group(block, &std::mem::take(&mut group), key, false, rows);
+                self.flush(block, &std::mem::take(&mut group), key, false, rows);
                 rows.push(Shown {
                     entry: line(step.id, &activity.label),
-                    row: Row::Notice(step.item()),
+                    row: if activity.plan.is_some() {
+                        Row::Plan(step.item())
+                    } else {
+                        Row::Notice(step.item())
+                    },
                     continues: false,
                 });
                 continue;
@@ -473,7 +530,35 @@ impl<'a> Feed<'a, '_> {
             }
             group.push(*step);
         }
-        self.group(block, &group, key, tail, rows);
+        self.flush(block, &group, key, tail, rows);
+    }
+
+    fn flush(
+        &self,
+        block: &Block<'a>,
+        steps: &[Step<'a>],
+        anchor: &str,
+        tail: bool,
+        rows: &mut Vec<Shown>,
+    ) {
+        self.group(block, steps, anchor, tail, rows);
+        let mut images: Vec<(String, bool)> = Vec::new();
+        for step in steps.iter().filter(|step| !step.activity.failed) {
+            let Some(path) = &step.activity.image else {
+                continue;
+            };
+            match images.iter_mut().find(|(known, _)| known == path) {
+                Some((_, pending)) => *pending &= step.running,
+                None => images.push((path.clone(), step.running)),
+            }
+        }
+        if !images.is_empty() {
+            rows.push(Shown {
+                entry: line(&format!("viewed-images:{anchor}"), ""),
+                row: Row::Images(images),
+                continues: false,
+            });
+        }
     }
 
     fn group(
@@ -551,6 +636,7 @@ impl<'a> Feed<'a, '_> {
             entry: line(&id, &label),
             row: Row::Group {
                 key: key.clone(),
+                logo: summary::logo(steps, latest),
                 symbol: if live && latest.activity.call.is_some() {
                     latest.activity.symbol
                 } else if live {

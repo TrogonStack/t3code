@@ -496,6 +496,7 @@ fn access(epoch: u64) -> Access {
         read: true,
         operate: true,
         access_write: true,
+        files_write: true,
     }
 }
 

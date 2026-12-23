@@ -1,6 +1,12 @@
-use super::{ThreadState, Value, activity::Activity, uploads};
-use crate::thread::{Entry, Kind};
-use std::sync::Arc;
+use super::{ThreadState, Value, activity::Activity, subagents::Subagent, uploads};
+use crate::{
+    catalog::{Handoff, Selection},
+    thread::{Entry, Kind},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 // The shared reducer drops empty streaming rows. Give attachment-only messages
 // visible content before reduction, without putting remote URLs into Markdown.
@@ -107,6 +113,8 @@ pub struct File {
     pub name: String,
     pub mime: String,
     pub size: u64,
+    /// False for a kind of attachment that is newer than this app.
+    pub known: bool,
 }
 
 impl File {
@@ -116,6 +124,7 @@ impl File {
             name: file["name"].as_str()?.into(),
             mime: file["mimeType"].as_str()?.into(),
             size: file["sizeBytes"].as_u64()?,
+            known: matches!(file["type"].as_str(), None | Some("image" | "file")),
         })
     }
     pub fn record(&self, environment: &str) -> Value {
@@ -183,7 +192,8 @@ impl Mention {
 /// Who wrote a user message, when it was not the user.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Sender {
-    Automation,
+    /// The scheduled task that wrote the message.
+    Automation(String),
     Server,
     Agent {
         environment: Option<String>,
@@ -198,8 +208,8 @@ impl Sender {
         if let Some(name) = message.pointer("/context/guest/name") {
             return name.as_str().map(|name| Self::Guest(name.into()));
         }
-        if message["scheduledTaskId"].is_string() {
-            return Some(Self::Automation);
+        if let Some(task) = message["scheduledTaskId"].as_str() {
+            return Some(Self::Automation(task.into()));
         }
         if message["createdBy"] != "agent" {
             return None;
@@ -227,6 +237,16 @@ pub struct Run {
     pub completed_ms: Option<i64>,
     /// Never started, so the turn before it is still the latest one.
     pub waiting: bool,
+    pub started: bool,
+    pub fresh: bool,
+    pub handed_off: bool,
+    pub instance: String,
+    pub selection: Selection,
+    /// The message of the user that asked for it.
+    pub message: String,
+    pub requested_ms: Option<i64>,
+    /// How its workspace was to be made ready, such as "worktree".
+    pub workspace: Option<String>,
 }
 
 impl Run {
@@ -252,6 +272,19 @@ impl Run {
                 .or_else(|| time("startedAt"))
                 .or_else(|| time("requestedAt")),
             completed_ms: time("completedAt"),
+            started: run["startedAt"].is_string(),
+            fresh: run["freshContext"] == true,
+            handed_off: run["contextHandoffId"].is_string(),
+            instance: run["providerInstanceId"]
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            selection: Selection::read(&run["modelSelection"]).unwrap_or_default(),
+            message: run["userMessageId"].as_str().unwrap_or_default().into(),
+            requested_ms: time("requestedAt"),
+            workspace: run["workspacePreparation"]["type"]
+                .as_str()
+                .map(str::to_owned),
             waiting: match run["status"].as_str() {
                 Some("queued") => true,
                 Some("cancelled") => run["startedAt"].is_null(),
@@ -293,13 +326,123 @@ pub struct Extras {
     pub only_files: bool,
     pub created_ms: Option<i64>,
     pub updated_ms: Option<i64>,
+    pub fresh: bool,
+    pub switch: Option<Box<(Selection, Selection)>>,
+    pub handoff: Option<Box<Handoff>>,
+    /// The message that starts a thread which moved here, with the environment it left.
+    pub moved: Option<Option<String>>,
+    /// Why T3 Code sent this `/compact` on its own.
+    pub idle: Option<Idle>,
+    /// Says that the workspace of its run is not ready.
+    pub unprepared: bool,
+    /// The text is the script that a workflow of the provider runs.
+    pub script: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Idle {
+    BeforeCacheExpires,
+    OnReturn,
+}
+
+impl Idle {
+    fn read(item: &Value) -> Option<Self> {
+        match item["idleCompaction"].as_str() {
+            Some("onReturn") => Some(Self::OnReturn),
+            Some(_) => Some(Self::BeforeCacheExpires),
+            None => (item["createdBy"] == "agent" && item["creationSource"] == "server")
+                .then_some(Self::BeforeCacheExpires),
+        }
+    }
+}
+
+fn moved(item: &Value) -> Option<Option<String>> {
+    let digits = item["messageId"]
+        .as_str()?
+        .strip_prefix("thread:import:")?
+        .strip_suffix(":continue")?;
+    let hex = !digits.is_empty()
+        && digits
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let sender = item.get("linkedSender").filter(|_| hex)?;
+    Some(sender["environmentId"].as_str().map(str::to_owned))
+}
+
+fn unprepared(item: &Value) -> bool {
+    match (item["type"].as_str(), item["status"].as_str()) {
+        (Some("error"), Some("failed")) => {
+            item["failure"]["code"] == "workspace_preparation_failed"
+        }
+        (Some("command_execution"), Some("interrupted")) => item["input"] == "Preparing workspace",
+        _ => false,
+    }
+}
+
+/// The runs whose workspace can be prepared again.
+pub fn retryable(runs: &HashMap<String, Run>, rows: &HashMap<String, Extras>) -> HashSet<String> {
+    let told = |run: &str, shown: bool| {
+        rows.values().any(|extras| {
+            extras.unprepared
+                && extras.activity.is_some() == shown
+                && extras.run.as_deref() == Some(run)
+        })
+    };
+    runs.values()
+        .filter(|run| match (run.workspace.as_deref(), &*run.status) {
+            (Some(_), "failed") => told(&run.id, true),
+            (Some("worktree"), "interrupted") => !run.started && told(&run.id, false),
+            _ => false,
+        })
+        .map(|run| run.id.clone())
+        .collect()
 }
 
 #[derive(Default)]
 pub struct Media {
     pub reset: bool,
     pub runs: Vec<Run>,
+    pub agents: Vec<Subagent>,
+    /// The thread that started this one as an agent of its provider.
+    pub parent: Option<String>,
     pub changes: Vec<(String, Extras)>,
+}
+
+fn parent(thread: &Value) -> Option<String> {
+    let lineage = &thread["lineage"];
+    (thread["creationSource"] == "provider" && lineage["relationshipToParent"] == "subagent")
+        .then(|| lineage["parentThreadId"].as_str().map(str::to_owned))
+        .flatten()
+}
+
+/// Servers mark the script of a workflow. Only threads recorded before that are told by how the
+/// text begins: with its `meta` export, after any comments.
+fn workflow_script(item: &Value, text: &str) -> bool {
+    if item["type"] != "user_message" {
+        return false;
+    }
+    item["workflowScript"].as_bool().unwrap_or_else(|| {
+        let mut rest = text.trim_start();
+        loop {
+            let end = if rest.starts_with("//") {
+                rest.find(['\n', '\r', '\u{2028}', '\u{2029}'])
+            } else if let Some(comment) = rest.strip_prefix("/*") {
+                comment.find("*/").map(|at| at + 4)
+            } else {
+                break;
+            };
+            let Some(end) = end else { return false };
+            rest = rest[end..].trim_start();
+        }
+        let mut words = rest.split_whitespace();
+        words.next() == Some("export")
+            && words.next() == Some("const")
+            && words.next().is_some_and(|word| {
+                word.strip_prefix("meta").is_some_and(|after| {
+                    !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            })
+    })
 }
 
 impl Media {
@@ -309,6 +452,7 @@ impl Media {
             let activity = (!sent).then(|| Activity::read(item)).flatten();
             if activity.is_none()
                 && !sent
+                && !unprepared(item)
                 && !matches!(
                     item["type"].as_str(),
                     Some("user_message" | "assistant_message")
@@ -390,6 +534,18 @@ impl Media {
                     only_files,
                     created_ms: time("startedAt").or_else(|| time("updatedAt")),
                     updated_ms: time("updatedAt"),
+                    fresh: item["freshContext"] == true,
+                    switch: Selection::read(&item["modelSwitch"]["from"])
+                        .zip(Selection::read(&item["modelSwitch"]["to"]))
+                        .map(Box::new),
+                    handoff: (item["type"] == "handoff")
+                        .then(|| Handoff::read(item))
+                        .flatten()
+                        .map(Box::new),
+                    moved: moved(item),
+                    idle: Idle::read(item),
+                    unprepared: unprepared(item),
+                    script: workflow_script(item, text),
                 },
             ))
         };
@@ -403,6 +559,14 @@ impl Media {
                     .flatten()
                     .filter_map(Run::read)
                     .collect(),
+                agents: frame
+                    .pointer("/projection/subagents")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Subagent::read)
+                    .collect(),
+                parent: parent(&frame["projection"]["thread"]),
                 changes: frame
                     .pointer("/projection/visibleTurnItems")?
                     .as_array()?
@@ -417,6 +581,10 @@ impl Media {
                     ..Default::default()
                 })
             }
+            "event" if frame["event"]["type"] == "subagent.updated" => Some(Self {
+                agents: vec![Subagent::read(&frame["event"]["payload"])?],
+                ..Default::default()
+            }),
             "event"
                 if matches!(
                     frame["event"]["type"].as_str(),
@@ -437,6 +605,23 @@ impl Media {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_workflow_script_is_told_by_its_mark_or_else_by_its_first_statement() {
+        for (text, script) in [
+            ("// Audit\n/* a * b */\nexport const meta = {}", true),
+            ("export  const\nmeta={}", true),
+            ("export const metadata = {}", false),
+            ("// only a comment", false),
+            ("/* open", false),
+            ("Run export const meta", false),
+        ] {
+            let mut item = json!({"type": "user_message", "text": text});
+            assert_eq!(workflow_script(&item, text), script, "{text}");
+            item["workflowScript"] = (!script).into();
+            assert_eq!(workflow_script(&item, text), !script, "{text}");
+        }
+    }
 
     #[test]
     fn file_only_and_inline_attachments_survive_snapshot_and_replacement() {

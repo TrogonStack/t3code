@@ -63,7 +63,16 @@ impl App {
                 .when(badged && time.is_some(), |d| d.child("·"))
                 .children(time.map(|at| self.sent_at(entry, at)))
                 .when(copy, |d| {
-                    d.child(self.copy_text(entry.id.clone(), entry.text.to_string(), cx))
+                    let button = self.copy_text(entry.id.clone(), entry.text.to_string(), cx);
+                    let (text, app) = (entry.text.clone(), cx.weak_entity());
+                    d.child(link_menu::on_hold_first(
+                        div().child(button),
+                        move |bounds, window, cx| {
+                            let target = link_menu::Target::Prompt(text.to_string());
+                            app.update(cx, |app, cx| app.hold(target, bounds, window, cx))
+                                .unwrap_or(false)
+                        },
+                    ))
                 }),
         )
     }
@@ -269,7 +278,7 @@ impl App {
         .detach();
     }
 
-    fn tell(
+    pub(super) fn tell(
         &self,
         window: gpui::AnyWindowHandle,
         title: &str,
@@ -282,7 +291,7 @@ impl App {
                 let _answer = window.prompt(
                     gpui::PromptLevel::Warning,
                     &title,
-                    Some(&detail),
+                    (!detail.is_empty()).then_some(detail.as_str()),
                     &[ok.as_str()],
                     cx,
                 );

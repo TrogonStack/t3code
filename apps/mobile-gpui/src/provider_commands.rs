@@ -21,6 +21,8 @@ pub struct Command {
 pub struct Skill {
     pub name: String,
     pub display: Option<String>,
+    /// The file with its instructions, when it is one.
+    pub path: Option<String>,
     short: Option<String>,
     description: Option<String>,
     enabled: bool,
@@ -50,8 +52,15 @@ impl Skill {
             }
         };
         Some(Self {
-            name: value["name"].as_str()?.to_owned(),
+            name: value["name"]
+                .as_str()
+                .filter(|name| !name.is_empty())?
+                .to_owned(),
             display: text(&value["displayName"]),
+            path: text(&value["path"]).filter(|path| {
+                let scheme = path.split_once("://").map(|(scheme, _)| scheme);
+                scheme.is_none_or(|scheme| scheme.contains('/'))
+            }),
             short: text(&value["shortDescription"]),
             description: text(&value["description"]),
             enabled: value["enabled"] == true,
@@ -105,6 +114,10 @@ impl Catalog {
                 .collect(),
             skills: list("skills").filter_map(Skill::read).collect(),
         }
+    }
+
+    pub fn every_skill(&self) -> &[Skill] {
+        &self.skills
     }
 
     /// Claude Code lists each skill as a command too, and the skill is the one to show.

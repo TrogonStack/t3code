@@ -96,6 +96,7 @@ impl App {
         self.transcript = None;
         self.markdown.clear();
         self.media.clear();
+        self.clips = Default::default();
         self.work = Default::default();
         self.align_feed(gpui::ListAlignment::Bottom);
     }
@@ -325,8 +326,9 @@ impl App {
         let content = match (&entry.kind, kind) {
             (Kind::HtmlRender(reference), _) => div()
                 .px(px(REPLY_INSET))
-                .pb(px(14.))
+                .pb(px(8.))
                 .child(self.inline_html(reference, width - 2. * REPLY_INSET, cx)),
+            (Kind::User, _) if self.opens_workflow(&entry) => self.workflow_opening(&entry, cx),
             (Kind::User, kind) => {
                 let joined = matches!(kind, feed::Row::User { joined: true });
                 self.user_message(&entry, joined, width, cx)
@@ -875,7 +877,7 @@ impl App {
 }
 
 const FLOAT_ABOVE: f32 = 40.5;
-const HEADER: f32 = 54.;
+pub(super) const HEADER: f32 = 54.;
 
 /// Fills a pattern such as `M/d` or `dd.MM.y` with the parts of an ISO day.
 fn numeric_day(pattern: &str, year: &str, month: &str, day: &str) -> String {

@@ -1,15 +1,19 @@
 mod code;
 mod contrast;
+mod fold;
 mod inline;
 mod links;
 mod list;
 mod math;
+mod review;
+mod sections;
 mod table;
 use super::{
     App, Entry,
     appearance::{Palette, tint},
     draft::syntax::Source,
 };
+use crate::net::media::Asset;
 use gpui::{
     Context, Div, FontStyle, FontWeight, HighlightStyle, Rgba, SharedString, StrikethroughStyle,
     StyledText, Window, div, prelude::*, px, rgb,
@@ -52,7 +56,12 @@ impl Cache {
             self.0.push_front(row);
             return blocks;
         }
-        let blocks: Rc<[Block]> = parse_with_math(&entry.text, math).into();
+        let blocks: Rc<[Block]> = if entry.kind == crate::thread::Kind::User {
+            user(&entry.text, math)
+        } else {
+            fold::reply(&entry.text, math, 0)
+        }
+        .into();
         self.0.truncate(47);
         self.0.push_front(Cached {
             id: entry.id.clone(),
@@ -185,11 +194,12 @@ impl Text {
         }
     }
 
-    fn file(&mut self, file: links::File) {
+    fn file(&mut self, file: links::File, link: &str) {
         let start = self.body.len();
         self.push(&file.label, Style::default());
         self.marks
             .push((start..self.body.len(), Badge::File(file.icon)));
+        self.links.push((start..self.body.len(), link.to_owned()));
     }
 
     fn cut(&mut self, end: usize) {
@@ -332,12 +342,19 @@ impl Text {
 
     fn view(&self, ink: Ink, row: &SharedString, cx: &Context<App>) -> gpui::AnyElement {
         if let Some(runs) = self.runs(ink) {
-            let (app, row) = (cx.weak_entity(), row.clone());
+            let (app, own) = (cx.weak_entity(), row.clone());
             let follow = Rc::new(move |url: &str, window: &mut Window, cx: &mut gpui::App| {
-                let _ = app.update(cx, |app, cx| app.follow_link(url, &row, window, cx));
+                let _ = app.update(cx, |app, cx| app.follow_link(url, &own, window, cx));
             });
+            let (app, row) = (cx.weak_entity(), row.clone());
+            let hold = Rc::new(
+                move |url: &str, area, window: &mut Window, cx: &mut gpui::App| {
+                    app.update(cx, |app, cx| app.hold_link(url, &row, area, window, cx))
+                        .unwrap_or_default()
+                },
+            );
             let links = self.links.clone();
-            return inline::Flow::new(self.body.clone(), runs, links, ink.mono, follow)
+            return inline::Flow::new(self.body.clone(), runs, links, ink.mono, follow, hold)
                 .into_any_element();
         }
         StyledText::new(self.body.clone())
@@ -375,17 +392,43 @@ pub(super) struct Block {
 }
 
 impl Block {
+    fn alone(content: Content) -> Self {
+        Self {
+            quote: false,
+            place: None,
+            marker: None,
+            starts_list: false,
+            content,
+        }
+    }
+
     fn apart(&self) -> bool {
         matches!(
             self.content,
-            Content::Code(_) | Content::Table(..) | Content::Image { .. }
+            Content::Code(_) | Content::Table(..) | Content::Image { .. } | Content::Clip(_)
         )
+    }
+
+    fn is_box(&self) -> bool {
+        matches!(self.content, Content::Fold(_) | Content::Template(_))
     }
 
     // A heading keeps its own space only where a text segment starts; after other text the
     // two margins collapse.
     fn gap(&self, previous: Option<&Self>) -> f32 {
         let heading = matches!(self.content, Content::Prose(_, Some(_)));
+        let note = |block: &Self| matches!(block.content, Content::Review(_));
+        if note(self) || previous.is_some_and(note) {
+            return if previous.is_some() { 7. } else { 0. };
+        }
+        let previous = match (self.is_box(), previous) {
+            (own, Some(previous)) if own || previous.is_box() => {
+                let sides = f32::from(u8::from(own) + u8::from(previous.is_box()));
+                return 7. * sides + if heading { 8. } else { 0. };
+            }
+            (true, None) => return 7.,
+            (_, previous) => previous,
+        };
         let Some(previous) = previous else {
             return if heading { 8. } else { 0. };
         };
@@ -408,10 +451,21 @@ impl Block {
 
 enum Content {
     Image { url: String, alt: String },
+    Clip(Clip),
     Prose(Text, Option<usize>),
     Code(code::Fence),
     Table(Vec<Vec<Text>>, Vec<Alignment>),
     Divider,
+    Fold(fold::Fold),
+    Template(sections::Template),
+    Review(review::Note),
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Clip {
+    pub key: String,
+    pub name: String,
+    pub kind: super::clips::Kind,
 }
 
 struct List {
@@ -527,6 +581,11 @@ fn chip(destination: &str) -> Option<(String, Option<String>)> {
     Some(("citation".to_owned(), Some(label)))
 }
 
+/// The path on the host that a link names.
+pub(super) fn file_path(destination: &str) -> Option<String> {
+    links::file(destination).map(|file| file.path)
+}
+
 fn web_link(destination: &str) -> bool {
     url::Url::parse(destination)
         .is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.has_host())
@@ -537,18 +596,53 @@ pub(super) fn file_icon(name: &str) -> Option<Arc<gpui::Image>> {
 }
 
 pub(super) fn images(blocks: &[Block]) -> Vec<(String, String)> {
-    let mut seen = std::collections::HashSet::new();
-    blocks
-        .iter()
-        .filter_map(|block| match &block.content {
-            Content::Image { url, alt } if seen.insert(url) => Some((url.clone(), alt.clone())),
-            _ => None,
-        })
-        .collect()
+    fn collect(blocks: &[Block], found: &mut Vec<(String, String)>) {
+        for block in blocks {
+            match &block.content {
+                Content::Image { url, alt } if found.iter().all(|(seen, _)| seen != url) => {
+                    found.push((url.clone(), alt.clone()));
+                }
+                Content::Fold(fold) => collect(fold.body(), found),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    collect(blocks, &mut found);
+    found
 }
 
-fn web_image(source: &str) -> bool {
-    url::Url::parse(source).is_ok_and(|url| crate::net::remote_image::allowed(&url))
+/// The sound or video that a message shows as if it were an image.
+fn clip(source: &str, alt: &str) -> Option<Clip> {
+    let web = url::Url::parse(source)
+        .ok()
+        .filter(crate::net::remote_image::allowed);
+    let (key, path) = match web {
+        Some(url) => (source.to_owned(), links::decode(url.path())),
+        None => {
+            let path = file_path(source)?;
+            (Asset::File(path.clone()).key(), path)
+        }
+    };
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    let kind = super::clips::Kind::named(name)?;
+    let name = if alt.trim().is_empty() { name } else { alt };
+    Some(Clip {
+        key,
+        name: name.to_owned(),
+        kind,
+    })
+}
+
+/// How the app loads the image that a message shows, or None when it cannot.
+fn image_source(source: &str) -> Option<String> {
+    if url::Url::parse(source).is_ok_and(|url| crate::net::remote_image::allowed(&url)) {
+        return Some(source.to_owned());
+    }
+    let path = source.split(['?', '#']).next()?;
+    let path = path.strip_prefix("file://").unwrap_or(path);
+    crate::net::activity::picture(&links::decode(path))
+        .map(|path| Asset::File(path.to_owned()).key())
 }
 
 fn html_image(tag: &str) -> Option<Content> {
@@ -578,12 +672,30 @@ fn html_image(tag: &str) -> Option<Content> {
             alt = value;
         }
     }
-    web_image(&url).then_some(Content::Image { url, alt })
+    if let Some(clip) = clip(&url, &alt) {
+        return Some(Content::Clip(clip));
+    }
+    let url = image_source(&url)?;
+    Some(Content::Image { url, alt })
 }
 
 #[cfg(test)]
 fn parse(markdown: &str) -> Vec<Block> {
     parse_with_math(markdown, false)
+}
+
+fn user(markdown: &str, math: bool) -> Vec<Block> {
+    let Some(parts) = review::split(markdown) else {
+        return parse_with_math(markdown, math);
+    };
+    let mut blocks = Vec::new();
+    for part in parts {
+        match part {
+            review::Part::Text(text) => blocks.extend(parse_with_math(text, math)),
+            review::Part::Note(note) => blocks.push(Block::alone(Content::Review(*note))),
+        }
+    }
+    blocks
 }
 
 fn closed_fence(raw: &str) -> bool {
@@ -633,7 +745,7 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
                 if links.is_empty()
                     && let Some(file) = links::inline_file(&code) =>
             {
-                doc.text.file(file)
+                doc.text.file(file, &code)
             }
             Event::Code(code) => doc.text.push(
                 &code,
@@ -650,7 +762,9 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
             Event::Start(Tag::Strikethrough) => style.strike = true,
             Event::End(TagEnd::Strikethrough) => style.strike = false,
             Event::Start(Tag::Image { dest_url, .. })
-                if !in_table && links.is_empty() && web_image(&dest_url) =>
+                if !in_table
+                    && links.is_empty()
+                    && (image_source(&dest_url).is_some() || clip(&dest_url, "").is_some()) =>
             {
                 let mut alt = String::new();
                 let mut depth = 0usize;
@@ -668,10 +782,11 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
                     doc.text = Text::default();
                 }
                 doc.flush();
-                doc.add(Content::Image {
-                    url: dest_url.into_string(),
-                    alt,
-                });
+                if let Some(clip) = clip(&dest_url, &alt) {
+                    doc.add(Content::Clip(clip));
+                } else if let Some(url) = image_source(&dest_url) {
+                    doc.add(Content::Image { url, alt });
+                }
             }
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
                 let start = doc.text.body.len();
@@ -679,14 +794,13 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
                 style.link = previous || web_link(&dest_url);
                 links.push((start, previous, dest_url));
             }
-            Event::End(end @ (TagEnd::Link | TagEnd::Image)) => {
+            Event::End(TagEnd::Link | TagEnd::Image) => {
                 if let Some((start, previous, dest)) = links.pop() {
-                    if end == TagEnd::Link
-                        && !style.link
+                    if !style.link
                         && let Some(file) = links::file(&dest)
                     {
                         doc.text.cut(start);
-                        doc.text.file(file);
+                        doc.text.file(file, &dest);
                     } else if let Some((look, label)) = chip(&dest) {
                         if let Some(label) = label {
                             doc.text.cut(start);
@@ -826,6 +940,11 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
     doc.blocks
 }
 
+pub(super) fn has_notes(blocks: &[Block]) -> bool {
+    let note = |block: &Block| matches!(block.content, Content::Review(_));
+    blocks.iter().any(note)
+}
+
 pub(super) fn blocks(markdown: &str) -> Rc<[Block]> {
     parse_with_math(markdown, false).into()
 }
@@ -873,7 +992,12 @@ pub(super) fn message(
             let inner = width - indent - if block.quote { 14. } else { 0. };
             let mut lead = look.line_height;
             let body = match &block.content {
-                Content::Image { url, alt } => app.markdown_image(row, i, url, alt, inner, cx),
+                Content::Image { url, alt } => {
+                    app.remote_picture(row, ("markdown-image", i), url, alt, inner, cx)
+                }
+                Content::Clip(clip) => {
+                    app.linked_clip(row, clip, if user { 20. } else { 10. }, inner, cx)
+                }
                 Content::Prose(text, heading) => {
                     let heading = heading.map(|level| {
                         let (base, minimum) = match level {
@@ -899,6 +1023,12 @@ pub(super) fn message(
                 Content::Code(fence) => code::view(fence, &look, app, row, cx),
                 Content::Table(rows, align) => table::view(rows, align, &look, row, cx),
                 Content::Divider => div().h(px(1.)).bg(border),
+                Content::Fold(fold) => fold::view(fold, app, row, user, inner, cx),
+                Content::Template(template) => fold::template(template, app, row, cx),
+                Content::Review(note) => {
+                    let id = format!("{row}-{i}");
+                    app.comment_card(&note.comment, &id, row, note.own, (1., inner), cx)
+                }
             };
             let previous = i.checked_sub(1).and_then(|i| blocks.get(i));
             let gap = px(block.gap(previous));
@@ -1015,7 +1145,7 @@ mod tests {
         let Content::Prose(text, _) = &blocks[1].content else {
             panic!()
         };
-        assert_eq!(text.links.len(), 1);
+        assert_eq!(text.links.len(), 2);
         assert_eq!(&text.body[text.links[0].0.clone()], "café");
         assert!(
             text.spans

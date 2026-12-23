@@ -1,4 +1,9 @@
 use super::*;
+use crate::{
+    catalog,
+    net::{activity::Activity, subagents::Subagent},
+    shell_model::Place,
+};
 
 const AVATAR: f32 = 24.5;
 
@@ -126,11 +131,11 @@ impl App {
                         .border(px(1.))
                         .border_color(rgb(p.line))
                         .bg(tint(p.card, 0.3))
-                        .children(
-                            items
-                                .iter()
-                                .map(|item| self.agent(item, owner, light, p, cx)),
-                        ),
+                        .children(items.iter().map(|item| {
+                            let known = item.activity.agent.as_ref();
+                            let known = known.and_then(|id| self.media.agents.get(id));
+                            self.agent(item, known, owner, light, p, cx)
+                        })),
                 )
             })
     }
@@ -232,9 +237,72 @@ impl App {
             .on_click(cx.listener(move |app, _, _, cx| app.toggle(&key, &row, cx)))
     }
 
-    fn agent(
+    /// The account, model and workspace an agent runs on.
+    fn agent_model(&self, activity: &Activity, agent: &Subagent, p: appearance::Palette) -> Div {
+        let provider = self
+            .providers()
+            .iter()
+            .find(|v| v.instance == agent.instance);
+        let (model, effort) = catalog::agent_model(
+            self.providers(),
+            &agent.instance,
+            agent.model.as_deref(),
+            agent.selection.as_ref(),
+        )
+        .unwrap_or_else(|| (self.local("Not reported"), None));
+        let text = provider
+            .map(|v| v.name.clone())
+            .into_iter()
+            .chain([model])
+            .chain(effort)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let places = activity
+            .child
+            .as_ref()
+            .and_then(|child| {
+                let row = self.open_row()?;
+                row.elsewhere.iter().find(|v| v.agent == *child)
+            })
+            .map_or(&[][..], |v| &v.places);
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(5.25))
+            .text_size(px(13.))
+            .line_height(px(17.))
+            .text_color(rgb(p.muted))
+            .child(self.provider_logo(
+                &agent.instance,
+                Some(activity.driver.as_str()).filter(|v| !v.is_empty()),
+                12.,
+            ))
+            .child(div().min_w_0().truncate().child(text))
+            .children(places.iter().enumerate().map(|(index, place)| {
+                let (label, value, symbol) = match place {
+                    Place::Project(v) => (self.local("Project"), v, "folder"),
+                    Place::Branch(v) => (self.local("Branch"), v, "arrow.triangle.branch"),
+                    Place::Worktree(v) => (self.local("Worktree"), v, "folder"),
+                    Place::Workspace(v) => (self.local("Workspace"), v, "folder"),
+                };
+                div()
+                    .id(("place", index))
+                    .aria_label(format!("{label}: {value}"))
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.25))
+                    .child("·")
+                    .child(crate::icons::feed(symbol, 11., p.tertiary))
+                    .child(div().min_w_0().truncate().child(value.clone()))
+            }))
+    }
+
+    pub(super) fn agent(
         &self,
         item: &Item,
+        known: Option<&Subagent>,
         owner: Owner,
         light: bool,
         p: appearance::Palette,
@@ -304,6 +372,7 @@ impl App {
                             )
                             .children(self.agent_time(std::slice::from_ref(item), cx)),
                     )
+                    .children(known.map(|agent| self.agent_model(activity, agent, p)))
                     .when(!detail.is_empty(), |d| {
                         d.child(
                             small(if activity.stage == Stage::Failed {

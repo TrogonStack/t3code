@@ -2,10 +2,16 @@
 //! `packages/client-runtime/src/work-log` and are computed once per item update.
 
 pub mod command;
+mod links;
+mod logo;
+mod plan;
 mod text;
 mod tools;
 
 use super::Value;
+pub use links::{Link, picture};
+pub use logo::{Logo, Origin};
+pub use plan::Plan;
 pub use text::failure_text;
 use text::{clean, clip, lines, one_line, paths, pretty, string, title_case};
 pub use tools::Call;
@@ -44,7 +50,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    fn read(item: &Value) -> Self {
+    pub(crate) fn read(item: &Value) -> Self {
         match item["status"].as_str() {
             Some("completed") => Self::Done,
             Some("failed") => Self::Failed,
@@ -79,6 +85,8 @@ pub struct Body {
     pub exit: Option<i64>,
     /// The server withheld the output until `getTurnItem` asks for it.
     pub omitted: bool,
+    /// How many pictures the output holds, for `Asset::Output`.
+    pub images: usize,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -90,11 +98,31 @@ pub struct Arg {
     pub literal: bool,
 }
 
+/// A server of the agent that needs its user to sign in.
+#[derive(Clone, PartialEq, Debug)]
+pub struct SignIn {
+    pub server: String,
+    pub provider_thread: String,
+    pub noticed_ms: i64,
+}
+
+impl SignIn {
+    fn read(item: &Value) -> Option<Self> {
+        Some(Self {
+            server: item["mcpSignIn"]["server"].as_str()?.to_owned(),
+            provider_thread: item["providerThreadId"].as_str()?.to_owned(),
+            noticed_ms: item["updatedAt"]
+                .as_str()
+                .and_then(crate::shell_model::timestamp_ms)?,
+        })
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Answer {
     pub question: String,
     pub text: String,
-    pub files: Vec<String>,
+    pub files: Vec<super::transcript::File>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -105,6 +133,8 @@ pub struct Activity {
     /// The tool ran into an error, even when the provider calls it completed.
     pub failed: bool,
     pub limited: bool,
+    /// When the provider accepts work again.
+    pub resets_ms: Option<i64>,
     pub prominent: bool,
     /// The item's own name, the text of its row, and its text when it stands for a group.
     pub label: String,
@@ -113,18 +143,27 @@ pub struct Activity {
     pub live: String,
     pub call: Option<Call>,
     pub source: Option<(String, bool)>,
+    pub logo: Option<Logo>,
+    pub origin: Option<Origin>,
     pub action: &'static str,
     pub symbol: &'static str,
     pub files: Vec<String>,
+    /// The picture that the tool looked at.
+    pub image: Option<String>,
+    pub link: Option<Link>,
+    pub plan: Option<Box<Plan>>,
     pub body: Body,
     pub expands: bool,
     pub answers: Vec<Answer>,
+    pub sign_in: Option<SignIn>,
     pub preview: String,
     pub tool: String,
     pub message: String,
     pub verify: Option<String>,
     pub ended_ms: Option<i64>,
     pub request: Option<String>,
+    /// The id the server knows a subagent by.
+    pub agent: Option<String>,
     /// The thread a subagent works in.
     pub child: Option<String>,
     pub driver: String,
@@ -235,6 +274,9 @@ impl Activity {
             failed: matches!(stage, Stage::Failed | Stage::Declined) && kind != Kind::Reasoning
                 || failed(item, kind, call.is_some()),
             limited,
+            resets_ms: item["failure"]["resetAt"]
+                .as_str()
+                .and_then(crate::shell_model::timestamp_ms),
             prominent: kind == Kind::Notice
                 || kind == Kind::Update
                 || (kind == Kind::Error && stage == Stage::Failed),
@@ -245,9 +287,18 @@ impl Activity {
                 .as_str()
                 .filter(|_| call.is_none())
                 .map(|name| (name.to_owned(), item["toolSource"]["kind"] == "integration")),
+            logo: Logo::of(item),
+            origin: Origin::of(item),
             symbol: symbol(item, kind, call.as_ref(), action, limited, stage),
+            image: links::viewed(item, action, &files),
+            plan: item["markdown"]
+                .as_str()
+                .filter(|_| raw == "proposed_plan")
+                .map(|markdown| Box::new(Plan::read(markdown))),
+            link: links::thread(item, kind, call.as_ref().map(|call| call.tool.name)),
             body: body(item, kind, action, &files),
             answers: answers(item),
+            sign_in: SignIn::read(item),
             preview: String::new(),
             message: match kind {
                 Kind::Error => clip(&string(&item["failure"]["message"]), BODY),
@@ -262,6 +313,7 @@ impl Activity {
                 .or_else(|| item["updatedAt"].as_str())
                 .and_then(crate::shell_model::timestamp_ms),
             request: item["requestId"].as_str().map(str::to_owned),
+            agent: item["subagentId"].as_str().map(str::to_owned),
             child: item["childThreadId"].as_str().map(str::to_owned),
             driver: string(&item["driver"]),
             pauses: matches!(
@@ -281,12 +333,14 @@ impl Activity {
         out.live = live(item, &out);
         out.preview = preview(&out);
         out.expands = kind != Kind::Error
+            && !out.link.as_ref().is_some_and(|link| link.whole)
             && (!out.answers.is_empty()
                 || !out.body.command.is_empty()
                 || !out.body.args.is_empty()
                 || !out.body.text.is_empty()
                 || !out.body.output.is_empty()
                 || out.body.omitted
+                || out.body.images > 0
                 || out.body.exit.is_some_and(|code| code != 0));
         Some(out)
     }
@@ -700,7 +754,7 @@ fn preview(a: &Activity) -> String {
         a.answers
             .iter()
             .flat_map(|x| &x.files)
-            .map(String::as_str)
+            .map(|file| file.name.as_str())
             .collect(),
         ", ",
     );
@@ -773,8 +827,7 @@ fn answers(item: &Value) -> Vec<Answer> {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|file| file["name"].as_str())
-                    .map(str::to_owned)
+                    .filter_map(super::transcript::File::read)
                     .collect(),
             }
         })
@@ -828,7 +881,12 @@ fn argument(key: &str, value: &Value, script: bool) -> Arg {
 fn body(item: &Value, kind: Kind, action: &str, files: &[String]) -> Body {
     let mut out = Body {
         exit: item["exitCode"].as_i64(),
-        omitted: item["outputOmitted"] == true,
+        images: if item["type"] == "dynamic_tool" && links::shown(item).is_none() {
+            tools::images(&item["output"])
+        } else {
+            0
+        },
+        omitted: item["outputOmitted"] == true || item["textOmitted"] == true,
         ..Default::default()
     };
     match kind {

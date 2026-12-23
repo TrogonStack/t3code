@@ -45,6 +45,8 @@ pub struct ThreadRow {
     pub provider_history: Vec<String>,
     pub branch: Option<String>,
     pub is_worktree: bool,
+    /// The subagents of this thread that work in another place than it does.
+    pub elsewhere: Vec<Elsewhere>,
     pub pull_request: Option<PullRequestBadge>,
     pub issues: usize,
     pub first_issue: Option<String>,
@@ -53,6 +55,20 @@ pub struct ThreadRow {
     pub state: Option<&'static str>,
     pub(crate) placement: inbox::Placement,
     pub(crate) search: Arc<SearchData>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Place {
+    Project(String),
+    Branch(String),
+    Worktree(String),
+    Workspace(String),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Elsewhere {
+    pub agent: String,
+    pub places: Vec<Place>,
 }
 
 /// What thread search reads beyond the visible row.
@@ -461,18 +477,17 @@ impl Shell {
     /// Sort by activity for callers such as the project picker. Chats partitions across servers.
     pub fn rows(&self) -> Vec<ThreadRow> {
         let requests = state::child_requests(&self.threads);
+        let mut elsewhere = state::elsewhere(self);
         let mut rows: Vec<ThreadRow> = self
             .threads
             .values()
             .filter(|thread| state::visible(thread, self))
             .map(|thread| {
-                state::row(
-                    self,
-                    thread,
-                    requests
-                        .get(text(thread, "id").unwrap_or_default())
-                        .copied(),
-                )
+                let id = text(thread, "id").unwrap_or_default();
+                ThreadRow {
+                    elsewhere: elsewhere.remove(id).unwrap_or_default(),
+                    ..state::row(self, thread, requests.get(id).copied())
+                }
             })
             .collect();
         rows.sort_by(|a, b| {
