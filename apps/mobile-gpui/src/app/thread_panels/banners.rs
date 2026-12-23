@@ -568,8 +568,23 @@ impl App {
                 .gap(px(7.))
                 .px(px(14.))
                 .pb(px(7.))
-                .child(crate::icons::feed("person.2", 12., p.muted))
-                .child(small(label, p.muted).flex_1().min_w_0().truncate())
+                .child(
+                    div()
+                        .id("guest-bar")
+                        .debug_selector(|| "guest-bar".into())
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(7.))
+                        .child(crate::icons::feed("person.2", 12., p.muted))
+                        .child(small(label.clone(), p.muted).flex_1().min_w_0().truncate())
+                        .when(self.shares_with_guests(), |bar| {
+                            bar.role(gpui::Role::Button).aria_label(label).on_click(
+                                cx.listener(|app, _, window, cx| app.open_guest_share(window, cx)),
+                            )
+                        }),
+                )
                 .child(
                     compact(
                         "stop-sharing",

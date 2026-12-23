@@ -79,6 +79,8 @@ pub struct Agent {
     pub status: Status,
     pub child: Option<String>,
     pub runs_on: Option<String>,
+    /// The machine and the thread there of an agent that works on another machine.
+    pub remote: Option<(String, String)>,
     pub instance: String,
     pub driver: Option<String>,
     pub model: Option<String>,
@@ -586,6 +588,7 @@ impl<'a> Tree<'a> {
             status,
             child: child.map(str::to_owned),
             runs_on: agent.and_then(|agent| filled(&agent["remoteChild"], "label")),
+            remote: agent.and_then(|agent| super::subagents::remote(&agent["remoteChild"])),
             instance: agent
                 .and_then(|agent| filled(agent, "providerInstanceId"))
                 .or_else(|| shell.map(|shell| shell.instance.clone()))

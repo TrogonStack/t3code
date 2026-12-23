@@ -186,7 +186,10 @@ impl App {
         cx: &Context<Self>,
     ) -> Div {
         let state = self.agent_status(agent.status);
-        let hint = self.local(if agent.child.is_some() {
+        let far = agent.remote.clone();
+        let far = far.filter(|(machine, _)| self.far_thread(machine).is_some());
+        let opens = agent.child.is_some() || far.is_some();
+        let hint = self.local(if opens {
             "Opens this agent's thread"
         } else {
             "Provider-managed agent. Its work appears in the transcript."
@@ -208,9 +211,7 @@ impl App {
                 self.agent_time_of(agent.timing, agent.status, cx)
                     .map(|d| d.text_size(px(fit(13.))).line_height(px(fit(17.)))),
             )
-            .when(agent.child.is_some(), |d| {
-                d.child(chevron("chevron.right", p))
-            });
+            .when(opens, |d| d.child(chevron("chevron.right", p)));
         let detail = agent.detail.clone().map(|detail| {
             let failed = agent.status == Status::Failed;
             text(13., 17., if failed { rose(p.light) } else { p.muted })
@@ -259,7 +260,7 @@ impl App {
         div()
             .flex()
             .items_center()
-            .child(self.opens_agent(row, agent.child.clone(), agent.title.clone(), cx))
+            .child(self.opens_agent(row, agent.child.clone(), far, agent.title.clone(), cx))
             .children(self.stop_button(agent.stop.as_ref(), &agent.title, cx))
     }
 
@@ -267,11 +268,20 @@ impl App {
         &self,
         row: Stateful<Div>,
         child: Option<String>,
+        far: Option<(String, String)>,
         title: String,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let Some(child) = child else {
-            return row;
+            return row.when_some(far, |row, far| {
+                row.role(gpui::Role::Link)
+                    .active(|d| d.opacity(0.7))
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        crate::phone::selection_tick();
+                        app.close_thread_sheet(cx);
+                        app.open_far(far.clone(), title.clone(), window, cx);
+                    }))
+            });
         };
         row.role(gpui::Role::Link)
             .active(|d| d.opacity(0.7))
@@ -696,6 +706,6 @@ impl App {
                     .children(line(&member.prompt, p.muted))
                     .children(line(&member.error, rose(p.light))),
             );
-        self.opens_agent(row, member.child.clone(), member.title.clone(), cx)
+        self.opens_agent(row, member.child.clone(), None, member.title.clone(), cx)
     }
 }

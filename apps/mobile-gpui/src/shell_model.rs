@@ -41,6 +41,12 @@ pub struct ThreadRow {
     /// Nothing has run or been asked yet, so any provider can take the thread.
     pub fresh: bool,
     pub worktree: Option<String>,
+    /// No run holds the thread's folder, so it can move or be put away.
+    pub at_rest: bool,
+    /// No move to another machine is under way or done.
+    pub stays: bool,
+    pub subagent: bool,
+    pub side_chat: bool,
     pub runtime: String,
     pub provider_history: Vec<String>,
     pub branch: Option<String>,

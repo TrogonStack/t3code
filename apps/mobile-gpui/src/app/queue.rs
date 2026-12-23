@@ -312,6 +312,9 @@ impl App {
             files: draft.files.clone(),
             uploaded: vec![],
         };
+        if self.refuses_side_edit(&edit.text, window, cx) {
+            return;
+        }
         if row.edited(&edit).is_none() {
             self.send_error = Some(self.local("Check the queued message and its attachments."));
             cx.notify();

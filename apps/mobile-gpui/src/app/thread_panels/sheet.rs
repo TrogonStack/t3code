@@ -15,8 +15,10 @@ pub(super) enum Content {
     Link,
     ChildWork,
     Handoff,
-    Scratch,
+    Place,
+    Guest,
     Folder,
+    Linked,
 }
 
 impl Content {
@@ -26,7 +28,8 @@ impl Content {
 
     fn part(self) -> f32 {
         match self {
-            Self::Scratch => 0.62,
+            Self::Place => 0.62,
+            Self::Linked => 0.9,
             _ => 0.5,
         }
     }
@@ -106,9 +109,10 @@ impl App {
         self.panels.sheet.is_some() && self.panel_target().is_some()
     }
 
-    /// An answer that lands after a close would still link, so that sheet stays until it does.
+    /// A link lands after a close too, and a guest link is told only once, so the sheet waits for them.
     fn sheet_held(&self) -> bool {
-        self.shows_sheet(Content::Link) && self.linking()
+        (self.shows_sheet(Content::Link) && self.linking())
+            || (self.shows_sheet(Content::Guest) && self.creating_guest_link())
     }
 
     pub(super) fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -136,12 +140,15 @@ impl App {
     }
 
     /// Whatever was typed in the sheet goes with it.
-    fn sheet_closed(&mut self) {
+    pub(super) fn sheet_closed(&mut self) {
         self.panels.sheet = None;
+        self.panels.reading = None;
         self.panels.link = None;
         self.panels.outputs.clear();
         self.panels.work = None;
         self.panels.workspace.folder = None;
+        self.panels.guest = Default::default();
+        self.panels.about = None;
     }
 
     fn advance_sheet(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -170,6 +177,7 @@ impl App {
             return;
         }
         let held = self.sheet_held();
+        let list = self.linked_at_top();
         let now = cx.background_executor().now();
         let Some(sheet) = &mut self.panels.sheet else {
             return;
@@ -192,11 +200,12 @@ impl App {
         let total = touch.total;
         if touch.pulls.is_none() && total != Point::default() {
             let vertical = total.y.abs() >= total.x.abs();
-            let at_top = sheet.scroll.offset().y >= px(0.);
+            let at_top = list.unwrap_or_else(|| sheet.scroll.offset().y >= px(0.));
+            let short = sheet.stop == Stop::Short && (total.y < px(0.) || list.is_none());
             touch.lift = lift;
             touch.pulls = Some(
                 sheet.header.get().contains(&touch.from)
-                    || (vertical && (sheet.stop == Stop::Short || (total.y > px(0.) && at_top))),
+                    || (vertical && (short || (total.y > px(0.) && at_top))),
             );
         }
         let pulls = touch.pulls == Some(true);
@@ -239,14 +248,21 @@ impl App {
         cx.notify();
     }
 
-    fn sheet_content(&mut self, content: Content, cx: &Context<Self>) -> (String, Div) {
+    fn sheet_content(
+        &mut self,
+        content: Content,
+        (width, foot): (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> (String, Div) {
         match content {
             Content::Work => self.work_sheet(cx),
             Content::Link => self.link_sheet(cx),
             Content::ChildWork => self.child_work_sheet(cx),
             Content::Handoff => self.handoff_sheet(cx),
-            Content::Scratch => self.scratch_sheet(cx),
+            Content::Place => self.place_sheet(cx),
+            Content::Guest => self.guest_sheet(cx),
             Content::Folder => self.folder_sheet(cx),
+            Content::Linked => self.linked_sheet(width, foot, cx),
         }
     }
 
@@ -270,9 +286,10 @@ impl App {
         let s = SCALE + (1. - SCALE) * open;
         let (header, scroll) = (sheet.header.clone(), sheet.scroll.clone());
         let content = sheet.content;
-        let (title, body) = self.sheet_content(content, cx);
-        let p = self.settings.prefs.appearance.palette();
+        let bottom = f32::from(motion::safe_area(window, cx).bottom);
         let width = f32::from(window.viewport_size().width) - 2. * inset;
+        let (title, body) = self.sheet_content(content, (width, bottom.max(10.) + 6.), cx);
+        let p = self.settings.prefs.appearance.palette();
         let dim = if p.light { 0.2 } else { 0.5 } * (1. - (drop / (short + INSET)).clamp(0., 1.));
         let keyboard = window.insets().ime.bottom;
         let foot = if keyboard > px(0.) {
@@ -332,7 +349,9 @@ impl App {
                         .flex()
                         .flex_col()
                         .child(bar)
-                        .child(
+                        .child(if content == Content::Linked {
+                            body.into_any_element()
+                        } else {
                             div()
                                 .id("panel-body")
                                 .flex_1()
@@ -341,8 +360,9 @@ impl App {
                                 .restrict_scroll_to_axis()
                                 .track_scroll(&scroll)
                                 .pb(foot)
-                                .child(body),
-                        ),
+                                .child(body)
+                                .into_any_element()
+                        }),
                 ),
         )
     }

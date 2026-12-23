@@ -13,6 +13,8 @@ pub struct State {
     pub stopping: bool,
     pub steer: bool,
     pub promote: bool,
+    /// The latest run did not get as far as the worktree it is to work in.
+    pub preparing_worktree: bool,
     /// The provider is known to be unable to fork a turn.
     pub no_fork: bool,
     /// The conversation can move to another provider.
@@ -347,6 +349,19 @@ impl Projection {
             .and_then(|p| self.provider_threads.get(p))
             .or(self.latest_session.as_ref())
             .is_some_and(|session| self.unforkable.contains(session));
+        state.preparing_worktree = self
+            .runs
+            .values()
+            .filter(|run| run["status"] != "queued")
+            .max_by_key(|run| run["ordinal"].as_u64())
+            .or(self.latest.as_ref())
+            .is_some_and(|run| {
+                matches!(
+                    run["status"].as_str(),
+                    Some("preparing" | "failed" | "interrupted")
+                ) && run["startedAt"].is_null()
+                    && run["workspacePreparation"]["type"] == "worktree"
+            });
         for r in queued {
             state.held |= r["queueHeld"] == true;
             let Some(m) = message(r) else { continue };

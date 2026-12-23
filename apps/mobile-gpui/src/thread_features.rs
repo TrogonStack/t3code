@@ -5,6 +5,9 @@ use std::{collections::HashMap, sync::LazyLock};
 #[derive(Default)]
 pub struct Features {
     pub moves_workspace: bool,
+    pub turns_into_project: bool,
+    pub shares_with_guests: bool,
+    pub side_chats: bool,
     pub stops_threads: bool,
     pub links: bool,
     pub pairing_codes: bool,
@@ -210,6 +213,10 @@ impl Features {
         }
         Self {
             moves_workspace: has("threadWorkspaceMoves"),
+            turns_into_project: has("threadProjectFromScratch"),
+            shares_with_guests: settings["guestSharingEnabled"] == true
+                && config["managedPolicy"]["limits"]["connect"] != false,
+            side_chats: has("sideChats"),
             stops_threads: has("threadStop"),
             links: has("peerLinks") && settings["linkedEnvironmentsEnabled"] == true,
             pairing_codes: has("peerLinkPairingCodes"),

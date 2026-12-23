@@ -331,6 +331,7 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "clock" => glyph!("clock"),
         "person.fill.xmark" => glyph!("user-x"),
         "person.fill.checkmark" => glyph!("user-check"),
+        "person.badge.plus" => glyph!("user-plus"),
         "person.badge.clock" => glyph!("user-question"),
         "terminal" => glyph!("terminal2"),
         "square.and.pencil" => glyph!("edit"),

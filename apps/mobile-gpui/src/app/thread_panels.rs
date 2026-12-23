@@ -18,12 +18,26 @@ mod asks;
 mod background;
 mod banners;
 mod commands;
+mod guest;
 mod handoff;
 mod limits;
 mod link;
+mod linked;
+mod place;
 mod sheet;
+mod side_chat;
 mod subagent;
 mod workspace;
+
+pub(super) use linked::is_linked_row;
+
+/// The sheets a thread in the list can open.
+#[derive(Clone, Copy)]
+pub(super) enum RowSheet {
+    Project,
+    Handoff,
+    Guest,
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -37,10 +51,17 @@ pub(super) struct State {
     linked: HashSet<String>,
     link: Option<link::Form>,
     sheet: Option<sheet::Sheet>,
+    /// The thread a sheet is about when it was opened from the list instead of from the thread.
+    about: Option<(Owner, String)>,
     handoff: handoff::Choice,
     outputs: HashMap<String, background::Output>,
     work: Option<Answer>,
     workspace: workspace::State,
+    /// The names of the machines the thread's environment is linked to, by their id.
+    links: Option<HashMap<String, String>>,
+    reading: Option<linked::Reading>,
+    place: place::Choice,
+    guest: guest::Share,
     dismissed: Option<String>,
     /// The background work that was told to stop, and until when it is given time to end.
     stopped: Option<(Vec<String>, i64)>,
@@ -64,7 +85,10 @@ impl State {
     pub(super) fn disconnected(&mut self) {
         self.notices = Default::default();
         self.busy.clear();
-        self.sheet = None;
+        if self.reading.is_none() {
+            self.sheet = None;
+        }
+        self.links = None;
         self.link = None;
         self.outputs.clear();
         self.workspace = Default::default();
@@ -283,6 +307,7 @@ impl App {
         self.forget_stopped();
         self.read_details();
         self.check_folder(false, cx);
+        self.know_links(cx);
         self.remeasure_tail();
         self.set_clock(cx);
         let handoff = |notices: &notices::State| notices.handoff.clone();
@@ -314,8 +339,28 @@ impl App {
     fn panel_target(&self) -> Option<(Owner, String)> {
         match &self.screen {
             Screen::Thread { owner, id, .. } => Some((*owner, id.clone())),
-            _ => None,
+            _ => self.panels.about.clone(),
         }
+    }
+
+    fn panel_row(&self) -> Option<&ThreadRow> {
+        let (_, id) = self.panel_target()?;
+        let rows = &self.panel_env()?.rows;
+        rows.iter()
+            .find(|row| row.id == id)
+            .or_else(|| self.open_row())
+    }
+
+    fn panel_project(&self) -> Option<&Project> {
+        let row = self.panel_row()?;
+        let projects = &self.panel_env()?.projects;
+        projects.iter().find(|project| project.id == row.project_id)
+    }
+
+    /// Whether a message to the thread exists only on this device, which a moved thread refuses.
+    fn panel_waiting(&self) -> bool {
+        self.panel_target()
+            .is_some_and(|(owner, id)| self.waits_in(owner, &id))
     }
 
     fn panel_env(&self) -> Option<&Environment> {

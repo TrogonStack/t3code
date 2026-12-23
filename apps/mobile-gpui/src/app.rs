@@ -58,6 +58,7 @@ mod queue_sheet;
 mod quotes;
 mod requests;
 mod review;
+mod row_menu;
 mod scheduled;
 mod servers;
 mod settings;
@@ -407,6 +408,9 @@ impl App {
                 Update::Threads(..) if self.draft_is_offline() => self.save_draft(cx),
                 _ => {}
             }
+        }
+        if self.settles_linked(owner, &update, cx) {
+            return;
         }
         let Some(env) = self.environments.iter_mut().find(|e| e.id == owner) else {
             return;

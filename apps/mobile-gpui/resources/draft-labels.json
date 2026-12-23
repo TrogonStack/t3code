@@ -1138,5 +1138,17 @@
     "pl": "{statusLabel} · Działa samodzielnie",
     "ru": "{statusLabel} · Выполняется самостоятельно",
     "sv": "{statusLabel} · Körs självständigt"
+  },
+  "Hand off": {
+    "es": "Transferir",
+    "zh": "交接",
+    "pt-BR": "Transferir",
+    "fr": "Transférer",
+    "de": "Übergeben",
+    "ja": "引き継ぐ",
+    "ko": "전달",
+    "pl": "Przekaż",
+    "ru": "Передать",
+    "sv": "Lämna över"
   }
 }

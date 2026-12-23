@@ -951,6 +951,8 @@ impl App {
                 this.remember_query(cx);
                 this.open(owner, id.clone(), title.clone(), cx);
             }));
+        let menu = super::popup::Kind::Row(owner, row.id.clone());
+        let content = self.opens_popup(content, menu, true, cx);
         self.swipe_row(swipe, actions, slim, palette.bg, content, cx)
             .into_any_element()
     }

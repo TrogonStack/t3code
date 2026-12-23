@@ -14,10 +14,17 @@ pub struct Subagent {
     /// The model the provider reports, which can differ from the one asked for.
     pub model: Option<String>,
     pub selection: Option<Selection>,
+    pub remote: Option<(String, String)>,
     stage: Stage,
     started_ms: Option<i64>,
     ended_ms: Option<i64>,
     detail: Option<String>,
+}
+
+/// The machine and the thread there of an agent that works on another machine.
+pub fn remote(child: &Value) -> Option<(String, String)> {
+    let field = |key: &str| child[key].as_str().map(str::to_owned);
+    Some((field("environmentId")?, field("threadId")?))
 }
 
 impl Subagent {
@@ -39,6 +46,7 @@ impl Subagent {
                 .filter(|model| !model.is_empty())
                 .map(str::to_owned),
             selection: Selection::read(&value["modelSelection"]),
+            remote: remote(&value["remoteChild"]),
             stage,
             started_ms: time("startedAt"),
             ended_ms: time("completedAt"),

@@ -535,6 +535,16 @@ impl App {
             return items;
         };
         if trigger.range.start == 0 {
+            if self.offers_side_chat() {
+                for (name, detail) in [
+                    ("side", self.local("Ask a side question in a new side chat")),
+                    ("btw", self.local("Same as /side")),
+                ] {
+                    if name.contains(&query) {
+                        items.push(command(name, detail, Pick::Insert(format!("/{name} "))));
+                    }
+                }
+            }
             let fresh = self.may_start_fresh();
             if fresh && "clear".contains(&query) {
                 items.push(command(

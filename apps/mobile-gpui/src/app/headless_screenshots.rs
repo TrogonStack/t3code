@@ -1,6 +1,7 @@
 mod composer;
 mod feed;
 mod files;
+mod linked_threads;
 mod open_thread;
 mod panels;
 mod review;

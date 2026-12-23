@@ -17,6 +17,14 @@ fn escaped(label: &str) -> String {
 /// The address of a chip for a skill, which ends with its place among those of the thread.
 const SKILL: &str = "t3-context://v1/skill/$";
 
+/// A thread read through a link names files, skills and context of a machine that this app cannot
+/// open them on.
+pub(super) fn points_elsewhere(row: &str, url: &str) -> bool {
+    thread_panels::is_linked_row(row)
+        && thread_link(url).is_none()
+        && (url.starts_with("t3-") || transcript::linked_file(url).is_some())
+}
+
 impl App {
     /// The text with every chip named and typed after what it refers to.
     pub(super) fn with_mentions(&self, text: &str, mentions: &[Mention]) -> Option<String> {
@@ -152,6 +160,9 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if points_elsewhere(row, url) {
+            return;
+        }
         if let Some(skill) = self.chip_skill(url) {
             if let Some(path) = skill.path.clone() {
                 crate::phone::selection_tick();
@@ -160,7 +171,11 @@ impl App {
             return;
         }
         if let Some((environment, thread)) = thread_link(url) {
-            let known = self.open_known_thread(environment.as_deref(), &thread, cx);
+            let mut known = self.open_known_thread(environment.as_deref(), &thread, cx);
+            if let Some(machine) = environment.filter(|machine| !known && self.reads_far(machine)) {
+                self.open_far((machine, thread), String::new(), window, cx);
+                known = true;
+            }
             if !known && !url.starts_with("t3-") {
                 cx.open_url(url);
             }

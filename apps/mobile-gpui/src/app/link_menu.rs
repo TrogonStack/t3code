@@ -280,6 +280,9 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if mentions::points_elsewhere(row, url) {
+            return false;
+        }
         let target = if let Some((environment, id)) = thread_link(url) {
             Target::Thread { environment, id }
         } else if let Some(skill) = self.chip_skill(url) {

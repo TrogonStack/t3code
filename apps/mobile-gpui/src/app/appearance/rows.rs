@@ -143,6 +143,22 @@ impl App {
         }
     }
 
+    pub(in crate::app) fn project_tile(
+        &self,
+        env: &Environment,
+        project: &crate::shell_model::Project,
+        size: f32,
+    ) -> Div {
+        let thread = ThreadRow {
+            project_id: project.id.clone(),
+            project: project.title.clone(),
+            ..Default::default()
+        };
+        let mut card = ThreadCard::new(self, &thread, Some(env), None, 0);
+        card.icon_size = size;
+        card.project_tile()
+    }
+
     pub(super) fn preview_thread_row(
         &self,
         thread: &ThreadRow,
