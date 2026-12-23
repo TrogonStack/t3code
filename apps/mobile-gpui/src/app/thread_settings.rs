@@ -14,7 +14,7 @@ mod notices;
 mod sheet;
 mod toolbar;
 
-pub(super) use sheet::Sheet;
+pub(super) use sheet::{Sheet, round_button};
 
 /// The server answers from a settings file someone may have just changed.
 const LIMITS_FRESH: Duration = Duration::from_secs(5);

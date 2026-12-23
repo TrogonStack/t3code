@@ -48,6 +48,19 @@ impl App {
         )
     }
 
+    /// Asks for one line of text. `Cancel` and a dismissed alert both answer with nothing.
+    pub(super) fn ask_for_text(
+        &self,
+        title: &str,
+        message: &str,
+        accept: &str,
+        window: &Window,
+    ) -> impl Future<Output = Option<String>> + use<> {
+        let labels = [title, message, &self.local("Cancel"), accept];
+        let answer = super::work::ask_text(window, labels, "");
+        async move { answer.recv().await.ok() }
+    }
+
     pub(super) fn report(&self, title: String, message: String, cx: &mut Context<Self>) {
         let ok = self.local("OK");
         cx.spawn(async move |_, cx| {

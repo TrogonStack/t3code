@@ -117,7 +117,7 @@ impl App {
             &self.local("Save"),
         ];
         let last = last.map_or("plan.md", String::as_str);
-        let answer = ask_text::ask_text(window, labels.map(String::as_str), last);
+        let answer = ask_text(window, labels.map(String::as_str), last);
         let lifetime = Rc::downgrade(&self.media.lifetime);
         let (item, window) = (item.clone(), window.window_handle());
         cx.spawn(async move |this, cx| {

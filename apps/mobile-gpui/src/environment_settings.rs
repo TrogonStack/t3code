@@ -12,6 +12,7 @@ pub struct Info {
     pub snoozes: bool,
     pub force_stops: bool,
     pub ends_threads: bool,
+    pub watches_requests: bool,
     pub opens_devin: bool,
     pub snooze_presets: Vec<crate::snooze::Preset>,
     /// The servers of agents whose sign-in notices the user turned off, once the settings are known.
@@ -335,6 +336,7 @@ impl Info {
             snoozes: environment["capabilities"]["threadSnooze"] == true,
             force_stops: environment["capabilities"]["threadForceStop"] == true,
             ends_threads: environment["capabilities"]["threadStop"] == true,
+            watches_requests: environment["capabilities"]["threadPullRequestWatch"] == true,
             opens_devin: config["availableEditors"]
                 .as_array()
                 .is_some_and(|editors| editors.iter().any(|editor| editor == "devin")),

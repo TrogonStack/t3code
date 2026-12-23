@@ -51,7 +51,27 @@ impl Goal {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checks {
+    Passing,
+    Failing,
+    Pending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Review {
+    Approved,
+    ChangesRequested,
+    Required,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Author {
+    pub login: String,
+    pub avatar: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Link {
     pub host: String,
     pub repository: String,
@@ -60,6 +80,21 @@ pub struct Link {
     pub title: String,
     /// `Unknown` until the host has answered.
     pub state: PullRequestState,
+    /// Layers below this one in its chain.
+    pub depth: usize,
+    /// How many layers the chain has, on its lowest layer only.
+    pub stack: Option<usize>,
+    /// Listed because its stack is linked.
+    pub stacked: bool,
+    pub watched: bool,
+    pub author: Option<Author>,
+    pub base: Option<String>,
+    pub conflict: bool,
+    pub checks: Option<Checks>,
+    pub review: Option<Review>,
+    pub additions: u64,
+    pub deletions: u64,
+    pub updated_ms: Option<i64>,
 }
 
 impl Link {
@@ -68,6 +103,50 @@ impl Link {
             self.state,
             PullRequestState::Merged | PullRequestState::Closed
         )
+    }
+
+    fn read(link: &Value, depth: usize, stack: Option<usize>) -> Option<Self> {
+        let snapshot = &link["snapshot"];
+        let state = match text(snapshot, "state") {
+            None => PullRequestState::Unknown,
+            Some("merged") => PullRequestState::Merged,
+            Some("closed") => PullRequestState::Closed,
+            Some(_) if snapshot["isDraft"] == true => PullRequestState::Draft,
+            Some(_) => PullRequestState::Open,
+        };
+        Some(Self {
+            host: text(link, "host")?.into(),
+            repository: text(link, "repository")?.into(),
+            number: link["number"].as_u64()?,
+            url: text(link, "url")?.into(),
+            title: text(snapshot, "title").unwrap_or_default().into(),
+            state,
+            depth,
+            stack,
+            stacked: link["source"] == "stack",
+            watched: present(link, "watch"),
+            author: text(&snapshot["author"], "login").map(|login| Author {
+                login: login.into(),
+                avatar: text(&snapshot["author"], "avatarUrl").map(str::to_owned),
+            }),
+            base: path(snapshot, "baseBranch"),
+            conflict: state == PullRequestState::Open && snapshot["mergeability"] == "conflicting",
+            checks: match text(snapshot, "checksState") {
+                Some("passing") => Some(Checks::Passing),
+                Some("failing") => Some(Checks::Failing),
+                Some("pending") => Some(Checks::Pending),
+                _ => None,
+            },
+            review: match text(snapshot, "reviewDecision") {
+                Some("approved") => Some(Review::Approved),
+                Some("changes-requested") => Some(Review::ChangesRequested),
+                Some("review-required") => Some(Review::Required),
+                _ => None,
+            },
+            additions: snapshot["additions"].as_u64().unwrap_or(0),
+            deletions: snapshot["deletions"].as_u64().unwrap_or(0),
+            updated_ms: text(snapshot, "updatedAt").and_then(timestamp_ms),
+        })
     }
 }
 
@@ -116,7 +195,9 @@ pub struct Facts {
     pub root: Option<String>,
     pub worktree: Option<String>,
     pub branch: Option<String>,
-    pub tracks_folders: bool,
+    pub tracked_folders: usize,
+    pub home: Option<crate::pull_request_link::Home>,
+    pub watches: bool,
     pub origin: Option<Origin>,
     pub goal: Option<Goal>,
     pub links: Vec<Link>,
@@ -222,7 +303,7 @@ fn links(thread: &Value) -> Vec<Link> {
             text(link, "repository").unwrap_or_default().to_lowercase()
         )
     };
-    let mut chains: Vec<Vec<usize>> = Vec::new();
+    let mut chains: Vec<Vec<(usize, usize)>> = Vec::new();
     let mut used = HashSet::new();
     let mut stacks: Vec<(String, Vec<usize>)> = Vec::new();
     for (index, link) in links.iter().enumerate() {
@@ -263,7 +344,13 @@ fn links(thread: &Value) -> Vec<Link> {
                 .position(|n| links[i]["number"].as_u64() == Some(*n))
                 .unwrap_or(usize::MAX)
         });
-        chains.push(members);
+        chains.push(
+            members
+                .into_iter()
+                .enumerate()
+                .map(|(depth, i)| (i, depth))
+                .collect(),
+        );
     }
     let rest: Vec<usize> = (0..links.len()).filter(|i| !used.contains(i)).collect();
     let mut heads: HashMap<String, Option<usize>> = HashMap::new();
@@ -298,45 +385,43 @@ fn links(thread: &Value) -> Vec<Link> {
     let mut seen = HashSet::new();
     for start in roots.into_iter().chain(rest) {
         let mut chain = Vec::new();
-        let mut pending = vec![start];
-        while let Some(index) = pending.pop() {
+        let mut pending = vec![(start, 0)];
+        while let Some((index, depth)) = pending.pop() {
             if seen.insert(index) {
-                chain.push(index);
-                pending.extend(below.get(&index).into_iter().flatten().rev());
+                chain.push((index, depth));
+                let above = below.get(&index).into_iter().flatten().rev();
+                pending.extend(above.map(|&index| (index, depth + 1)));
             }
         }
         if !chain.is_empty() {
             chains.push(chain);
         }
     }
-    let open = |index: &usize| {
+    let open = |(index, _): &(usize, usize)| {
         let state = text(&links[*index]["snapshot"], "state");
         state.is_none_or(|state| state == "open")
     };
-    let (first, last): (Vec<_>, Vec<_>) =
-        chains.into_iter().partition(|chain| chain.iter().any(open));
-    first
+    let updated = |index: usize| {
+        text(&links[index]["snapshot"], "updatedAt")
+            .or_else(|| text(links[index], "linkedAt"))
+            .and_then(timestamp_ms)
+    };
+    chains.sort_by_key(|chain| {
+        let newest = chain.iter().filter_map(|&(index, _)| updated(index)).max();
+        (!chain.iter().any(open), std::cmp::Reverse(newest))
+    });
+    chains
         .into_iter()
-        .chain(last)
-        .flatten()
-        .filter_map(|index| {
-            let link = links[index];
-            let snapshot = &link["snapshot"];
-            Some(Link {
-                host: text(link, "host")?.into(),
-                repository: text(link, "repository")?.into(),
-                number: link["number"].as_u64()?,
-                url: text(link, "url")?.into(),
-                title: text(snapshot, "title").unwrap_or_default().into(),
-                state: match text(snapshot, "state") {
-                    None => PullRequestState::Unknown,
-                    Some("merged") => PullRequestState::Merged,
-                    Some("closed") => PullRequestState::Closed,
-                    Some(_) if snapshot["isDraft"] == true => PullRequestState::Draft,
-                    Some(_) => PullRequestState::Open,
-                },
-            })
+        .flat_map(|chain| {
+            let layers = chain.len();
+            chain
+                .into_iter()
+                .enumerate()
+                .map(move |(at, (index, depth))| {
+                    (index, depth, (at == 0 && layers > 1).then_some(layers))
+                })
         })
+        .filter_map(|(index, depth, stack)| Link::read(links[index], depth, stack))
         .collect()
 }
 
@@ -369,7 +454,12 @@ impl Shell {
                 .filter(|root| !root.trim().is_empty()),
             worktree: path(thread, "worktreePath"),
             branch: path(thread, "branch"),
-            tracks_folders: project.is_some_and(|p| p.tracks_folders),
+            tracked_folders: project.map_or(0, |p| p.tracked_folders),
+            home: project.and_then(|p| p.repository.as_ref()?.home.clone()),
+            watches: !present(thread, "archivedAt")
+                && !present(thread, "settledAt")
+                && thread["settledOverride"] != "settled"
+                && lineage["relationshipToParent"] != "subagent",
             origin,
             goal: Goal::read(&thread["goal"]),
             links: links(thread),
@@ -394,6 +484,10 @@ impl Shell {
 
     pub fn worktree(&self, id: &str) -> Option<&str> {
         text(self.threads.get(id)?, "worktreePath").filter(|path| !path.trim().is_empty())
+    }
+
+    pub fn branch(&self, id: &str) -> Option<&str> {
+        text(self.threads.get(id)?, "branch").filter(|name| !name.trim().is_empty())
     }
 
     /// The run to interrupt when a thread is stopped from outside.
@@ -506,22 +600,28 @@ mod tests {
         };
         let mut dismissed = link(9, "open", "z", "main");
         dismissed["source"] = json!("stack-dismissed");
+        let mut recent = link(7, "open", "y", "main");
+        recent["snapshot"]["updatedAt"] = json!("2026-02-01T00:00:00Z");
         let shell = shell(
             json!([{"id":"t","projectId":"p","title":"T","pullRequests":[
                 link(1, "merged", "old", "main"),
                 link(3, "open", "c", "b"),
                 link(2, "open", "b", "main"),
+                recent,
                 dismissed,
             ]}]),
         );
-        let numbers: Vec<_> = shell
+        let lines: Vec<_> = shell
             .facts("t")
             .unwrap()
             .links
             .iter()
-            .map(|link| link.number)
+            .map(|link| (link.number, link.depth, link.stack))
             .collect();
-        assert_eq!(numbers, [2, 3, 1]);
+        assert_eq!(
+            lines,
+            [(7, 0, None), (2, 0, Some(2)), (3, 1, None), (1, 0, None)]
+        );
     }
 
     #[test]

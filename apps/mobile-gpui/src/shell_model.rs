@@ -119,8 +119,9 @@ impl ThreadRow {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PullRequestState {
+    #[default]
     Unknown,
     Draft,
     Open,
@@ -199,6 +200,7 @@ pub struct Project {
     pub scratch: bool,
     pub default_worktree: Option<bool>,
     pub tracks_folders: bool,
+    pub tracked_folders: usize,
     pub auto_selectable: bool,
     pub id: String,
     pub title: String,
@@ -214,6 +216,7 @@ pub struct Repository {
     pub key: String,
     pub name: Option<String>,
     pub relative: Option<String>,
+    pub home: Option<crate::pull_request_link::Home>,
 }
 
 impl Repository {
@@ -236,6 +239,7 @@ impl Repository {
             key: key.into(),
             name: text(identity, "displayName").map(str::to_owned),
             relative,
+            home: crate::pull_request_link::Home::read(identity),
         })
     }
 }
@@ -251,6 +255,7 @@ impl Project {
             tracks_folders: project["trackedFolders"]
                 .as_array()
                 .is_some_and(|v| !v.is_empty()),
+            tracked_folders: project["trackedFolders"].as_array().map_or(0, Vec::len),
             id: text(project, "id")?.into(),
             title: text(project, "title")?.into(),
             root: root.into(),

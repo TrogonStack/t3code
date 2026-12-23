@@ -2,6 +2,7 @@
 use super::*;
 use std::collections::HashSet;
 use std::sync::Arc;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 const READ: Duration = Duration::from_secs(30);
 const WRITE: Duration = Duration::from_secs(300);
@@ -16,7 +17,7 @@ pub enum Term {
 }
 
 impl Term {
-    fn of_host(kind: Option<&str>) -> Self {
+    pub fn of_host(kind: Option<&str>) -> Self {
         match kind {
             Some("gitlab") => Self::Mr,
             None
@@ -101,6 +102,13 @@ pub struct OpenRequest {
     pub url: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub path: String,
+    pub insertions: u64,
+    pub deletions: u64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
     pub repo: bool,
@@ -110,11 +118,17 @@ pub struct Status {
     pub default_branch: bool,
     pub dirty: bool,
     pub changed: u64,
+    pub insertions: u64,
+    pub deletions: u64,
+    /// `None` when the server left the list out.
+    pub files: Option<Vec<ChangedFile>>,
     pub upstream: bool,
     pub ahead: u64,
     pub behind: u64,
     pub ahead_of_default: Option<u64>,
     pub request: Option<OpenRequest>,
+    /// The branch's request in any state.
+    pub any_request: Option<u64>,
 }
 
 fn filled(value: &Value) -> Option<&str> {
@@ -132,7 +146,19 @@ pub(super) fn web_address(value: &Value) -> Option<String> {
 impl Status {
     fn read(local: &Value, remote: &Value) -> Self {
         let tree = &local["workingTree"];
-        let files = tree["files"].as_array().map_or(0, Vec::len) as u64;
+        let count = |value: &Value, key: &str| value[key].as_u64().unwrap_or(0);
+        let files: Vec<_> = tree["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| {
+                Some(ChangedFile {
+                    path: filled(&file["path"])?.to_owned(),
+                    insertions: count(file, "insertions"),
+                    deletions: count(file, "deletions"),
+                })
+            })
+            .collect();
         let request = &remote["pr"];
         Self {
             repo: local["isRepo"] == true,
@@ -141,10 +167,13 @@ impl Status {
             origin: local["hasPrimaryRemote"] == true,
             default_branch: local["isDefaultRef"] == true,
             dirty: local["hasWorkingTreeChanges"] == true,
-            changed: tree["fileCount"].as_u64().unwrap_or(files),
+            changed: tree["fileCount"].as_u64().unwrap_or(files.len() as u64),
+            insertions: count(tree, "insertions"),
+            deletions: count(tree, "deletions"),
+            files: (tree["filesOmitted"] != true).then_some(files),
             upstream: remote["hasUpstream"] == true,
-            ahead: remote["aheadCount"].as_u64().unwrap_or(0),
-            behind: remote["behindCount"].as_u64().unwrap_or(0),
+            ahead: count(remote, "aheadCount"),
+            behind: count(remote, "behindCount"),
             ahead_of_default: remote["aheadOfDefaultCount"].as_u64(),
             request: (request["state"] == "open")
                 .then(|| {
@@ -154,6 +183,7 @@ impl Status {
                     })
                 })
                 .flatten(),
+            any_request: request["number"].as_u64(),
         }
     }
 
@@ -258,7 +288,21 @@ pub enum Action {
         /// The branch the person agreed to, so a checkout meanwhile cannot redirect the push.
         on: Option<String>,
         new_branch: bool,
+        with: Contents,
     },
+    Switch(String),
+    Create(String),
+    Worktree {
+        base: String,
+        name: String,
+    },
+}
+
+/// What a commit takes; nothing set means every change under a written message.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contents {
+    pub message: Option<String>,
+    pub files: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -266,7 +310,31 @@ pub struct Request {
     pub epoch: u64,
     pub thread: String,
     pub cwd: String,
+    /// The folder is a repository beside the thread's own, whose branch the thread never records.
+    pub repository: bool,
     pub action: Action,
+}
+
+/// How much of a folder's status a screen reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum View {
+    Row,
+    Whole,
+    Files,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Watched {
+    pub cwd: String,
+    pub view: View,
+}
+
+/// Every folder the open Git sheets show; it replaces the last one sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Follow {
+    pub epoch: u64,
+    pub thread: String,
+    pub folders: Vec<Watched>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,19 +353,28 @@ pub enum Outcome {
         title: String,
         description: Option<String>,
         url: Option<String>,
+        committed: bool,
     },
+    /// The folder changed branch, which the screen itself shows.
+    Moved,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// The server's own words, or none.
     Action(String),
+    /// The action stopped after it checked out a branch it had created.
+    OnNewBranch {
+        message: String,
+        branch: String,
+    },
     Branches(String),
     ThreadBranch,
 }
 
 pub enum News {
     Status(String, Option<Arc<Status>>),
+    Folder(String, Watched, Result<Arc<Status>, String>),
     Step(String, Step),
     Ended(String, Result<Outcome, Fault>),
 }
@@ -318,15 +395,17 @@ macro_rules! method {
         }
     };
 }
-method!(Watch, "subscribeVcsStatus");
+method!(Subscribe, "subscribeVcsStatus");
 method!(Refresh, "vcs.refreshStatus");
 method!(Pull, "vcs.pull");
 method!(Run, "git.runStackedAction");
 method!(CreateBranch, "vcs.createRef");
+method!(SwitchBranch, "vcs.switchRef");
+method!(CreateWorktree, "vcs.createWorktree");
 
 struct Folder {
+    watched: Watched,
     thread: String,
-    cwd: String,
     /// Gone once the server ended the stream; it is not asked again on this connection.
     request: Option<String>,
     local: Value,
@@ -339,6 +418,7 @@ enum Stage {
     Run { phase: String },
     Names(Vec<String>),
     Create,
+    Move,
     Record(Record),
 }
 
@@ -358,12 +438,44 @@ struct Job {
 #[derive(Default)]
 pub(super) struct Git {
     folder: Option<Folder>,
-    stale: bool,
+    followed: Vec<Folder>,
+    stale: HashSet<String>,
     refreshes: HashSet<String>,
     jobs: Vec<Job>,
 }
 
 type Frame = (String, String);
+
+/// A typed name as a branch, inside `feature/` unless it names its own folder.
+pub fn feature_name(typed: &str) -> String {
+    let edge = |letter: char| "./_-".contains(letter);
+    let plain: String = typed
+        .nfd()
+        .filter(|letter| !is_combining_mark(*letter) && !"'\"`".contains(*letter))
+        .collect::<String>()
+        .trim()
+        .to_lowercase();
+    let mut name = String::new();
+    for letter in plain
+        .trim_matches(|letter: char| edge(letter) || letter.is_whitespace())
+        .chars()
+    {
+        let letter = match letter {
+            'a'..='z' | '0'..='9' | '_' | '/' => letter,
+            _ => '-',
+        };
+        if !("/-".contains(letter) && name.ends_with(letter)) {
+            name.push(letter);
+        }
+    }
+    let name = name.trim_matches(edge);
+    let name = name.get(..64).unwrap_or(name).trim_end_matches(edge);
+    match name {
+        "" => "feature/update".into(),
+        name if name.contains('/') => name.into(),
+        name => format!("feature/{name}"),
+    }
+}
 
 fn feature_branch(names: &[String]) -> String {
     let known: HashSet<String> = names.iter().map(|name| name.to_lowercase()).collect();
@@ -396,7 +508,19 @@ impl Request {
     fn run(&self, rpc: &mut Session, publish: Publish) -> Option<Frame> {
         let mut payload = json!({"actionId": compose::new_id().ok()?, "cwd": self.cwd,
             "action": publish.tag(), "threadId": self.thread});
-        if let Action::Publish { on, new_branch, .. } = &self.action {
+        if let Action::Publish {
+            on,
+            new_branch,
+            with,
+            ..
+        } = &self.action
+        {
+            if let Some(message) = &with.message {
+                payload["commitMessage"] = message.as_str().into();
+            }
+            if let Some(files) = &with.files {
+                payload["filePaths"] = json!(files);
+            }
             if let Some(branch) = on {
                 payload["expectedBranch"] = branch.as_str().into();
             }
@@ -413,21 +537,63 @@ impl Request {
             .ok()
     }
 
-    fn create(&self, rpc: &mut Session, shell: &Shell, name: &str) -> Option<Frame> {
-        let mut payload = json!({"cwd": self.cwd, "refName": name, "switchRef": true});
+    fn addressed(&self, shell: &Shell, mut payload: Value) -> Value {
+        payload["cwd"] = self.cwd.as_str().into();
         if shell.worktree(&self.thread) == Some(self.cwd.as_str()) {
             payload["threadId"] = self.thread.as_str().into();
         }
+        payload
+    }
+
+    fn create(&self, rpc: &mut Session, shell: &Shell, name: &str) -> Option<Frame> {
+        let payload = self.addressed(shell, json!({"refName": name, "switchRef": true}));
         rpc.request::<CreateBranch>(&payload).ok()
     }
 
-    fn record(&self, rpc: &mut Session, shell: &Shell, branch: &str) -> Option<Frame> {
+    fn switch(&self, rpc: &mut Session, shell: &Shell, name: &str) -> Option<Frame> {
+        let payload = self.addressed(shell, json!({"refName": name}));
+        rpc.request::<SwitchBranch>(&payload).ok()
+    }
+
+    /// The thread keeps its worktree unless `worktree` names the one it moves to.
+    fn record(
+        &self,
+        rpc: &mut Session,
+        shell: &Shell,
+        branch: Option<&str>,
+        worktree: Option<&str>,
+    ) -> Option<Frame> {
         rpc.request::<rpc::OrchestrationDispatchCommand>(&json!({
             "type": "thread.metadata.update", "commandId": compose::new_id().ok()?,
             "threadId": self.thread, "branch": branch,
-            "worktreePath": shell.worktree(&self.thread),
+            "worktreePath": worktree.or_else(|| shell.worktree(&self.thread)),
         }))
         .ok()
+    }
+}
+
+impl Request {
+    /// Whether it writes the branch it ends on back to the thread.
+    fn moves_thread(&self) -> bool {
+        !self.repository
+            && match &self.action {
+                Action::Pull => false,
+                Action::Publish { new_branch, .. } => *new_branch,
+                Action::Switch(_) | Action::Create(_) | Action::Worktree { .. } => true,
+            }
+    }
+
+    fn resume(&self, rpc: &mut Session, publish: Publish) -> Next {
+        match self.run(rpc, publish) {
+            Some(frame) => Next::Wait(
+                Stage::Run {
+                    phase: String::new(),
+                },
+                frame,
+                Some(Step::Phase(String::new())),
+            ),
+            None => Next::End(Err(Fault::Action(String::new()))),
+        }
     }
 }
 
@@ -449,37 +615,67 @@ impl Git {
         let current = self
             .folder
             .as_ref()
-            .map(|folder| (folder.thread.as_str(), folder.cwd.as_str()));
+            .map(|folder| (folder.thread.as_str(), folder.watched.cwd.as_str()));
         if current != open {
             if let Some(old) = self.folder.take().and_then(|folder| folder.request) {
                 frames.push(rpc.interrupt(&old));
             }
             if let Some((thread, cwd)) = open {
-                let watch = rpc
-                    .request::<Watch>(
-                        &json!({"cwd": cwd, "threadId": thread, "omitWorkingTreeFiles": true}),
-                    )
-                    .ok();
-                let (request, frame) = watch.unzip();
-                frames.extend(frame);
-                self.folder = Some(Folder {
-                    thread: thread.into(),
+                let watched = Watched {
                     cwd: cwd.into(),
-                    request,
-                    local: Value::Null,
-                    remote: Value::Null,
-                    status: None,
-                });
-                self.stale = true;
+                    view: View::Whole,
+                };
+                let (folder, frame) = Folder::watch(rpc, thread, watched, true);
+                frames.extend(frame);
+                self.folder = Some(folder);
+                self.stale.insert(cwd.into());
             }
         }
-        if std::mem::take(&mut self.stale)
-            && let Some(folder) = &self.folder
-            && let Ok((id, frame)) =
-                rpc.request::<Refresh>(&json!({"cwd": folder.cwd, "omitResult": true}))
-        {
-            self.refreshes.insert(id);
-            frames.push(frame);
+        self.followed.retain(|folder| {
+            let kept = open.is_some_and(|(thread, _)| thread == folder.thread);
+            if !kept && let Some(id) = &folder.request {
+                frames.push(rpc.interrupt(id));
+            }
+            kept
+        });
+        for cwd in std::mem::take(&mut self.stale) {
+            if let Ok((id, frame)) =
+                rpc.request::<Refresh>(&json!({"cwd": cwd, "omitResult": true}))
+            {
+                self.refreshes.insert(id);
+                frames.push(frame);
+            }
+        }
+        frames
+    }
+
+    /// Subscribes to the folders `follow` adds and drops the ones it leaves out.
+    pub(super) fn follow(
+        &mut self,
+        rpc: &mut Session,
+        access: Access,
+        shell: &Shell,
+        follow: Follow,
+    ) -> Vec<String> {
+        let mut frames = Vec::new();
+        if access.epoch != follow.epoch || !access.read {
+            return frames;
+        }
+        self.followed.retain(|folder| {
+            let kept = folder.thread == follow.thread && follow.folders.contains(&folder.watched);
+            if !kept && let Some(id) = &folder.request {
+                frames.push(rpc.interrupt(id));
+            }
+            kept
+        });
+        for watched in follow.folders {
+            if self.followed.iter().any(|folder| folder.watched == watched) {
+                continue;
+            }
+            let own = shell.worktree(&follow.thread) == Some(watched.cwd.as_str());
+            let (folder, frame) = Folder::watch(rpc, &follow.thread, watched, own);
+            frames.extend(frame);
+            self.followed.push(folder);
         }
         frames
     }
@@ -495,7 +691,7 @@ impl Git {
         if access.epoch != request.epoch
             || !access.read
             || !access.git_write
-            || (new_branch && !access.operate)
+            || (request.moves_thread() && !access.operate)
             || !shell.has_live_thread(&request.thread)
             || self.jobs.iter().any(|job| job.request.cwd == request.cwd)
         {
@@ -513,6 +709,17 @@ impl Git {
                 let phase = String::new();
                 (Stage::Run { phase }, frame)
             }),
+            Action::Switch(name) => request
+                .switch(rpc, shell, name)
+                .map(|frame| (Stage::Move, frame)),
+            Action::Create(name) => request
+                .create(rpc, shell, name)
+                .map(|frame| (Stage::Move, frame)),
+            Action::Worktree { base, name } => rpc
+                .request::<CreateWorktree>(&json!({"cwd": request.cwd, "refName": base,
+                    "newRefName": name, "path": null}))
+                .ok()
+                .map(|frame| (Stage::Move, frame)),
         };
         let Some((stage, (id, frame))) = started else {
             return Err(request.failed());
@@ -529,7 +736,7 @@ impl Git {
     pub(super) fn expire(&mut self, now: Instant) -> Option<(String, News)> {
         let index = self.jobs.iter().position(|job| now >= job.until)?;
         let job = self.jobs.swap_remove(index);
-        self.stale = true;
+        self.stale.insert(job.request.cwd.clone());
         Some((job.id, job.request.failed()))
     }
 
@@ -557,7 +764,27 @@ impl Git {
                 folder.status = None;
                 return Some((None, Some(News::Status(folder.thread.clone(), None))));
             };
-            return Some((None, folder.apply(value)));
+            let news = folder
+                .apply(value)
+                .map(|status| News::Status(folder.thread.clone(), Some(status)));
+            return Some((None, news));
+        }
+        if let Some(folder) = self
+            .followed
+            .iter_mut()
+            .find(|folder| folder.request.as_ref() == Some(request_id))
+        {
+            let read = match event {
+                Event::Item { value, .. } => folder.apply(value).map(Ok),
+                Event::Failed { message, .. } => Some(Err(message.clone())),
+                _ => None,
+            };
+            if !matches!(event, Event::Item { .. }) {
+                folder.request = None;
+            }
+            let news =
+                read.map(|read| News::Folder(folder.thread.clone(), folder.watched.clone(), read));
+            return Some((None, news));
         }
         if self.refreshes.contains(request_id) {
             if !matches!(event, Event::Item { .. }) {
@@ -571,8 +798,8 @@ impl Git {
         match next {
             None => Some((None, step.map(|step| News::Step(thread, step)))),
             Some(Next::End(result)) => {
-                self.jobs.swap_remove(index);
-                self.stale = true;
+                let job = self.jobs.swap_remove(index);
+                self.stale.insert(job.request.cwd);
                 Some((None, Some(News::Ended(thread, result))))
             }
             Some(Next::Wait(stage, (id, frame), step)) => {
@@ -592,7 +819,33 @@ impl Git {
 }
 
 impl Folder {
-    fn apply(&mut self, value: &Value) -> Option<News> {
+    fn watch(
+        rpc: &mut Session,
+        thread: &str,
+        watched: Watched,
+        own: bool,
+    ) -> (Self, Option<String>) {
+        let mut payload = json!({"cwd": watched.cwd,
+            "omitWorkingTreeFiles": watched.view != View::Files});
+        if own {
+            payload["threadId"] = thread.into();
+        }
+        if watched.view == View::Row {
+            payload["includeRemote"] = false.into();
+        }
+        let (request, frame) = rpc.request::<Subscribe>(&payload).ok().unzip();
+        let folder = Self {
+            watched,
+            thread: thread.into(),
+            request,
+            local: Value::Null,
+            remote: Value::Null,
+            status: None,
+        };
+        (folder, frame)
+    }
+
+    fn apply(&mut self, value: &Value) -> Option<Arc<Status>> {
         match value["_tag"].as_str()? {
             "snapshot" => {
                 self.local = value["local"].clone();
@@ -611,7 +864,7 @@ impl Folder {
         }
         let status = Arc::new(status);
         self.status = Some(status.clone());
-        Some(News::Status(self.thread.clone(), Some(status)))
+        Some(status)
     }
 }
 
@@ -651,17 +904,22 @@ impl Job {
                     Some("hook_finished") => Some(Step::Phase(phase.clone())),
                     Some("action_failed") => {
                         let message = text("message").unwrap_or_default();
-                        return (Some(failed(&message)), None);
+                        let fault = match text("createdBranch") {
+                            Some(branch) => Fault::OnNewBranch { message, branch },
+                            None => Fault::Action(message),
+                        };
+                        return (Some(Next::End(Err(fault))), None);
                     }
                     Some("action_finished") => {
                         let result = &value["result"];
-                        let outcome = published(&result["toast"]);
-                        let created = filled(&result["branch"]["name"])
-                            .filter(|_| result["branch"]["status"] == "created");
+                        let outcome = published(result);
+                        let created = filled(&result["branch"]["name"]).filter(|_| {
+                            result["branch"]["status"] == "created" && !request.repository
+                        });
                         let next = match created {
                             None => Next::End(Ok(outcome)),
                             Some(_) if !access.operate => Next::End(Err(Fault::ThreadBranch)),
-                            Some(branch) => match request.record(rpc, shell, branch) {
+                            Some(branch) => match request.record(rpc, shell, Some(branch), None) {
                                 Some(frame) => {
                                     Next::Wait(Stage::Record(Record::Done(outcome)), frame, None)
                                 }
@@ -683,16 +941,7 @@ impl Job {
                         Outcome::Pulled(filled(&value["refName"]).unwrap_or_default().into())
                     })),
                     (Stage::Record(Record::Done(outcome)), _) => Next::End(Ok(outcome)),
-                    (Stage::Record(Record::Run(publish)), _) => match request.run(rpc, publish) {
-                        Some(frame) => Next::Wait(
-                            Stage::Run {
-                                phase: String::new(),
-                            },
-                            frame,
-                            Some(Step::Phase(String::new())),
-                        ),
-                        None => failed(""),
-                    },
+                    (Stage::Record(Record::Run(publish)), _) => request.resume(rpc, publish),
                     (Stage::Names(mut names), _) => {
                         names.extend(
                             value["refs"]
@@ -716,9 +965,12 @@ impl Job {
                             };
                         step.unwrap_or_else(|| failed(""))
                     }
+                    (Stage::Create, Action::Publish { publish, .. }) if request.repository => {
+                        request.resume(rpc, *publish)
+                    }
                     (Stage::Create, Action::Publish { publish, .. }) => {
                         let frame = filled(&value["refName"])
-                            .and_then(|branch| request.record(rpc, shell, branch));
+                            .and_then(|branch| request.record(rpc, shell, Some(branch), None));
                         match frame {
                             Some(frame) => {
                                 Next::Wait(Stage::Record(Record::Run(*publish)), frame, None)
@@ -726,7 +978,19 @@ impl Job {
                             None => failed(""),
                         }
                     }
-                    (Stage::Create, Action::Pull) | (Stage::Run { .. }, _) => failed(""),
+                    (Stage::Move, _) => {
+                        let tree = &value["worktree"];
+                        let branch = filled(&tree["refName"])
+                            .or_else(|| filled(&value["refName"]))
+                            .or_else(|| shell.branch(&request.thread));
+                        match request.record(rpc, shell, branch, filled(&tree["path"])) {
+                            Some(frame) => {
+                                Next::Wait(Stage::Record(Record::Done(Outcome::Moved)), frame, None)
+                            }
+                            None => failed(""),
+                        }
+                    }
+                    (Stage::Create, _) | (Stage::Run { .. }, _) => failed(""),
                 };
                 (Some(next), None)
             }
@@ -735,7 +999,8 @@ impl Job {
     }
 }
 
-fn published(toast: &Value) -> Outcome {
+fn published(result: &Value) -> Outcome {
+    let toast = &result["toast"];
     let cta = &toast["cta"];
     Outcome::Published {
         title: filled(&toast["title"]).unwrap_or_default().into(),
@@ -743,12 +1008,25 @@ fn published(toast: &Value) -> Outcome {
         url: (cta["kind"] == "open_pr")
             .then(|| web_address(&cta["url"]))
             .flatten(),
+        committed: result["commit"]["status"] == "created",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_typed_name_becomes_a_branch_git_accepts() {
+        for (typed, branch) in [
+            ("  Añadir: menú's  fix! ", "feature/anadir-menus-fix"),
+            ("Fix//Login--Page/", "fix/login-page"),
+            ("...", "feature/update"),
+            (&"a".repeat(80), &format!("feature/{}", "a".repeat(64))),
+        ] {
+            assert_eq!(feature_name(typed), branch);
+        }
+    }
 
     fn status(change: impl FnOnce(&mut Status)) -> Status {
         let mut status = Status {
@@ -843,10 +1121,12 @@ mod tests {
             epoch: 2,
             thread: "t".into(),
             cwd: "/w".into(),
+            repository: false,
             action: Action::Publish {
                 publish: Publish::Push,
                 on: None,
                 new_branch: true,
+                with: Contents::default(),
             },
         };
         let first = git.start(&mut rpc, access, &shell, request).ok().unwrap();

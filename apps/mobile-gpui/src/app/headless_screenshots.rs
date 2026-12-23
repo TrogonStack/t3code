@@ -184,9 +184,13 @@ impl Phone {
     }
 
     fn scroll(&mut self, dy: f32) {
+        self.scroll_at(HEIGHT / 2., dy);
+    }
+
+    fn scroll_at(&mut self, y: f32, dy: f32) {
         for _ in 0..12 {
             self.cx.simulate_event(gpui::ScrollEvent {
-                position: point(px(WIDTH / 2.), px(HEIGHT / 2.)),
+                position: point(px(WIDTH / 2.), px(y)),
                 delta: gpui::ScrollDelta::Pixels(point(px(0.), px(dy / 12.))),
                 ..Default::default()
             });

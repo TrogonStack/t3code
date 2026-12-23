@@ -187,6 +187,14 @@ pub struct RunStop {
     pub background: bool,
 }
 
+/// A repository other than the thread's own folder that its turns changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Changed {
+    pub path: String,
+    pub name: String,
+    pub cwd: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Detail {
     pub facts: Facts,
@@ -199,6 +207,15 @@ pub struct Detail {
     pub wants_worktree: bool,
     pub tally: Option<Tally>,
     pub agents: Vec<Agent>,
+    /// The repository changed last comes first.
+    pub changed: Vec<Changed>,
+}
+
+struct Scope {
+    id: String,
+    /// The newest turn checkpoint, or -1.
+    latest: i64,
+    repository: Changed,
 }
 
 struct Run {
@@ -216,6 +233,7 @@ pub(super) struct Projection {
     runs: HashMap<String, Run>,
     agents: Vec<Value>,
     stops: Vec<Value>,
+    scopes: Vec<Scope>,
     last: Option<Arc<Detail>>,
 }
 
@@ -716,6 +734,63 @@ impl Projection {
         );
     }
 
+    fn scope(&mut self, scope: &Value) -> bool {
+        let Some((id, path, cwd)) = text(scope, "id")
+            .and_then(|id| Some((id, filled(scope, "repositoryPath")?, filled(scope, "cwd")?)))
+        else {
+            return false;
+        };
+        let latest = self
+            .scopes
+            .iter()
+            .find(|known| known.id == id)
+            .map_or(-1, |s| s.latest);
+        self.scopes.retain(|known| known.id != id);
+        let name = text(scope, "label").map(str::to_owned);
+        self.scopes.push(Scope {
+            id: id.into(),
+            latest,
+            repository: Changed {
+                name: name
+                    .or_else(|| folder_name(&cwd))
+                    .unwrap_or_else(|| cwd.clone()),
+                path,
+                cwd,
+            },
+        });
+        self.scopes.sort_by_cached_key(|scope| {
+            let Changed { name, path, .. } = &scope.repository;
+            (name.to_lowercase(), path.clone())
+        });
+        true
+    }
+
+    fn checkpoint(&mut self, checkpoint: &Value) -> bool {
+        let ordinal = checkpoint["ordinalWithinScope"]
+            .as_i64()
+            .filter(|_| !checkpoint["runId"].is_null());
+        let scope = self
+            .scopes
+            .iter_mut()
+            .find(|scope| text(checkpoint, "scopeId") == Some(&scope.id));
+        match scope.zip(ordinal) {
+            Some((scope, ordinal)) if ordinal > scope.latest => {
+                scope.latest = ordinal;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn changed(&self) -> Vec<Changed> {
+        let mut scopes: Vec<&Scope> = self.scopes.iter().collect();
+        scopes.sort_by_key(|scope| std::cmp::Reverse(scope.latest));
+        scopes
+            .into_iter()
+            .map(|scope| scope.repository.clone())
+            .collect()
+    }
+
     fn upsert(items: &mut Vec<Value>, item: &Value) {
         match items.iter_mut().find(|known| known["id"] == item["id"]) {
             Some(known) => *known = item.clone(),
@@ -749,6 +824,12 @@ impl Projection {
                 for run in list(projection, "runs") {
                     self.run(run);
                 }
+                for scope in list(projection, "checkpointScopes") {
+                    self.scope(scope);
+                }
+                for checkpoint in list(projection, "checkpoints") {
+                    self.checkpoint(checkpoint);
+                }
                 true
             }
             Some("event") => {
@@ -763,6 +844,8 @@ impl Projection {
                     Some("turn-item.updated") if Self::interrupt(payload) => {
                         Self::upsert(&mut self.stops, payload);
                     }
+                    Some("checkpoint-scope.created") if self.scope(payload) => {}
+                    Some("checkpoint.captured") if self.checkpoint(payload) => {}
                     _ => return false,
                 }
                 self.sequence = sequence.or(self.sequence);
@@ -977,6 +1060,7 @@ impl Projection {
                     .is_some_and(|(_, run)| run.worktree == Some(true)),
             tally: self.tally(),
             agents: self.agents(id, &facts),
+            changed: self.changed(),
             facts,
         };
         if self.last.as_deref() == Some(&detail) {

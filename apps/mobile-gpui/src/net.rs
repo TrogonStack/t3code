@@ -165,6 +165,8 @@ pub enum Command {
     ModelSettings(model_settings::Request),
     ThreadAction(thread_actions::Request),
     ThreadGit(thread_git::Request),
+    GitWatch(thread_git::Follow),
+    GitRead(git_reads::Request),
     Branches(branches::Request),
     DraftDefaults(branches::Defaults),
     DraftFolders(branches::Folders),
@@ -242,6 +244,7 @@ pub enum Update {
     ModelSettings(model_settings::Reply),
     ThreadAction(thread_actions::Reply),
     ThreadGit(thread_git::News),
+    GitRead(git_reads::Reply),
     Detail(String, std::sync::Arc<thread_detail::Detail>),
     Pressure(Vec<host_pressure::Culprit>),
     Branches(branches::Reply),
@@ -313,13 +316,14 @@ impl Link {
                     Ok(Command::ContextFile(_)|Command::Feed(_)|Command::Media(..))=>{},
                     Ok(Command::ThreadPeers { .. } | Command::Queue(_) | Command::ComposerSearch(_) | Command::ThreadCall(_))=>{},
                     Ok(Command::Send {..}) => self.emit(Update::Sent(Err("Connection lost. Check the thread before retrying.".into()))).await,
-                    Ok(Command::DraftUploads(_) | Command::Visit(_) | Command::Favicon(_) | Command::Scheduled(_) | Command::RefreshEnvironment {..} | Command::Search {..} | Command::Usage {..} | Command::Limits {..}) => {}
+                    Ok(Command::DraftUploads(_) | Command::GitWatch(_) | Command::Visit(_) | Command::Favicon(_) | Command::Scheduled(_) | Command::RefreshEnvironment {..} | Command::Search {..} | Command::Usage {..} | Command::Limits {..}) => {}
                     Ok(Command::ThreadSetting{..}|Command::ProjectSetting{..}) => self.emit(Update::SettingSaved(false)).await,
                     Ok(Command::Archive(request)) => self.emit(Update::Archive(request.failed())).await,
                     Ok(Command::Lifecycle(request)) => self.emit(Update::Lifecycle(request.failed())).await,
                     Ok(Command::ModelSettings(request)) => self.emit(Update::ModelSettings(request.failed())).await,
                     Ok(Command::ThreadAction(request)) => self.emit(Update::ThreadAction(request.failed())).await,
                     Ok(Command::ThreadGit(request)) => self.emit(Update::ThreadGit(request.failed())).await,
+                    Ok(Command::GitRead(request)) => self.emit(Update::GitRead(request.failed())).await,
                     Ok(Command::Branches(request)) => self.emit(Update::Branches(request.failed())).await,
                     Ok(Command::DraftDefaults(request)) => self.emit(Update::DraftDefaults(branches::ReadReply::failed(request))).await,
                     Ok(Command::DraftFolders(request)) => self.emit(Update::DraftFolders(branches::ReadReply::failed(request))).await,
@@ -657,6 +661,7 @@ pub(crate) mod context_usage;
 pub(crate) mod draft_files;
 pub(crate) mod favicons;
 pub(crate) mod feed;
+pub(crate) mod git_reads;
 pub(crate) mod host_pressure;
 pub(crate) mod inspect;
 pub(crate) mod lifecycle;
@@ -1212,6 +1217,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mut model_settings = model_settings::Calls::default();
     let mut actions = thread_actions::Calls::default();
     let mut git = thread_git::Git::default();
+    let mut git_reads = git_reads::Calls::default();
     let mut pressure = host_pressure::Watch::default();
     let mut branches = branches::Calls::default();
     let mut defaults = branches::Reads::<branches::Defaults>::default();
@@ -1381,6 +1387,10 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             link.emit(Update::ThreadGit(news)).await;
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
                         }
+                        while let Some((id,reply))=git_reads.expire(Instant::now()) {
+                            link.emit(Update::GitRead(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
                         while let Some((id,reply))=model_settings.expire(Instant::now()) {
                             link.emit(Update::ModelSettings(reply)).await;
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
@@ -1484,6 +1494,13 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         Ok(Command::ThreadGit(request)) => match git.start(&mut rpc, access, &shell, request) {
                             Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
                             Err(news) => link.emit(Update::ThreadGit(news)).await,
+                        },
+                        Ok(Command::GitWatch(follow)) => for frame in git.follow(&mut rpc, access, &shell, follow) {
+                            if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());}
+                        },
+                        Ok(Command::GitRead(request)) => match git_reads.start(&mut rpc, access, &shell, request) {
+                            Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
+                            Err(reply) => link.emit(Update::GitRead(*reply)).await,
                         },
                         Ok(Command::ModelSettings(request)) => match model_settings.start(&mut rpc, access, request) {
                             Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
@@ -1756,6 +1773,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                     if let Some(frame)=frame && let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());}
                                     continue;
                                 }
+                                if let Some(reply)=git_reads.receive(&event){link.emit(Update::GitRead(reply)).await;continue;}
                                 if let Some(change)=pressure.receive(&event){
                                     if let Some(culprits)=change {link.emit(Update::Pressure(culprits)).await;}
                                     continue;
