@@ -336,6 +336,12 @@ impl App {
                 let label = item.activity.row.clone();
                 self.step(&item, &label, false, &id, width, cx).mb(px(gap))
             }
+            Row::Notice(item) if item.activity.ask.is_some() => div().children(
+                item.activity
+                    .ask
+                    .as_ref()
+                    .map(|ask| self.ask_row(ask, cx).mb(px(gap))),
+            ),
             Row::Notice(item) if item.activity.kind == Act::Error => {
                 self.failure(&item, cx).mb(px(gap))
             }
@@ -745,7 +751,7 @@ impl App {
 }
 
 /// The month and the day, such as "Mar 14".
-fn day(at: i64) -> String {
+pub(super) fn day(at: i64) -> String {
     let date = crate::usage_data::format_date_time_medium(at, &swipe::zone());
     date.split(", ").next().unwrap_or_default().to_owned()
 }

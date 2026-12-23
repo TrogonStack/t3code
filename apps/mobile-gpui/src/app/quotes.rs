@@ -34,7 +34,7 @@ impl App {
     pub(super) fn may_quote(&self) -> bool {
         matches!(self.screen, Screen::Thread { .. })
             && self.may_edit_draft()
-            && self.subagent().is_none()
+            && !self.is_subagent()
             && !self.asks_question()
             && !self.queue.pending
     }

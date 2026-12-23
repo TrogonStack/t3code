@@ -14,12 +14,12 @@ use std::{cell::Cell, rc::Rc, time::Instant};
 
 mod code;
 
-const HEADER: f32 = 73.3;
+pub(super) const HEADER: f32 = 73.3;
 const CODE_ROW: f32 = 22.;
 const CODE_LEFT: f32 = 50.;
 const CHANGE_BAR: f32 = 4.;
-const EXPAND_AT: f32 = 60.;
-const CLOSE_AT: f32 = 100.;
+pub(super) const EXPAND_AT: f32 = 60.;
+pub(super) const CLOSE_AT: f32 = 100.;
 
 pub(super) struct Sheet {
     title: SharedString,
@@ -34,17 +34,17 @@ pub(super) struct Sheet {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Stop {
+pub(super) enum Stop {
     Closed,
     Short,
     Tall,
 }
 
-struct Touch {
-    from: Point<Pixels>,
-    total: Point<Pixels>,
-    lift: f32,
-    pulls: Option<bool>,
+pub(super) struct Touch {
+    pub(super) from: Point<Pixels>,
+    pub(super) total: Point<Pixels>,
+    pub(super) lift: f32,
+    pub(super) pulls: Option<bool>,
 }
 
 pub(super) enum Part {
@@ -133,7 +133,7 @@ fn heights(window: &Window, cx: &gpui::App) -> (f32, f32) {
     (tall / 2., tall)
 }
 
-fn target(stop: Stop, (short, tall): (f32, f32)) -> f32 {
+pub(super) fn target(stop: Stop, (short, tall): (f32, f32)) -> f32 {
     match stop {
         Stop::Closed => -short - INSET,
         Stop::Short => 0.,

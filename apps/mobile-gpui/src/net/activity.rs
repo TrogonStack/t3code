@@ -130,6 +130,7 @@ pub struct Activity {
     pub driver: String,
     /// The turn waits here until someone replies.
     pub pauses: bool,
+    pub ask: Option<std::sync::Arc<super::asks::Ask>>,
 }
 
 impl Activity {
@@ -267,6 +268,7 @@ impl Activity {
                 raw,
                 "secret_request" | "link_request" | "feedback_request" | "handoff_request"
             ),
+            ask: super::asks::Ask::read(item).map(std::sync::Arc::new),
             expands: false,
             label,
             call,

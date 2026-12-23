@@ -317,7 +317,8 @@ impl App {
     fn transcript_item(&mut self, index: usize, width: f32, cx: &Context<Self>) -> Div {
         let row = div().px(px(FEED_EDGE));
         let Some(shown) = self.work.rows.get(index) else {
-            return row.children(self.waiting_messages(width, cx));
+            let waiting = self.waiting_messages(width, cx);
+            return row.children(waiting).children(self.feed_tail(width, cx));
         };
         let (entry, kind) = (shown.entry.clone(), shown.row.clone());
         let row = row.id(("transcript-row", index));
@@ -404,10 +405,11 @@ impl App {
                 .child(header);
         }
         let empty = self.transcript.as_ref().is_none_or(Vec::is_empty) && !self.has_waiting();
+        let blank = empty && !self.has_feed_tail();
         let above = if self.work.started_here { 16. } else { 12. };
-        let under = !empty && under_header(&self.scroll, above);
+        let under = !blank && under_header(&self.scroll, above);
         let away = self.is_away();
-        let feed = (!empty).then(|| {
+        let feed = (!blank).then(|| {
             let row = cx.processor(move |app: &mut Self, index, window, cx| {
                 let width = width - 2. * FEED_EDGE;
                 app.measure_message(index, width, window, cx);
@@ -425,7 +427,8 @@ impl App {
         });
         let in_the_way = self.has_pill();
         let floating = self.floating_row(glass, cx);
-        let footer = self.conversation_footer(width, cx);
+        let room = f32::from(window.viewport_size().height - top - rest);
+        let footer = self.conversation_footer(width, room, cx);
         let spare = if self.asks_question() {
             let bottom = motion::safe_area(window, cx).bottom;
             px(12.) + if rest > bottom { bottom } else { px(0.) }
@@ -808,6 +811,7 @@ impl App {
                 .px(px(12.))
                 .flex()
                 .justify_center()
+                .px(px(14.))
                 .gap(px(16.))
                 .children(pill)
                 .children(end),
@@ -823,7 +827,8 @@ impl App {
         self.scroll.scroll_to_end();
     }
 
-    fn conversation_footer(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
+    fn conversation_footer(&mut self, width: f32, room: f32, cx: &mut Context<Self>) -> Div {
+        self.drop_stale_limits();
         let (cards, question) = self.request_cards(width - 28., cx);
         let asks = self.asks_question();
         div()
@@ -832,6 +837,7 @@ impl App {
             .min_h_0()
             .flex()
             .flex_col()
+            .children(self.thread_banners(room, cx))
             .when(!cards.is_empty(), |d| {
                 d.child(
                     div()
@@ -850,9 +856,13 @@ impl App {
             .children(
                 question.map(|card| div().min_h_0().flex().flex_col().px(px(14.)).child(card)),
             )
-            .when(!asks && !self.opening_unlisted(), |d| {
-                d.child(self.composer(cx))
-            })
+            .when(
+                !asks && !self.opening_unlisted() && !self.is_read_only(),
+                |d| match self.subagent_bar(cx) {
+                    Some(bar) => d.child(bar),
+                    None => d.child(self.composer(cx)),
+                },
+            )
     }
 
     #[cfg(all(target_os = "ios", not(test)))]

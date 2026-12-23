@@ -169,32 +169,4 @@ fn composer_states() {
         phone.tap("compact-first");
         phone.shot("composer-state--keep-history");
     });
-    capture(&[], |phone| {
-        let mut threads = threads();
-        threads[4]["lineage"] = json!({"parentThreadId":"old","relationshipToParent":"subagent"});
-        phone.online(projects(), threads);
-        phone.with(|app, cx| app.open(1, "done".into(), "Cache station lookups".into(), cx));
-        phone.apply(1, Update::Transcript("done".into(), conversation()));
-        phone.apply(
-            1,
-            Update::Queue(
-                "done".into(),
-                Arc::new(queue_wire::State {
-                    subagent: Some(queue_wire::Subagent {
-                        parent: Some("old".into()),
-                        instance: "codex".into(),
-                        model: "gpt-5.5-mini".into(),
-                        turn: Some(queue_wire::RootTurn {
-                            status: "running".into(),
-                            started_ms: Some(NOW_MS - 95_000),
-                            completed_ms: None,
-                        }),
-                    }),
-                    ..Default::default()
-                }),
-            ),
-        );
-        phone.settle();
-        phone.shot("composer-state--subagent");
-    });
 }

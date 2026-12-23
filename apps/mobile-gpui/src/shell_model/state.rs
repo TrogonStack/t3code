@@ -47,11 +47,8 @@ pub(super) fn visible(thread: &Value, shell: &Shell) -> bool {
     true
 }
 
-fn parent_request(thread: &Value, side: bool) -> Option<Ask> {
-    if !side && thread["creationSource"] == "provider" {
-        return None;
-    }
-    let live = thread.get("activityRunStatus").map_or_else(
+fn live(thread: &Value) -> bool {
+    thread.get("activityRunStatus").map_or_else(
         || {
             matches!(
                 text(thread, "status"),
@@ -59,7 +56,36 @@ fn parent_request(thread: &Value, side: bool) -> Option<Ask> {
             )
         },
         |v| !v.is_null(),
-    );
+    )
+}
+
+/// What a child waits for in the thread above it. Unlike `parent_request`, this keeps the
+/// questions a coordinator could also answer.
+pub(super) fn child_ask(thread: &Value) -> Option<Ask> {
+    let side = thread["lineage"]["sideChat"] == true;
+    if !side && thread["creationSource"] == "provider" {
+        return None;
+    }
+    let waiting = tasks(thread).any(|t| t["needsUserAction"] == true);
+    pending(thread)
+        .filter(|_| side || live(thread))
+        .or(waiting.then_some(Ask::Input))
+}
+
+pub(super) fn awaits_approval(thread: &Value) -> bool {
+    pending(thread) == Some(Ask::Approval)
+}
+
+pub(super) fn own_ask(thread: &Value) -> Option<Ask> {
+    let waiting = tasks(thread).any(|t| t["needsUserAction"] == true);
+    pending(thread).max(waiting.then_some(Ask::Input))
+}
+
+fn parent_request(thread: &Value, side: bool) -> Option<Ask> {
+    if !side && thread["creationSource"] == "provider" {
+        return None;
+    }
+    let live = live(thread);
     let waiting = tasks(thread).any(|t| t["needsUserAction"] == true);
     let ask = match pending(thread) {
         Some(ask) if side || live => ask,

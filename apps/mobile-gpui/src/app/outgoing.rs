@@ -38,6 +38,8 @@ enum Progress {
     Failed(String),
 }
 
+pub(super) const FOLDER_MISSING: &str = "Workspace folder missing";
+
 pub(super) enum Route {
     Live,
     Outbox,
@@ -83,6 +85,9 @@ impl App {
         }
         if self.open_row().is_none_or(|row| !row.writable) {
             return Route::Blocked("This thread is read only.");
+        }
+        if self.queue.edited().is_none() && self.workspace_missing().is_some() {
+            return Route::Blocked(FOLDER_MISSING);
         }
         let held = self
             .outgoing

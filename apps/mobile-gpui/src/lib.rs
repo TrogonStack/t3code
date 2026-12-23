@@ -41,6 +41,7 @@ mod composer_pull_requests;
 mod composer_trigger;
 mod dictation;
 mod environment_settings;
+mod host_paths;
 mod icons;
 mod input;
 mod model_catalog;
@@ -57,6 +58,7 @@ mod search;
 mod shell_model;
 mod snooze;
 mod thread_controls;
+mod thread_features;
 use shell_model as shell;
 
 // Shared usage preferences reference the desktop home. Mobile keeps its selection in memory.

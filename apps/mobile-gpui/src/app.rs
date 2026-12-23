@@ -60,6 +60,7 @@ mod thread_files;
 mod thread_filters;
 mod thread_git;
 mod thread_header;
+mod thread_panels;
 mod thread_settings;
 mod thread_sheet;
 mod thread_state;
@@ -234,6 +235,7 @@ pub struct App {
     popup: Option<popup::Popup>,
     thread_settings: thread_settings::State,
     requests: requests::State,
+    panels: thread_panels::State,
     conversation: conversation::State,
     open_thread: open_thread::State,
     outgoing: outgoing::State,
@@ -353,6 +355,7 @@ impl App {
             popup: None,
             thread_settings: Default::default(),
             requests: Default::default(),
+            panels: Default::default(),
             conversation: Default::default(),
             open_thread: Default::default(),
             outgoing: Default::default(),
@@ -465,6 +468,7 @@ impl App {
                 if matches!(self.screen, Screen::Thread {owner:current,..} if current==owner) {
                     self.queue.disconnected();
                     self.requests.disconnected();
+                    self.panels.disconnected();
                 }
                 env.queued_drafts = None;
                 env.draining = None;
@@ -545,6 +549,7 @@ impl App {
                     self.restore_reply(cx);
                     self.remember_open(owner);
                 }
+                self.follow_moved(cx);
                 self.recover_draft(cx);
                 self.resume_outbox(owner, cx);
                 self.remember_focused_project(cx);
@@ -707,6 +712,13 @@ impl App {
                 self.resume_outbox(owner, cx);
                 self.remember_focused_project(cx);
             }
+            Update::Notices(id, state) => {
+                if !matches!(&self.screen, Screen::Thread { owner: current, id: open, .. } if *current == owner && *open == id)
+                {
+                    return;
+                }
+                self.receive_notices(state, cx);
+            }
             Update::Media(thread, media) => {
                 if env.access.read
                     && matches!(&self.screen,Screen::Thread{owner:current,id,..} if *current==owner && id==&thread)
@@ -727,6 +739,7 @@ impl App {
                     self.observe_stream(&entries, just_opened);
                     self.settle_replies();
                     self.present_entries(entries);
+                    self.sync_asks(cx);
                     self.thread_error = None;
                     self.conversation.missing = false;
                     if just_opened {
@@ -909,6 +922,7 @@ impl App {
         }
         self.queue = Default::default();
         self.requests.reopened();
+        self.panels.reopened();
         self.stash_reply(cx);
         self.visit = Default::default();
         self.show_screen(
@@ -1800,6 +1814,7 @@ mod tests {
                     Update::Connected(Access {
                         settings_write: false,
                         providers_manage: false,
+                        access_write: false,
                         epoch: id,
                         files_read: false,
                         git_write: false,
@@ -2307,6 +2322,7 @@ mod tests {
                     Update::Connected(Access {
                         settings_write: false,
                         providers_manage: false,
+                        access_write: false,
                         epoch: 5,
                         files_read: false,
                         git_write: false,
@@ -2455,6 +2471,7 @@ mod tests {
                 Update::Connected(Access {
                     settings_write: false,
                     providers_manage: false,
+                    access_write: false,
                     epoch: 3,
                     files_read: false,
                     git_write: false,
@@ -2557,6 +2574,7 @@ mod tests {
                 Update::Connected(Access {
                     settings_write: false,
                     providers_manage: false,
+                    access_write: false,
                     epoch: 1,
                     files_read: false,
                     git_write: false,
@@ -2633,6 +2651,7 @@ mod tests {
                 Update::Connected(Access {
                     settings_write: false,
                     providers_manage: false,
+                    access_write: false,
                     epoch: 1,
                     files_read: false,
                     git_write: false,

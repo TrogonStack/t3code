@@ -16,11 +16,11 @@ fn time(second: i64) -> String {
     )
 }
 
-fn run(id: &str, ordinal: i64, status: &str, from: i64, to: Option<i64>) -> Value {
+pub(super) fn run(id: &str, ordinal: i64, status: &str, from: i64, to: Option<i64>) -> Value {
     json!({"id":id,"ordinal":ordinal,"status":status,"startedAt":time(from),"completedAt":to.map(time)})
 }
 
-fn item(run: &str, second: i64, kind: &str, extra: Value) -> Value {
+pub(super) fn item(run: &str, second: i64, kind: &str, extra: Value) -> Value {
     let mut item = json!({"id":format!("{run}-{second}"),"type":kind,"runId":run,"status":"completed",
         "ordinal":second,"startedAt":time(second),"completedAt":time(second),"updatedAt":time(second)});
     if let (Some(item), Value::Object(extra)) = (item.as_object_mut(), extra) {
@@ -66,7 +66,7 @@ fn release(run: &str, from: i64) -> Vec<Value> {
 }
 
 impl Phone {
-    fn items(&mut self, items: Vec<Value>, runs: Vec<Value>) {
+    pub(super) fn items(&mut self, items: Vec<Value>, runs: Vec<Value>) {
         self.online(projects(), threads());
         self.thread("done", "Design captures thread");
         let frame = json!({"kind":"snapshot","snapshotSequence":1,"projection":{"runs":runs,

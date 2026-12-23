@@ -22,6 +22,7 @@ pub(super) enum Kind {
     ModelFilters,
     ModelProviders,
     Git,
+    SideChat(String),
 }
 
 #[derive(Default)]
@@ -79,6 +80,7 @@ const GAP: f32 = 6.;
 impl App {
     pub(super) fn covers_thread(&self) -> bool {
         self.queue.sheet.is_some()
+            || self.has_panel_sheet()
             || self.media.context.is_some()
             || self.thread_settings.sheet.is_some()
             || self.open_thread.sheet.is_some()
@@ -177,6 +179,13 @@ impl App {
             }
             Kind::ModelFilters | Kind::ModelProviders => vec![],
             Kind::Git => self.git_items(),
+            Kind::SideChat(_) => vec![Item {
+                id: "delete-side-chat".into(),
+                label: self.local("Delete side chat"),
+                icon: Some("trash"),
+                danger: true,
+                ..Default::default()
+            }],
         }
     }
 
@@ -283,6 +292,7 @@ impl App {
                 self.open_popup(Kind::ModelProviders, popup.anchor, window, cx)
             }
             Kind::ModelFilters | Kind::ModelProviders => self.choose_filter(id, cx),
+            Kind::SideChat(chat) => self.delete_side_chat(&chat, window, cx),
         }
     }
 

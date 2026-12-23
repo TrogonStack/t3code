@@ -1,4 +1,7 @@
-use super::{outgoing::Route, *};
+use super::{
+    outgoing::{FOLDER_MISSING, Route},
+    *,
+};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -250,7 +253,10 @@ impl App {
             return;
         }
         let queue = if matches!(self.screen, Screen::Thread { .. }) {
-            if self.queue.busy() || self.decline_with_message(window, cx) {
+            if self.queue.busy()
+                || self.run_command(window, cx)
+                || self.decline_with_message(window, cx)
+            {
                 return;
             }
             queue || self.must_queue()
@@ -324,6 +330,7 @@ impl App {
             self.send_error = Some("Environment offline".into());
         } else {
             self.pending = Some(owner);
+            self.hide_usage_limits();
             self.follow_end();
         }
         cx.notify();
@@ -347,16 +354,13 @@ impl App {
         if let Some(menu) = self.thread_composer_picker(cx) {
             return div().flex_1().min_h_0().flex().flex_col().child(menu);
         }
-        if let Some(readonly) = self.subagent_bar(env, cx) {
-            return bar.child(readonly);
-        }
         let queue = self.settings.prefs.queue;
         bar = bar.children(self.queue_edit_banner(cx));
         bar = bar.children(self.composer_notices(cx));
         bar = bar.children(self.model_notices(cx));
         bar.child(self.thread_editor(env, cx))
             .children(match self.route(queue) {
-                Route::Blocked(note) => Some(
+                Route::Blocked(note) if note != FOLDER_MISSING => Some(
                     div()
                         .debug_selector(|| "composer-note".into())
                         .px(px(2.))

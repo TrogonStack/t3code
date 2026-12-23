@@ -35,6 +35,8 @@ const CHIP_PAD: f32 = 5.;
 // What the composer keeps beside its text.
 const FIELD_SIDES: f32 = 46.;
 
+const BULLET: char = '•';
+
 struct ChipMark {
     label: usize,
     detail: usize,
@@ -148,6 +150,7 @@ pub struct TextInput {
     mode: InputMode,
     inline: bool,
     prose: bool,
+    masked: bool,
     last_layout: Option<InputLayout>,
     /// Set while the text needs a second line: the width the narrow row gave it.
     wraps: Option<Pixels>,
@@ -238,7 +241,7 @@ impl TextInput {
     }
 
     fn before_edit(&self, typing_end: Option<usize>, cx: &mut Context<Self>) {
-        if self.inline && !self.grouped_edit && self.marked_range.is_none() {
+        if self.inline && !self.masked && !self.grouped_edit && self.marked_range.is_none() {
             cx.emit(BeforeEdit {
                 previous: self.snapshot(),
                 typing_end,
@@ -315,6 +318,7 @@ impl TextInput {
             mode: InputMode::SingleLine,
             inline: false,
             prose: false,
+            masked: false,
         }
     }
 
@@ -322,6 +326,31 @@ impl TextInput {
     pub fn prose(mut self) -> Self {
         self.prose = true;
         self
+    }
+
+    /// A one-line field that shows and hands the system bullets in place of its text.
+    pub fn masked(mut self) -> Self {
+        self.masked = true;
+        self
+    }
+
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        self.masked = masked;
+        self.last_layout = None;
+        cx.notify();
+    }
+
+    /// Where a place in the text lands in the line that is drawn for it.
+    fn drawn(&self, offset: usize) -> usize {
+        if self.masked {
+            self.content[..offset].chars().count() * BULLET.len_utf8()
+        } else {
+            offset
+        }
     }
 
     pub fn inline(mut self) -> Self {
@@ -459,7 +488,15 @@ impl TextInput {
         }
         Some(match self.last_layout.as_ref()? {
             InputLayout::SingleLine(line, bounds) => {
-                line.closest_index_for_x(position.x - bounds.left())
+                let index = line.closest_index_for_x(position.x - bounds.left());
+                if self.masked {
+                    self.content
+                        .char_indices()
+                        .nth(index / BULLET.len_utf8())
+                        .map_or(self.content.len(), |(at, _)| at)
+                } else {
+                    index
+                }
             }
             InputLayout::Wrapped(layout, _, chips) => chips.map(
                 layout
@@ -584,7 +621,11 @@ impl EntityInputHandler for TextInput {
         _: &mut Context<Self>,
     ) -> Option<String> {
         let range = self.range_from_utf16(&range_utf16);
-        actual_range.replace(self.range_to_utf16(&range));
+        let actual = self.range_to_utf16(&range);
+        actual_range.replace(actual.clone());
+        if self.masked {
+            return Some(BULLET.to_string().repeat(actual.len()));
+        }
         Some(self.content[range].to_string())
     }
 
@@ -726,8 +767,14 @@ impl EntityInputHandler for TextInput {
         let range = self.range_from_utf16(&range_utf16);
         match self.last_layout.as_ref()? {
             InputLayout::SingleLine(line, _) => Some(Bounds::from_corners(
-                point(bounds.left() + line.x_for_index(range.start), bounds.top()),
-                point(bounds.left() + line.x_for_index(range.end), bounds.bottom()),
+                point(
+                    bounds.left() + line.x_for_index(self.drawn(range.start)),
+                    bounds.top(),
+                ),
+                point(
+                    bounds.left() + line.x_for_index(self.drawn(range.end)),
+                    bounds.bottom(),
+                ),
             )),
             InputLayout::Wrapped(layout, _, chips) => {
                 let start = layout.position_for_index(chips.display(range.start))?;
@@ -814,7 +861,12 @@ impl Element for TextElement {
             (input.placeholder.clone(), color)
         } else {
             (
-                if input.content.contains('\n') {
+                if input.masked {
+                    BULLET
+                        .to_string()
+                        .repeat(input.content.chars().count())
+                        .into()
+                } else if input.content.contains('\n') {
                     // The single-line layout shares byte offsets with the original text and IME.
                     input.content.replace('\n', " ").into()
                 } else {
@@ -835,6 +887,7 @@ impl Element for TextElement {
             .marked_range
             .as_ref()
             .filter(|_| !input.content.is_empty())
+            .map(|marked| input.drawn(marked.start)..input.drawn(marked.end))
         {
             Some(marked) => [
                 TextRun {
@@ -864,7 +917,7 @@ impl Element for TextElement {
         let line = window
             .text_system()
             .shape_line(text, font_size, &runs, None);
-        let cursor_x = line.x_for_index(input.selected_range.end);
+        let cursor_x = line.x_for_index(input.drawn(input.selected_range.end));
         let scroll = (cursor_x - bounds.size.width + px(4.)).max(Pixels::ZERO);
         let cursor = Some(fill(
             Bounds::new(

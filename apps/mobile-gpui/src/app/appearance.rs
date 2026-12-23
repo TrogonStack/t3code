@@ -3,7 +3,7 @@ use crate::icons::{Chevron, refresh, symbol};
 use crate::shell_model::{PullRequestBadge, PullRequestState};
 use gpui::{Div, TouchPhase, canvas, linear_color_stop, linear_gradient, relative};
 use serde::{Deserialize, Serialize};
-mod rows;
+pub(super) mod rows;
 
 const SF_MONO: &str = ".AppleSystemUIFontMonospaced";
 static HAS_SF_MONO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

@@ -212,10 +212,12 @@ impl App {
     }
 
     pub(super) fn can_send_queued(&self, row: &Row) -> bool {
-        self.queue
-            .state
-            .as_ref()
-            .is_some_and(|state| state.active.is_none() || (state.promote && !row.own_turn))
+        self.workspace_missing().is_none()
+            && self
+                .queue
+                .state
+                .as_ref()
+                .is_some_and(|state| state.active.is_none() || (state.promote && !row.own_turn))
     }
 
     pub(super) fn queue_allowed(&self, row: &Row) -> Allowed {

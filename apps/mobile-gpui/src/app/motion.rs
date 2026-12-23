@@ -488,6 +488,7 @@ impl App {
             self.context_sheet(window, cx),
             self.thread_settings_sheet(window, cx),
             self.thread_sheet(window, cx),
+            self.panel_sheet(window, cx),
             self.popup_view(window, cx),
         ];
         let covered = overlays.iter().any(Option::is_some);
