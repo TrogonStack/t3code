@@ -80,7 +80,7 @@ impl Table {
                 return div().h(top).into_any_element();
             };
             let cells = rows.rows.get(row).into_iter().flatten().map(|cell| {
-                text(14., 20., ink)
+                text(14., 19., ink)
                     .flex_none()
                     .w(px(COLUMN))
                     .border_r_1()
@@ -88,7 +88,6 @@ impl Table {
                     .border_color(rgb(line))
                     .px(px(10.5))
                     .py(px(7.))
-                    .when(row == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(cell.clone())
             });
             div()

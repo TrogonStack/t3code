@@ -56,7 +56,7 @@ pub(super) fn list_row(row: Row, p: appearance::Palette) -> Stateful<Div> {
         .aria_label(words.join(", "))
         .min_h(px(fit(tall)))
         .px(px(fit(14.)))
-        .py(px(fit(10.5)))
+        .py(px(fit(10.9)))
         .flex()
         .items_center()
         .gap(px(fit(10.5)))
@@ -75,14 +75,15 @@ pub(super) fn list_row(row: Row, p: appearance::Palette) -> Stateful<Div> {
             div()
                 .flex_1()
                 .min_w_0()
+                .mr(px(-5.))
                 .flex()
                 .flex_col()
                 .gap(px(fit(3.5)))
                 .child(text(16., 23., p.text).child(label))
-                .children(description.map(|words| text(13., 17., p.muted).child(words))),
+                .children(description.map(|words| text(14., 19., p.muted).child(words))),
         )
         .children(detail.map(|detail| {
-            text(13., 17., p.muted)
+            text(14., 19., p.muted)
                 .flex_none()
                 .max_w(gpui::relative(0.4))
                 .truncate()
@@ -97,7 +98,7 @@ pub(super) fn list_section(title: Option<String>, p: appearance::Palette) -> Div
         .flex_col()
         .gap(px(fit(7.)))
         .children(title.map(|title| {
-            text(13., 17., p.muted)
+            text(14., 19., p.muted)
                 .px(px(fit(7.)))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(title)
@@ -105,7 +106,7 @@ pub(super) fn list_section(title: Option<String>, p: appearance::Palette) -> Div
 }
 
 pub(super) fn footnote(words: String, p: appearance::Palette) -> Div {
-    text(13., 17., p.muted)
+    text(14., 19., p.muted)
         .px(px(fit(14.)))
         .py(px(fit(10.5)))
         .child(words)
@@ -248,7 +249,7 @@ impl App {
             view,
         };
         let mut folders: Vec<Watched> = Vec::new();
-        for kind in self.thread_sheets() {
+        if let Some(kind) = self.thread_sheet_kind() {
             match (kind, &self.open_thread.git.target) {
                 (Kind::GitOverview, Some(target)) => folders.push(watch(&target.cwd, View::Whole)),
                 (Kind::GitOverview, None) => folders.extend(
@@ -439,24 +440,6 @@ impl App {
         (title, subtitle)
     }
 
-    pub(super) fn git_refresh_button(
-        &self,
-        p: appearance::Palette,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let ink = if p.light { 0x111111 } else { p.text };
-        let label = self.local("Refresh repository status");
-        let button = thread_settings::round_button("git-refresh", label, p)
-            .size(px(42.))
-            .top(px(18.7))
-            .right(px(18.4))
-            .child(icons::refresh(20., ink));
-        if self.git_busy() || self.open_thread.git.overview.refreshing {
-            return button.opacity(0.45);
-        }
-        button.on_click(cx.listener(|app, _, _, cx| app.refresh_git(cx)))
-    }
-
     fn step_rows(&self, status: &Status, cx: &Context<Self>) -> Vec<Stateful<Div>> {
         let p = self.settings.prefs.appearance.palette();
         let busy = self.git_busy();
@@ -589,7 +572,7 @@ impl App {
             review
         } else {
             review.on_click(cx.listener(|app, _, window, cx| {
-                app.leave_thread_sheets(cx);
+                app.close_thread_sheet(cx);
                 app.open_review(window, cx);
             }))
         };
@@ -633,7 +616,7 @@ impl App {
         let repo = status.is_none_or(|status| status.repo);
         let steps = status.map_or(vec![], |status| any(self.step_rows(status, cx)).collect());
         let body = div()
-            .px(px(fit(20.)))
+            .px(px(fit(12.)))
             .pt(px(fit(8.)))
             .flex()
             .flex_col()
@@ -664,7 +647,7 @@ impl App {
         ))
         .children(group(None, any(self.thread_rows(repo, cx)).collect()))
         .children(worktree.and_then(|worktree| {
-            let path = text(13., 17., p.muted).p(px(fit(14.))).child(worktree);
+            let path = text(14., 19., p.muted).p(px(fit(14.))).child(worktree);
             group(Some("Worktree"), vec![path.into_any_element()])
         }))
     }

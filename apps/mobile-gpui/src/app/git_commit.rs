@@ -122,6 +122,7 @@ impl App {
                 .prose()
                 .multiline(px(fit(63.)), px(fit(184.)))
                 .inline()
+                .sized(fit(16.))
         }));
         self.open_thread_sheet(Kind::GitCommit, window, cx);
         self.follow_commit_branch();
@@ -347,7 +348,7 @@ impl App {
                     .child(act(
                         "git-commit-branch",
                         "Commit on a new branch",
-                        "arrow.branch",
+                        "arrow.triangle.branch",
                         Look::Text,
                         branches,
                         true,
@@ -514,7 +515,7 @@ fn commit_row(
             gpui::Toggled::False
         })
         .min_h(px(fit(56.)))
-        .py(px(fit(10.5)))
+        .py(px(fit(10.9)))
         .flex()
         .items_center()
         .gap(px(fit(10.5)))

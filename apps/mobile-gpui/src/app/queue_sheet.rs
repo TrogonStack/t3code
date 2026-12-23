@@ -106,6 +106,7 @@ pub(super) fn sheet_bar(p: appearance::Palette, scale: f32, title: SharedString)
                 .justify_center()
                 .items_center()
                 .text_size(px(18. * scale))
+                .text_color(rgb(p.label()))
                 .font_weight(crate::HEAVY)
                 .child(div().min_w_0().truncate().child(title)),
         )
@@ -408,7 +409,7 @@ impl App {
                 .inset_0(),
             )
             .child(
-                sheet_button("close-queue", p, self.local("Close"), 42.)
+                sheet_button("close-queue", p, self.local("Close"), 45. * SCALE)
                     .top(px(18.7))
                     .left(px(18.4))
                     .on_click(cx.listener(|app, _, _, cx| app.close_queue(cx))),

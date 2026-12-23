@@ -707,8 +707,7 @@ impl App {
             .role(gpui::Role::Button)
             .aria_label(path.clone())
             .aria_selected(selected)
-            .mx(px(7.))
-            .h(px(ROW))
+            .size_full()
             .pl(px(8. + depth as f32 * 18.))
             .pr(px(7.))
             .flex()
@@ -759,6 +758,7 @@ impl App {
                 }
                 cx.notify();
             }))
+            .map(|row| div().w_full().h(px(ROW)).px(px(7.)).child(row))
             .into_any_element()
     }
 

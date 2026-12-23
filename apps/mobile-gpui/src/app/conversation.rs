@@ -679,7 +679,7 @@ impl App {
                     div()
                         .truncate()
                         .text_size(px(18.))
-                        .line_height(px(23.))
+                        .line_height(px(21.5))
                         .font_weight(crate::HEAVY)
                         .text_color(rgb(p.label()))
                         .child(title),
@@ -688,8 +688,8 @@ impl App {
                     div()
                         .debug_selector(|| "thread-subtitle".into())
                         .truncate()
-                        .text_size(px(13.))
-                        .line_height(px(17.))
+                        .text_size(px(12.))
+                        .line_height(px(14.5))
                         .text_color(rgb(tint))
                         .child(subtitle),
                 ),

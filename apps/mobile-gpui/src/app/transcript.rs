@@ -1018,7 +1018,38 @@ pub(super) fn message(
     cx: &Context<App>,
 ) -> Div {
     let prefs = &app.settings.prefs.appearance;
+    let ink = Ink::new(prefs.palette(), user, prefs.mono());
+    lay_out(blocks, app, row, ink, width, cx)
+}
+
+/// A part of a Markdown file, where code in a sentence is as dark as the rest.
+pub(super) fn file_part(
+    blocks: &[Block],
+    app: &mut App,
+    row: &SharedString,
+    width: f32,
+    cx: &Context<App>,
+) -> Div {
+    let prefs = &app.settings.prefs.appearance;
     let p = prefs.palette();
+    let ink = Ink {
+        code: rgb(p.code_text),
+        ..Ink::new(p, false, prefs.mono())
+    };
+    lay_out(blocks, app, row, ink, width, cx)
+}
+
+fn lay_out(
+    blocks: &[Block],
+    app: &mut App,
+    row: &SharedString,
+    ink: Ink,
+    width: f32,
+    cx: &Context<App>,
+) -> Div {
+    let prefs = &app.settings.prefs.appearance;
+    let p = prefs.palette();
+    let user = ink.user;
     let size = prefs.text_size();
     let scale = size / 16.;
     let mono = prefs.mono();

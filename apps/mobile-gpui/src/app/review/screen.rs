@@ -348,12 +348,12 @@ impl App {
 
     fn review_capsule(&self, offline: bool, glass: bool, cx: &Context<Self>) -> Option<Capsule> {
         let mut slots = vec![];
-        if self.shows_git_controls() {
-            slots.push(Slot::Git);
-        }
         let cached = |slot: &load::Slot| slot.source.is_some();
         if !offline || self.review.slots.values().any(cached) {
             slots.push(Slot::Diff);
+        }
+        if self.shows_git_controls() {
+            slots.push(Slot::Git);
         }
         self.capsule(slots, glass, cx)
     }

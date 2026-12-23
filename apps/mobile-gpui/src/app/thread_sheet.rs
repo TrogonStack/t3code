@@ -31,19 +31,21 @@ impl Kind {
     /// The part of the screen under the status bar that the sheet asks for.
     fn detent(self) -> f32 {
         match self {
-            Self::Agents | Self::Goal => 0.498,
-            Self::GitConfirm
-            | Self::GitOverview
-            | Self::GitBranches
-            | Self::PullRequests
-            | Self::Comment => 0.548,
-            Self::GitCommit => 0.798,
+            Self::Goal => 0.5,
+            Self::GitConfirm | Self::GitBranches | Self::PullRequests | Self::Comment => 0.55,
+            Self::Agents | Self::GitOverview => 0.6,
+            Self::GitCommit => 0.8,
         }
     }
 
-    /// These open over the overview and go back to it.
+    /// The overview closes first when one of these opens from it.
     fn follows_overview(self) -> bool {
         matches!(self, Self::GitConfirm | Self::GitCommit | Self::GitBranches)
+    }
+
+    /// These name themselves at the left and close at the right.
+    fn inspects(self) -> bool {
+        matches!(self, Self::Agents | Self::GitOverview)
     }
 }
 
@@ -59,7 +61,8 @@ pub(super) struct Sheet {
     touch: Option<Touch>,
     places: Rc<RefCell<Places>>,
     scroll: ScrollHandle,
-    below: Option<Box<Sheet>>,
+    /// Opens once this one is gone.
+    next: Option<Kind>,
 }
 
 #[derive(Default)]
@@ -148,7 +151,7 @@ pub(super) fn button(
         .gap(px(fit(7.)))
         .children(icon.map(|icon| icons::feed(icon, fit(18.), ink)))
         .child(
-            text(16., 23., ink)
+            text(14., 19., ink)
                 .min_w_0()
                 .font_weight(crate::MEDIUM)
                 .child(label),
@@ -188,13 +191,6 @@ impl Sheet {
         {
             self.slide = None;
         }
-        if let Some(below) = &mut self.below {
-            below.settle(now);
-        }
-    }
-
-    fn slides(&self) -> bool {
-        self.slide.is_some() || self.below.as_ref().is_some_and(|below| below.slides())
     }
 }
 
@@ -210,16 +206,21 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(sheet) = &self.open_thread.sheet
-            && (sheet.kind != Kind::GitOverview || sheet.closing || !kind.follows_overview())
-        {
+        if let Some(sheet) = &mut self.open_thread.sheet {
+            if sheet.kind == Kind::GitOverview && !sheet.closing && kind.follows_overview() {
+                sheet.next = Some(kind);
+                self.close_thread_sheet(cx);
+            }
             return;
         }
         window.dismiss_virtual_keyboard();
         window.blur(cx);
         self.popup = None;
+        self.show_thread_sheet(kind, cx);
+    }
+
+    fn show_thread_sheet(&mut self, kind: Kind, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let below = self.open_thread.sheet.take().map(Box::new);
         self.open_thread.sheet = Some(Sheet {
             kind,
             phases: HashMap::new(),
@@ -230,7 +231,7 @@ impl App {
             touch: None,
             places: Rc::default(),
             scroll: ScrollHandle::new(),
-            below,
+            next: None,
         });
         self.follow_git();
         cx.notify();
@@ -240,28 +241,20 @@ impl App {
     pub(super) fn close_thread_sheet(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         if motion::reduce_motion(cx) {
-            self.drop_thread_sheet();
+            self.drop_thread_sheet(cx);
         } else if let Some(sheet) = self.open_thread.sheet.as_mut().filter(|s| !s.closing) {
             sheet.slide(true, now);
         }
         cx.notify();
     }
 
-    /// Closes every sheet, back to the thread.
-    pub(super) fn leave_thread_sheets(&mut self, cx: &mut Context<Self>) {
-        if let Some(sheet) = &mut self.open_thread.sheet {
-            sheet.below = None;
-            self.close_thread_sheet(cx);
+    fn drop_thread_sheet(&mut self, cx: &mut Context<Self>) {
+        let next = self.open_thread.sheet.take().and_then(|sheet| sheet.next);
+        if let Some(kind) = next {
+            return self.show_thread_sheet(kind, cx);
         }
-    }
-
-    fn drop_thread_sheet(&mut self) {
-        let below = self.open_thread.sheet.take().and_then(|sheet| sheet.below);
-        self.open_thread.sheet = below.map(|below| *below);
-        if self.open_thread.sheet.is_none() {
-            self.open_thread.git.target = None;
-            self.review.comment = None;
-        }
+        self.open_thread.git.target = None;
+        self.review.comment = None;
         self.follow_git();
     }
 
@@ -272,12 +265,10 @@ impl App {
             .is_some_and(|sheet| sheet.kind == kind && !sheet.closing)
     }
 
-    /// The open sheets, the one on top first.
-    pub(super) fn thread_sheets(&self) -> impl Iterator<Item = Kind> {
-        std::iter::successors(self.open_thread.sheet.as_ref(), |sheet| {
-            sheet.below.as_deref()
-        })
-        .map(|sheet| sheet.kind)
+    /// The sheet that is open, or the one that opens once it is gone.
+    pub(super) fn thread_sheet_kind(&self) -> Option<Kind> {
+        let sheet = self.open_thread.sheet.as_ref()?;
+        Some(sheet.next.unwrap_or(sheet.kind))
     }
 
     pub(super) fn rewind_thread_sheet(&mut self) {
@@ -295,7 +286,7 @@ impl App {
         if sheet.closing && sheet.slide.is_none() {
             window.dismiss_virtual_keyboard();
             window.blur(cx);
-            self.drop_thread_sheet();
+            self.drop_thread_sheet(cx);
         }
         cx.notify();
     }
@@ -408,23 +399,28 @@ impl App {
             Kind::Comment => ((keyboard - INSET).max(0.), 0.),
             _ => (0., keyboard),
         };
-        let room = f32::from(view.height - safe.top);
-        let height = (room * kind.detent() - INSET + behind)
+        let (room, foot) = (f32::from(view.height - safe.top), f32::from(safe.bottom));
+        let height = (fit((room - foot) * kind.detent() + foot) + behind)
             .min(room - keyboard - INSET)
             .max(200.);
         let drop = sheet.hidden(now) * (height + INSET + keyboard) + sheet.pull;
         let places = sheet.places.clone();
         places.borrow_mut().height = height;
         let title = self.sheet_title(kind)?;
+        let (centered, named) = if kind.inspects() {
+            (String::new(), title.clone())
+        } else {
+            (title.clone(), String::new())
+        };
         let label = match kind {
             Kind::Goal => self.local("Close {title}").replace("{title}", &title),
             Kind::GitCommit => self.local("Cancel commit"),
             _ => self.local("Close"),
         };
-        let close = sheet_button("close-thread-sheet", p, label, 42.)
-            .top(px(18.7))
+        let close = sheet_button("close-thread-sheet", p, label, fit(45.))
+            .top(px(fit(19.5)))
             .on_click(cx.listener(|app, _, _, cx| app.close_thread_sheet(cx)));
-        let header = sheet_bar(p, SCALE, title.into())
+        let header = sheet_bar(p, SCALE, centered.into())
             .h(px(HEADER))
             .child(
                 gpui::canvas(
@@ -435,14 +431,13 @@ impl App {
                 .inset_0(),
             )
             .child(match kind {
-                Kind::Goal => close.right(px(18.4)),
-                _ => close.left(px(18.4)),
+                Kind::Goal | Kind::Agents | Kind::GitOverview => close.right(px(fit(19.3))),
+                _ => close.left(px(fit(19.3))),
             });
         let header = match kind {
-            Kind::GitOverview => header
-                .child(heading(self.git_heading(), p))
-                .child(self.git_refresh_button(p, cx)),
-            Kind::GitCommit => header.child(heading(self.commit_heading(), p)),
+            Kind::GitOverview => header.child(heading(self.git_heading(), true, p)),
+            Kind::Agents => header.child(heading((named, String::new()), true, p)),
+            Kind::GitCommit => header.child(heading(self.commit_heading(), false, p)),
             Kind::PullRequests => header.children(self.link_request_button(p, cx)),
             _ => header,
         };
@@ -459,8 +454,7 @@ impl App {
             Kind::GitCommit => self.commit_body(cx).into_any_element(),
             Kind::GitBranches => self.branches_body(cx).into_any_element(),
             Kind::PullRequests => self.requests_body(cx).into_any_element(),
-            Kind::Comment if behind > 0. => self.comment_body(behind + 7., window, cx),
-            Kind::Comment => self.comment_body(below.into(), window, cx),
+            Kind::Comment => self.comment_body(behind + 7., window, cx),
         };
         let body: Stateful<Div> = div().id("thread-sheet-body").flex_1().min_h_0();
         let body = body
@@ -473,9 +467,8 @@ impl App {
             .child(content);
         let refreshing = kind == Kind::GitOverview && self.open_thread.git.overview.refreshing;
         let gap = if refreshing { 44_f32 } else { 0. }.max(sheet.refresh_pull / 2.);
-        let depth = usize::from(sheet.below.is_none());
         let card = div()
-            .id(("thread-sheet", depth))
+            .id("thread-sheet")
             .debug_selector(|| "thread-sheet".into())
             .absolute()
             .left(px(INSET))
@@ -516,68 +509,59 @@ impl App {
     ) -> Option<Div> {
         let now = cx.background_executor().now();
         if self
-            .thread_sheets()
-            .any(|kind| matches!(kind, Kind::GitOverview | Kind::PullRequests))
+            .thread_sheet_kind()
+            .is_some_and(|kind| matches!(kind, Kind::GitOverview | Kind::PullRequests))
         {
             self.load_avatars(cx);
         }
         let sheet = self.open_thread.sheet.as_ref()?;
-        if sheet.slides() {
+        if sheet.slide.is_some() {
             cx.on_next_frame(window, Self::advance_thread_sheet);
         }
         let (card, shown) = self.sheet_card(sheet, now, window, cx)?;
-        let below = match &sheet.below {
-            Some(below) if shown < 1. => Some(
-                self.sheet_card(below, now, window, cx)
-                    .map(|(card, _)| card),
-            ),
-            Some(_) => Some(None),
-            None => None,
-        };
         let light = self.settings.prefs.appearance.palette().light;
-        let dim = if light { 0.2 } else { 0.5 };
-        let dim = if below.is_some() { dim } else { dim * shown };
-        let backdrop = |id: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .role(gpui::Role::Button)
-                .aria_label(self.local("Close"))
-                .absolute()
-                .inset_0()
-                .on_click(cx.listener(|app, _, _, cx| app.close_thread_sheet(cx)))
-        };
+        let dim = if light { 0.2 } else { 0.5 } * shown;
+        let backdrop = div()
+            .id("thread-sheet-backdrop")
+            .debug_selector(|| "thread-sheet-backdrop".into())
+            .role(gpui::Role::Button)
+            .aria_label(self.local("Close"))
+            .absolute()
+            .inset_0()
+            .bg(gpui::black().opacity(dim))
+            .on_click(cx.listener(|app, _, _, cx| app.close_thread_sheet(cx)));
         Some(
             div()
                 .absolute()
                 .inset_0()
                 .occlude()
                 .child(touches(cx, Self::thread_sheet_touch))
-                .child(backdrop("thread-sheet-backdrop").bg(gpui::black().opacity(dim)))
-                .when_some(below.flatten(), |d, below| {
-                    d.child(below)
-                        .child(backdrop("thread-sheet-cover").occlude())
-                })
+                .child(backdrop)
                 .child(card),
         )
     }
 }
 
 /// A title over a smaller line, where the sheet's own title goes.
-fn heading((title, subtitle): (String, String), p: appearance::Palette) -> Div {
+fn heading((title, subtitle): (String, String), left: bool, p: appearance::Palette) -> Div {
     div()
         .absolute()
         .top(px(fit(19.4)))
         .left_0()
         .w_full()
         .h(px(fit(43.6)))
-        .px(px(fit(76.)))
         .flex()
         .flex_col()
-        .items_center()
+        .map(|d| {
+            if left {
+                d.pl(px(fit(20.))).pr(px(fit(76.)))
+            } else {
+                d.px(px(fit(76.))).items_center()
+            }
+        })
         .justify_center()
         .child(
-            text(18., 23., p.text)
+            text(18., 21.5, p.label())
                 .max_w_full()
                 .truncate()
                 .font_weight(crate::HEAVY)
@@ -585,7 +569,7 @@ fn heading((title, subtitle): (String, String), p: appearance::Palette) -> Div {
         )
         .when(!subtitle.is_empty(), |d| {
             d.child(
-                text(13., 17., p.secondary_label())
+                text(12., 14.5, p.secondary_label())
                     .max_w_full()
                     .truncate()
                     .child(subtitle),

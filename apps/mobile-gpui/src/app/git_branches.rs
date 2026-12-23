@@ -58,7 +58,11 @@ impl App {
             .and_then(|detail| detail.facts.branch.clone());
         let base = current.or(known).unwrap_or_else(|| "main".into());
         let mut field = |placeholder: &str, initial: &str| {
-            let input = cx.new(|cx| TextInput::new(placeholder, initial, cx).inline());
+            let input = cx.new(|cx| {
+                TextInput::new(placeholder, initial, cx)
+                    .inline()
+                    .sized(fit(16.))
+            });
             cx.subscribe(&input, |_, _, _: &crate::input::Edited, cx| cx.notify())
                 .detach();
             input
@@ -93,11 +97,12 @@ impl App {
     ) {
         let here = matches!(&self.screen, Screen::Thread { owner, id, .. }
             if *owner == key.0 && *id == key.1);
-        if here && std::mem::take(&mut self.open_thread.git.branches.waiting) && ok {
-            let top = self.thread_sheets().next();
-            if top == Some(Kind::GitBranches) {
-                self.close_thread_sheet(cx);
-            }
+        if here
+            && std::mem::take(&mut self.open_thread.git.branches.waiting)
+            && ok
+            && self.shows_thread_sheet(Kind::GitBranches)
+        {
+            self.close_thread_sheet(cx);
         }
     }
 
@@ -245,7 +250,7 @@ impl App {
                     .flex_col()
                     .gap(px(fit(3.5)))
                     .child(text(16., 23., p.text).child(name.clone()))
-                    .child(text(13., 17., p.muted).child(words)),
+                    .child(text(14., 19., p.muted).child(words)),
             )
             .children(branch.current.then(|| {
                 div()
@@ -277,9 +282,16 @@ fn form(title: String, p: appearance::Palette) -> Div {
         .border_color(rgb(p.line))
         .bg(rgb(p.card))
         .child(
-            text(12., 16., p.secondary_label())
+            text(12., 16., p.muted)
                 .font_weight(gpui::FontWeight::BOLD)
-                .child(title.to_uppercase()),
+                .flex()
+                .gap(px(0.35))
+                .children(
+                    title
+                        .to_uppercase()
+                        .chars()
+                        .map(|letter| letter.to_string()),
+                ),
         )
 }
 
@@ -288,6 +300,7 @@ fn field(id: &'static str, input: &Entity<TextInput>, p: appearance::Palette) ->
         .debug_selector(move || id.into())
         .h(px(fit(47.25)))
         .px(px(fit(12.25)))
+        .pt(px(4.))
         .flex()
         .items_center()
         .rounded(px(fit(18.)))

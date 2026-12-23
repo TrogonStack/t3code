@@ -173,7 +173,7 @@ impl App {
             .child(
                 div()
                     .w(px(column))
-                    .child(transcript::message(&blocks, self, &row, false, column, cx)),
+                    .child(transcript::file_part(&blocks, self, &row, column, cx)),
             )
             .into_any_element()
     }

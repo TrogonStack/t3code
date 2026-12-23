@@ -589,6 +589,7 @@ impl App {
             refreshing = viewer.refreshing;
             hold = viewer.pull.offset(refreshing, window, cx);
         }
+        let mut back = look.palette().bg;
         let body = if let Some(text) = &viewer.selecting {
             let body = text.element(&look, bottom);
             div().size_full().pt(above).child(body).into_any_element()
@@ -597,13 +598,15 @@ impl App {
         } else if viewer.document().is_some() {
             self.markdown_view(index, above, bottom, window, cx)
         } else if let Some(source) = &mut viewer.source {
-            let insets = (f32::from(above) + 8., bottom);
+            let insets = (f32::from(above), bottom);
+            back = look.palette().code_bg;
             source.element(look.wrap_code(), insets, &look, window)
         } else {
             return self.file_loading("Loading file...", cx);
         };
         div()
             .size_full()
+            .bg(rgb(back))
             .flex()
             .flex_col()
             .when(truncated || partial, |d| d.pt(top))
