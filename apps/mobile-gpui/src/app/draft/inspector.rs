@@ -12,12 +12,6 @@ fn preview(window: &Window, name: &str, failure: &str, data: &Data) -> bool {
         Binary(Arc<Vec<u8>>),
     }
     unsafe extern "C" {
-        fn t3_draft_asset(
-            host: *mut c_void,
-            name: *const c_char,
-            failure: *const c_char,
-            asset: *const c_char,
-        ) -> bool;
         fn t3_draft_preview(
             host: *mut c_void,
             name: *const c_char,
@@ -40,16 +34,8 @@ fn preview(window: &Window, name: &str, failure: &str, data: &Data) -> bool {
         return false;
     };
     let source = Box::new(match data {
-        Data::Asset(url) => {
-            let Ok(asset) = CString::new(url.as_str()) else {
-                return false;
-            };
-            return unsafe {
-                t3_draft_asset(host, name.as_ptr(), failure.as_ptr(), asset.as_ptr())
-            };
-        }
         Data::Document(bytes) => Source::Binary(bytes.clone()),
-        Data::Text(text, _) => Source::Text(text.clone()),
+        Data::Text(text) => Source::Text(text.clone()),
         _ => return false,
     });
     let (bytes, binary) = match source.as_ref() {
@@ -78,10 +64,7 @@ fn preview(window: &Window, name: &str, failure: &str, data: &Data) -> bool {
 }
 
 #[cfg(any(not(target_os = "ios"), test))]
-fn preview(_: &Window, _: &str, _: &str, data: &Data) -> bool {
-    if let Data::Asset(asset) = data {
-        debug_assert!(asset.path().starts_with("/api/assets/"));
-    }
+fn preview(_: &Window, _: &str, _: &str, _: &Data) -> bool {
     false
 }
 
@@ -92,29 +75,18 @@ pub(super) struct Inspector {
     sequence: u64,
     current: Option<Request>,
     result: Option<Option<Data>>,
-    web: Option<Result<reqwest::Url, ()>>,
-    history: Vec<Operation>,
-    search: Option<Entity<TextInput>>,
     confirming: Option<(Action, String)>,
     visible: usize,
     preview_failed: bool,
 }
 
 impl App {
-    pub(super) fn open_inspector(&mut self, menu: Menu, cx: &mut Context<Self>) {
-        let inspector = &mut self.draft.inspector;
-        inspector.history.clear();
-        if menu == Menu::Git {
-            self.inspect_request(Operation::Status);
-        } else {
-            let hint = self.local("Search files");
-            self.draft.inspector.search = Some(cx.new(|cx| TextInput::new(&hint, "", cx)));
-            self.inspect_request(Operation::List(String::new()));
-        }
+    pub(super) fn inspect_git(&mut self) {
+        self.inspect_request(Operation::Status);
     }
-    /// The draft's folder, or that of the open thread while its files show.
-    fn inspect_place(&self) -> Option<(&Environment, &Project, Option<&str>)> {
-        if !self.shows_thread_sheet(thread_sheet::Kind::Files) {
+    /// The draft's folder, or that of the open thread.
+    pub(in crate::app) fn inspect_place(&self) -> Option<(&Environment, &Project, Option<&str>)> {
+        if !matches!(self.screen, Screen::Thread { .. }) {
             let (env, project) = self.draft_env()?;
             return Some((env, project, self.draft_worktree()));
         }
@@ -136,12 +108,18 @@ impl App {
             })
     }
     fn inspect_at(&mut self, operation: Operation) -> Option<(Owner, Request)> {
+        let thread = match &self.screen {
+            Screen::Thread { id, .. } if !operation.git() => Some(id.clone()),
+            _ => None,
+        };
         let (env, p, worktree) = self.inspect_place()?;
         let owner = env.id;
         let request = Request {
             project: p.id.clone(),
             root: p.root.clone(),
             worktree: worktree.map(str::to_owned),
+            thread,
+            folder: None,
             epoch: env.access.epoch,
             generation: self.draft.generation,
             sequence: self.draft.inspector.sequence.wrapping_add(1),
@@ -150,23 +128,26 @@ impl App {
         self.draft.inspector.sequence = request.sequence;
         Some((owner, request))
     }
-    /// Asks for a listing in the open thread's folder and gives its sequence.
-    pub(in crate::app) fn ask_workspace(&mut self, operation: Operation) -> Option<u64> {
-        let (owner, request) = self.inspect_at(operation)?;
+    /// Asks about the open thread's folder, or another one, and gives the sequence of the call.
+    pub(in crate::app) fn ask_workspace(
+        &mut self,
+        operation: Operation,
+        folder: Option<String>,
+    ) -> Option<u64> {
+        let (owner, mut request) = self.inspect_at(operation)?;
+        request.folder = folder;
         let sequence = request.sequence;
         self.commands
             .try_send((owner, Command::Inspect(Box::new(request))))
             .ok()
             .map(|()| sequence)
     }
-    pub(in crate::app) fn open_workspace_file(&mut self, path: String) {
-        self.draft.inspector.history.clear();
-        self.draft.inspector.current = None;
-        self.inspect_request(Operation::File(path));
+    pub(in crate::app) fn open_zip(&mut self, path: String) {
+        self.inspect_request(Operation::Archive(path));
     }
-    pub(in crate::app) fn workspace_file(&self, cx: &Context<Self>) -> Div {
+    pub(in crate::app) fn zip_view(&self, cx: &Context<Self>) -> Div {
         match self.inspect_place() {
-            Some((env, project, _)) => self.inspector_list(Menu::Browser, env, project, cx),
+            Some((env, project, _)) => self.inspector_list(false, env, project, cx),
             None => div().child(self.local("Project unavailable")),
         }
     }
@@ -180,65 +161,35 @@ impl App {
         inspector.visible = 100;
         inspector.preview_failed = false;
         inspector.current = Some(request.clone());
-        inspector.web = None;
-        if let Some(operation) = request.operation.web_preview()
-            && self
-                .commands
-                .try_send((
-                    owner,
-                    Command::Inspect(Box::new(Request {
-                        operation,
-                        ..request.clone()
-                    })),
-                ))
-                .is_err()
-        {
-            inspector.web = Some(Err(()));
-        }
         inspector.result = self
             .commands
             .try_send((owner, Command::Inspect(Box::new(request))))
             .err()
             .map(|_| None);
     }
-    fn inspect_push(&mut self, operation: Operation) {
-        let inspector = &mut self.draft.inspector;
-        if let Some(current) = &inspector.current
-            && !matches!(current.operation, Operation::Search(_))
-        {
-            inspector.history.push(current.operation.clone());
-        }
-        self.inspect_request(operation);
-    }
-    pub(in crate::app) fn receive_inspect(&mut self, owner: Owner, reply: Reply) {
-        let mut r = reply.request;
-        let web = if let Operation::Web(path) = &r.operation {
-            r.operation = Operation::File(path.clone());
-            true
-        } else {
-            false
-        };
-        if !self.inspects(owner, &r) {
+    pub(in crate::app) fn receive_inspect(
+        &mut self,
+        owner: Owner,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.inspects(owner, &reply.request) {
             return;
         }
-        let Some(result) = self.receive_files(&r, reply.result) else {
+        let Some(Reply {
+            request, result, ..
+        }) = self.receive_files(reply, cx)
+        else {
             return;
         };
-        if self.draft.inspector.current.as_ref() == Some(&r) {
-            if web {
-                self.draft.inspector.web = Some(match result {
-                    Some(Data::Asset(url)) => Ok(url),
-                    _ => Err(()),
-                });
-            } else {
-                self.draft.inspector.result = Some(result);
-            }
+        if self.draft.inspector.current.as_ref() == Some(&request) {
+            self.draft.inspector.result = Some(result);
         }
     }
 
     pub(super) fn inspector_list(
         &self,
-        menu: Menu,
+        git: bool,
         env: &Environment,
         project: &Project,
         cx: &Context<Self>,
@@ -250,7 +201,7 @@ impl App {
             r.project == project.id
                 && r.root == project.root
                 && self.inspects(env.id, r)
-                && r.operation.git() == (menu == Menu::Git)
+                && r.operation.git() == git
         }) else {
             return list.child(self.local("Project unavailable"));
         };
@@ -262,62 +213,8 @@ impl App {
                 .text_color(rgb(p.accent))
                 .child(title)
         };
-        if menu == Menu::Browser {
-            if !env.access.files_read {
-                return list.child(self.local("This connection cannot read host files."));
-            }
-            if !matches!(r.operation, Operation::File(_)) {
-                list = list.child(
-                    row()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().children(inspector.search.clone()))
-                        .child(
-                            action_button("draft-file-search", "Search")
-                                .px_2()
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    let Some(query) = this
-                                        .draft
-                                        .inspector
-                                        .search
-                                        .as_ref()
-                                        .map(|q| q.read(cx).text())
-                                    else {
-                                        return;
-                                    };
-                                    w.dismiss_virtual_keyboard();
-                                    w.blur(cx);
-                                    if query.trim().is_empty() {
-                                        this.draft.inspector.history.clear();
-                                        this.inspect_request(Operation::List(String::new()));
-                                    } else {
-                                        this.inspect_push(Operation::Search(
-                                            query.trim().to_owned(),
-                                        ));
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                );
-            }
-            if !inspector.history.is_empty() && inspector.member.is_none() {
-                list = list.child(action_button("draft-browser-back", "Back").on_click(
-                    cx.listener(|this, _, _, cx| {
-                        if let Some(op) = this.draft.inspector.history.pop() {
-                            this.inspect_request(op);
-                        }
-                        cx.notify();
-                    }),
-                ));
-            }
-            if let Operation::File(path) | Operation::List(path) = &r.operation {
-                list = list.child(div().font_weight(FontWeight::SEMIBOLD).child(
-                    if path.is_empty() {
-                        project.title.clone()
-                    } else {
-                        path.clone()
-                    },
-                ));
-            }
+        if !git && !env.access.files_read {
+            return list.child(self.local("This connection cannot read host files."));
         }
         let Some(data) = &inspector.result else {
             return list.child(self.local(match r.operation {
@@ -327,7 +224,7 @@ impl App {
             }));
         };
         let mut filename = match &r.operation {
-            Operation::File(path) => path.as_str(),
+            Operation::Archive(path) => path.as_str(),
             _ => "",
         };
         let data = if let Some((member, contents)) = &inspector.member {
@@ -365,116 +262,50 @@ impl App {
                 cx.notify();
             },
         ));
-        let has_web = matches!(inspector.web, Some(Ok(_)));
-        if matches!(&r.operation,Operation::File(path) if crate::net::inspect::web_entry(path))
-            && inspector.web.is_none()
-        {
-            list = list.child(self.local("Loading…"));
-        } else if matches!(r.operation, Operation::File(_))
-            && (has_web
-                || matches!(
-                    data,
-                    Some(Data::Text(_, _) | Data::Document(_) | Data::Asset(_))
-                ))
+        if inspector.member.is_some()
+            && let Some(Data::Text(_) | Data::Document(_)) = data
         {
             let expected = r.clone();
-            let owner = env.id;
             let name = filename.rsplit('/').next().unwrap_or_default().to_owned();
-            let rich = has_web
-                || (super::document::supports(filename) && matches!(data, Some(Data::Text(_, _))));
-            let expected_member = inspector.member.as_ref().map(|m| m.0.clone());
-            list = list.child(action_button("draft-native-preview", if rich {"Show preview"} else {"Open file"}).on_click(
-                cx.listener(move |this, _, window, cx| {
-                    if (this.draft.menu != Some(Menu::Browser)
-                        && !this.shows_thread_sheet(thread_sheet::Kind::Files))
-                        || this.draft.inspector.current.as_ref() != Some(&expected)
-                        || !this.inspects(owner, &expected)
-                        || !this
-                            .inspect_place()
-                            .is_some_and(|(e, _, _)| e.status == Status::Connected)
-                    {
+            let rich = super::document::supports(filename) && matches!(data, Some(Data::Text(_)));
+            let title = if rich { "Show preview" } else { "Open file" };
+            list = list.child(action_button("draft-native-preview", title).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    let inspector = &this.draft.inspector;
+                    if inspector.current.as_ref() != Some(&expected) {
                         return;
                     }
-                    let inspector=&this.draft.inspector;
-                    if expected_member.as_ref()!=inspector.member.as_ref().map(|m| &m.0) {return;}
-                    if let Some(Ok(url))=&inspector.web {
-                        this.draft.inspector.preview_failed = !super::document::open_workspace(window,&name,url,&this.local("Back to document"),&this.local("Preview unavailable"));
-                        cx.notify();
-                        return;
-                    }
-                    let Some(Some(document)) = inspector.member.as_ref().map(|m| &m.1).unwrap_or(&inspector.result) else {
+                    let Some((_, Some(Some(document)))) = &inspector.member else {
                         return;
                     };
-                    this.draft.inspector.preview_failed = !match document {
-                        Data::Text(text, truncated) if rich => super::document::open(window, &name, text, *truncated, &this.local("Table limited to the first 100 rows and 30 columns. Source shows the rest.")),
+                    let shown = match document {
+                        Data::Text(text) if rich => super::document::open(window, &name, text, false, &this.local("Table limited to the first 100 rows and 30 columns. Source shows the rest.")),
                         _ => preview(window, &name, &this.local("Preview unavailable"), document),
                     };
+                    this.draft.inspector.preview_failed = !shown;
                     cx.notify();
-                }),
-            ));
+                },
+            )));
             if inspector.preview_failed {
                 list = list.child(self.local("Preview unavailable"));
             }
         }
         match data {
-            None => {
+            None
+            | Some(
+                Data::Contents { .. }
+                | Data::Metadata { .. }
+                | Data::File(_)
+                | Data::Asset(_)
+                | Data::Entries(..),
+            ) => {
                 list = list.child(self.local(match r.operation {
                     Operation::Run(..) => "Git action failed",
                     Operation::Status => "Git status is unavailable.",
-                    Operation::File(_) => "Could not display file preview.",
-                    _ => "Couldn't load files",
+                    _ => "Could not display file preview.",
                 }))
             }
             Some(Data::Completed) => list = list.child(self.local("Git action completed.")),
-            Some(Data::Entries(entries, truncated)) => {
-                if entries.is_empty() {
-                    list = list.child(self.local("No files found"));
-                }
-                for (i, e) in entries.iter().take(inspector.visible).enumerate() {
-                    let path = e.path.clone();
-                    let label = if matches!(r.operation, Operation::Search(_)) {
-                        path.clone()
-                    } else {
-                        path.rsplit('/').next().unwrap_or_default().to_owned()
-                    };
-                    let op = if e.directory {
-                        Operation::List(path)
-                    } else {
-                        Operation::File(path)
-                    };
-                    list = list.child(
-                        controls::row_button(
-                            format!("draft-browser-file-{i}"),
-                            label.clone().into(),
-                        )
-                        .rounded(px(12.))
-                        .bg(rgb(p.panel))
-                        .gap_2()
-                        .child(
-                            Icon::Projects
-                                .settings(if e.directory { "folder" } else { "doc" }, p.muted),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(label))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.inspect_push(op.clone());
-                            cx.notify();
-                        })),
-                    );
-                }
-                if entries.len() > inspector.visible {
-                    list = list.child(action_button("draft-files-more", "Show more").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.draft.inspector.visible += 100;
-                            cx.notify();
-                        }),
-                    ));
-                } else if *truncated {
-                    list = list.child(
-                        self.local("Showing the first matches. Refine the search to narrow them."),
-                    );
-                }
-            }
-            Some(Data::Asset(_)) => {}
             Some(Data::Zip(archive)) => {
                 if archive.entries.is_empty() {
                     list = list.child(self.local("This ZIP is empty"));
@@ -538,7 +369,7 @@ impl App {
                         .child(format!("{:.1} MB", bytes.len() as f64 / 1_000_000.0)),
                 );
             }
-            Some(Data::Text(text, truncated)) => {
+            Some(Data::Text(text)) => {
                 if text.is_empty() {
                     list = list.child(self.local("Empty file"));
                 }
@@ -564,17 +395,7 @@ impl App {
                             cx.notify();
                         }),
                     ));
-                } else if *truncated {
-                    list = list.child(self.local("File preview truncated."));
                 }
-            }
-            Some(Data::Image(image)) => {
-                list = list.child(
-                    gpui::img(image.clone())
-                        .w_full()
-                        .h(px(360.))
-                        .object_fit(gpui::ObjectFit::Contain),
-                )
             }
             Some(Data::Status(status)) => {
                 if !status.branch.is_empty() {

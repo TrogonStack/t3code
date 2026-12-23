@@ -304,64 +304,6 @@ fn thread_git() {
 }
 
 #[test]
-fn thread_files() {
-    let entry = |path: &str, directory| inspect::Entry {
-        path: path.into(),
-        directory,
-        ignored: path == "node_modules",
-    };
-    capture(&[], |phone| {
-        phone.short_thread();
-        phone.detail(|_| {});
-        phone.tap("thread-files");
-        phone.settle();
-        phone.shot("thread--files-loading");
-        phone.inspected(inspect::Data::Entries(
-            vec![
-                entry("src", true),
-                entry("node_modules", true),
-                entry("docs", true),
-                entry("package.json", false),
-                entry("README.md", false),
-                entry("tsconfig.json", false),
-            ],
-            false,
-        ));
-        phone.tap("thread-file-src");
-        phone.shot("thread--files-folder-loading");
-        phone.inspected(inspect::Data::Entries(
-            vec![entry("src/home.tsx", false), entry("src/wind.ts", false)],
-            false,
-        ));
-        phone.shot("thread--files");
-        phone.tap("thread-file-src/home.tsx");
-        phone.settle();
-        phone.inspected(inspect::Data::Text(
-            "export function Home() {\n  return <Forecast />;\n}\n".into(),
-            false,
-        ));
-        phone.shot("thread--file");
-        phone.tap("thread-file-back");
-        phone.settle();
-        phone.tap("thread-files-search");
-        phone.type_text("wind");
-        phone.settle();
-        phone.inspected(inspect::Data::Entries(
-            vec![
-                entry("src/wind.ts", false),
-                entry("docs/wind/map.md", false),
-            ],
-            true,
-        ));
-        phone.shot("thread--files-search");
-        phone.type_text("mill");
-        phone.settle();
-        phone.inspected(inspect::Data::Entries(vec![], false));
-        phone.shot("thread--files-no-results");
-    });
-}
-
-#[test]
 fn thread_pages() {
     capture(&[], |phone| {
         phone.online(projects(), threads());

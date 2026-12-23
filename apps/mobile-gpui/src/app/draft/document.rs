@@ -1,50 +1,5 @@
 use gpui::Window;
 
-pub(super) fn open_workspace(
-    window: &Window,
-    name: &str,
-    asset: &reqwest::Url,
-    back: &str,
-    failure: &str,
-) -> bool {
-    #[cfg(all(target_os = "ios", not(test)))]
-    {
-        use std::ffi::{CString, c_char, c_void};
-        unsafe extern "C" {
-            fn t3_workspace_document(
-                host: *mut c_void,
-                name: *const c_char,
-                asset: *const c_char,
-                back: *const c_char,
-                failure: *const c_char,
-            ) -> bool;
-        }
-        let (Some(host), Ok(name), Ok(asset), Ok(back), Ok(failure)) = (
-            crate::app::glass::native::host(window),
-            CString::new(name),
-            CString::new(asset.as_str()),
-            CString::new(back),
-            CString::new(failure),
-        ) else {
-            return false;
-        };
-        unsafe {
-            t3_workspace_document(
-                host,
-                name.as_ptr(),
-                asset.as_ptr(),
-                back.as_ptr(),
-                failure.as_ptr(),
-            )
-        }
-    }
-    #[cfg(any(not(target_os = "ios"), test))]
-    {
-        let _ = (window, name, asset, back, failure);
-        false
-    }
-}
-
 fn extension(path: &str) -> String {
     path.rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
@@ -67,8 +22,10 @@ fn escape(value: &str) -> String {
         .replace('"', "&quot;")
 }
 
-#[cfg(any(target_os = "ios", test))]
-fn records(text: &str, delimiter: u8) -> impl Iterator<Item = csv::StringRecord> + '_ {
+pub(in crate::app) fn records(
+    text: &str,
+    delimiter: u8,
+) -> impl Iterator<Item = csv::StringRecord> + '_ {
     csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
@@ -78,8 +35,7 @@ fn records(text: &str, delimiter: u8) -> impl Iterator<Item = csv::StringRecord>
         .map_while(Result::ok)
 }
 
-#[cfg(any(target_os = "ios", test))]
-fn detect(text: &str, truncated: bool) -> u8 {
+pub(in crate::app) fn detect(text: &str, truncated: bool) -> u8 {
     let mut rows = records(text, b';');
     let Some(header) = rows.next().filter(|h| h.len() > 1) else {
         return b',';

@@ -54,6 +54,7 @@ pub(super) struct File {
     pub path: String,
     pub label: String,
     pub icon: &'static str,
+    pub line: Option<u32>,
 }
 
 pub(super) fn decode(text: &str) -> String {
@@ -165,6 +166,7 @@ pub(super) fn file(destination: &str) -> Option<File> {
         path: bare.to_owned(),
         label,
         icon: icon(name),
+        line: number(1),
     })
 }
 

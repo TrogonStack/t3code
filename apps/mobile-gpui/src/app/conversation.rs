@@ -869,7 +869,7 @@ impl App {
 
     #[cfg(all(target_os = "ios", not(test)))]
     pub(super) fn shows_native_thread_header(&self) -> bool {
-        matches!(self.screen, Screen::Thread { .. })
+        (matches!(self.screen, Screen::Thread { .. }) || self.files.is_open())
             && self.transition.is_none()
             && (self.reviewing() || !self.draft.has_menu())
             && !self.covers_thread()

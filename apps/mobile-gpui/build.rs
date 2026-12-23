@@ -213,7 +213,6 @@ fn settings_labels() {
         "src/app/git_overview.rs",
         "src/app/git_commit.rs",
         "src/app/git_branches.rs",
-        "src/app/thread_files.rs",
         "src/app/review.rs",
         "src/app/review/comment.rs",
         "src/app/review/load.rs",
@@ -227,6 +226,13 @@ fn settings_labels() {
         "src/app/review/view.rs",
         "src/net/review.rs",
         "src/net/turns.rs",
+        "src/app/files.rs",
+        "src/app/files/tree.rs",
+        "src/app/files/viewer.rs",
+        "src/app/files/page.rs",
+        "src/app/files/picture.rs",
+        "src/app/files/player.rs",
+        "src/app/files/preview.rs",
         "src/net/thread_git.rs",
         "src/app/navigation.rs",
         "src/app/swipe.rs",
@@ -510,6 +516,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/gallery.m");
     println!("cargo:rerun-if-changed=src/dictation.m");
     println!("cargo:rerun-if-changed=src/qr_camera.m");
+    println!("cargo:rerun-if-changed=src/file_viewer.m");
+    println!("cargo:rerun-if-changed=src/file_media.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
         return;
     }
@@ -531,6 +539,8 @@ fn main() {
         .file("src/filter_buttons.m")
         .file("src/search_header.m")
         .file("src/tab_bar.m")
+        .file("src/file_viewer.m")
+        .file("src/file_media.m")
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .compile("t3_qr_camera");

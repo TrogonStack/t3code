@@ -103,6 +103,7 @@ impl State {
     // A single virtual row may contain more images than the cache holds. Allow
     // evicted previews to load again once they leave the rendered list or on tap.
     pub(super) fn begin_frame(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        files::free_pictures(window, cx);
         for image in self.unused.drain(..) {
             cx.drop_image(image, Some(window));
         }
@@ -189,6 +190,13 @@ impl App {
             .iter()
             .find(|e| e.id == *owner && e.access.read && e.status == Status::Connected)?;
         Some((env, id))
+    }
+
+    /// The connection that pictures load over, also for the files of a new thread.
+    fn media_epoch(&self) -> Option<u64> {
+        let scope = self.media_scope().map(|(env, _)| env);
+        let env = scope.or_else(|| self.inspect_place().map(|(env, ..)| env))?;
+        Some(env.access.epoch)
     }
 
     pub(super) fn fetch_file(&self, file: &File) -> Option<async_channel::Receiver<Picked>> {
@@ -371,10 +379,13 @@ impl App {
 
     /// A file that is not to be shown as a picture comes with its own name and of any kind.
     pub(super) fn remote_file(
-        &self,
+        &mut self,
         url: &str,
         picture: bool,
     ) -> Option<async_channel::Receiver<Picked>> {
+        if let Some(path) = url.strip_prefix(files::PICTURE) {
+            return self.file_picture(path);
+        }
         let (env, thread) = self.media_scope()?;
         let (reply, rx) = async_channel::bounded(1);
         let epoch = env.access.epoch;
@@ -403,6 +414,12 @@ impl App {
             return images
                 .into_iter()
                 .map(|(path, name)| Item::External(Asset::File(path).key(), name))
+                .collect();
+        }
+        if let Some(blocks) = self.files.shown_blocks(row) {
+            return transcript::images(&blocks)
+                .into_iter()
+                .map(|(url, alt)| Item::External(url, alt))
                 .collect();
         }
         let entries = self.transcript.as_ref();
@@ -444,10 +461,10 @@ impl App {
         window: &Window,
         cx: &Context<Self>,
     ) -> bool {
-        let Some((env, _)) = self.media_scope() else {
+        let epoch = self.media_epoch();
+        if epoch.is_none() {
             return false;
-        };
-        let epoch = env.access.epoch;
+        }
         let mut items = self.gallery_items(row);
         let start = items.iter().position(|i| i.key() == key);
         if start.is_none() {
@@ -470,10 +487,7 @@ impl App {
                     break;
                 }
                 let Ok(rx) = this.update(cx, |app, _| {
-                    if !app
-                        .media_scope()
-                        .is_some_and(|(e, _)| e.access.epoch == epoch)
-                    {
+                    if app.media_epoch() != epoch {
                         return None;
                     }
                     match &items[i] {

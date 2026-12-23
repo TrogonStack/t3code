@@ -2,7 +2,6 @@
 #import <QuickLook/QuickLook.h>
 #import <AVKit/AVKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#import <WebKit/WebKit.h>
 #import <ImageIO/ImageIO.h>
 
 // Quick Look replaces its bar buttons while it loads a file.
@@ -16,16 +15,11 @@
 }
 @end
 
-@interface T3DraftPreview : UIViewController <QLPreviewControllerDataSource, QLPreviewControllerDelegate, QLPreviewItem, NSURLSessionDataDelegate, AVAssetResourceLoaderDelegate, WKNavigationDelegate>
+@interface T3DraftPreview : UIViewController <QLPreviewControllerDataSource, QLPreviewControllerDelegate, QLPreviewItem>
 @property(nonatomic, strong) NSURL *previewItemURL;
 @property(nonatomic, strong) NSString *previewItemTitle;
 @property(nonatomic, copy) NSString *failure;
 @property(nonatomic, strong) UILabel *message;
-@property(nonatomic, strong) NSURLSession *network;
-@property(nonatomic, strong) NSURL *asset;
-@property(nonatomic, strong) NSURL *viewer;
-@property(nonatomic, strong) NSMutableDictionary<NSNumber *, AVAssetResourceLoadingRequest *> *ranges;
-@property(nonatomic, strong) AVPlayer *player;
 @property(nonatomic, weak) UIActivityIndicatorView *spinner;
 @end
 
@@ -38,18 +32,7 @@
 - (NSInteger)numberOfPreviewItemsInPreviewController:(QLPreviewController *)controller { return 1; }
 - (id<QLPreviewItem>)previewController:(QLPreviewController *)controller previewItemAtIndex:(NSInteger)index { return self; }
 - (BOOL)previewController:(QLPreviewController *)controller shouldOpenURL:(NSURL *)url forPreviewItem:(id<QLPreviewItem>)item { return NO; }
-- (void)stop {
-    [_player pause];
-    [_network invalidateAndCancel];
-    _network = nil;
-    [_ranges removeAllObjects];
-}
-- (void)viewDidDisappear:(BOOL)animated {
-    [super viewDidDisappear:animated];
-    if (self.navigationController.isBeingDismissed || !self.navigationController.presentingViewController) [self stop];
-}
 - (void)closePreview {
-    [self stop];
     [self.navigationController dismissViewControllerAnimated:YES completion:nil];
 }
 - (void)viewDidLoad {
@@ -70,7 +53,6 @@
     self.spinner = spinner;
 }
 - (void)didBackground:(NSNotification *)notification {
-    [self stop];
     [self.navigationController dismissViewControllerAnimated:NO completion:nil];
 }
 - (void)ready:(BOOL)ok {
@@ -87,123 +69,6 @@
     preview.navigationItem.hidesBackButton = YES;
 }
 
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
-        willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
-        completionHandler:(void (^)(NSURLRequest *))completion {
-    completion(nil);
-}
-
-// AVFoundation gets a local placeholder. Its range requests go only to the
-// original signed URL, using an ephemeral session with redirects disabled.
-- (BOOL)resourceLoader:(AVAssetResourceLoader *)loader shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)request {
-    if (!self.network || ![request.request.URL.scheme isEqualToString:@"t3-draft"]) return NO;
-    AVAssetResourceLoadingDataRequest *data = request.dataRequest;
-    long long start = MAX(data.currentOffset, data.requestedOffset);
-    if (start < 0 || data.requestedOffset < 0 || data.requestedLength > LLONG_MAX - data.requestedOffset) return NO;
-    long long end = data ? data.requestedOffset + data.requestedLength - 1 : 1;
-    NSString *range = data.requestsAllDataToEndOfResource
-        ? [NSString stringWithFormat:@"bytes=%lld-",start]
-        : [NSString stringWithFormat:@"bytes=%lld-%lld",start,end];
-    NSMutableURLRequest *http = [NSMutableURLRequest requestWithURL:self.asset];
-    [http setValue:range forHTTPHeaderField:@"Range"];
-    [http setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
-    NSURLSessionDataTask *task = [self.network dataTaskWithRequest:http];
-    self.ranges[@(task.taskIdentifier)] = request;
-    [task resume];
-    return YES;
-}
-- (void)resourceLoader:(AVAssetResourceLoader *)loader didCancelLoadingRequest:(AVAssetResourceLoadingRequest *)request {
-    NSNumber *key = [self.ranges allKeysForObject:request].firstObject;
-    if (!key) return;
-    [self.ranges removeObjectForKey:key];
-    [self.network getAllTasksWithCompletionHandler:^(NSArray<__kindof NSURLSessionTask *> *tasks) {
-        for (NSURLSessionTask *task in tasks) if (task.taskIdentifier == key.unsignedIntegerValue) [task cancel];
-    }];
-}
-- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveResponse:(NSURLResponse *)response completionHandler:(void (^)(NSURLSessionResponseDisposition))completion {
-    NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
-    AVAssetResourceLoadingRequest *request = self.ranges[@(task.taskIdentifier)];
-    long long first=0,last=0,total = response.expectedContentLength;
-    NSString *range = [http valueForHTTPHeaderField:@"Content-Range"];
-    BOOL partial = http.statusCode == 206 && range && sscanf(range.UTF8String,"bytes %lld-%lld/%lld",&first,&last,&total)==3
-        && first>=0 && last>=first && last<total;
-    if (!request || (!partial && http.statusCode!=200) || total<=0 ||
-        first!=MAX(request.dataRequest.currentOffset,request.dataRequest.requestedOffset)) {
-        completion(NSURLSessionResponseCancel);
-        return;
-    }
-    AVAssetResourceLoadingContentInformationRequest *info=request.contentInformationRequest;
-    info.contentLength=total;
-    info.contentType=[UTType typeWithFilenameExtension:self.previewItemTitle.pathExtension].identifier;
-    info.byteRangeAccessSupported=partial;
-    completion(NSURLSessionResponseAllow);
-}
-- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)data {
-    AVAssetResourceLoadingRequest *request = self.ranges[@(task.taskIdentifier)];
-    AVAssetResourceLoadingDataRequest *sink = request.dataRequest;
-    if (!request || request.isCancelled) return;
-    long long remaining = sink.requestedLength - (sink.currentOffset - sink.requestedOffset);
-    if (sink.requestsAllDataToEndOfResource || remaining > (long long)data.length) {
-        [sink respondWithData:data];
-    } else {
-        if (remaining > 0) [sink respondWithData:[data subdataWithRange:NSMakeRange(0,(NSUInteger)remaining)]];
-        [self.ranges removeObjectForKey:@(task.taskIdentifier)];
-        [request finishLoading];
-        [task cancel];
-    }
-}
-- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    AVAssetResourceLoadingRequest *request=self.ranges[@(task.taskIdentifier)];
-    [self.ranges removeObjectForKey:@(task.taskIdentifier)];
-    if (!request || request.isCancelled) return;
-    if (error) [request finishLoadingWithError:error];
-    else [request finishLoading];
-}
-- (void)play {
-    self.ranges = [NSMutableDictionary dictionary];
-    NSURL *local = [[NSURL URLWithString:@"t3-draft://media/preview"] URLByAppendingPathExtension:self.previewItemTitle.pathExtension];
-    AVURLAsset *asset = [AVURLAsset URLAssetWithURL:local options:nil];
-    [asset.resourceLoader setDelegate:self queue:dispatch_get_main_queue()];
-    AVPlayerViewController *player = [AVPlayerViewController new];
-    player.allowsPictureInPicturePlayback = NO;
-    self.player = [AVPlayer playerWithPlayerItem:[AVPlayerItem playerItemWithAsset:asset]];
-    player.player = self.player;
-    [self.spinner stopAnimating];
-    [self addChildViewController:player];
-    player.view.frame = self.view.bounds;
-    player.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.view addSubview:player.view];
-    [player didMoveToParentViewController:self];
-    [self.player play];
-}
-
-- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decision {
-    NSURL *url=action.request.URL;
-    BOOL local=[url.absoluteString isEqualToString:@"about:blank"] || [url.absoluteString isEqualToString:@"about:srcdoc"];
-    decision(([self.viewer isEqual:url] || (local && !action.targetFrame.mainFrame)) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
-}
-- (void)webView:(WKWebView *)view didFinishNavigation:(WKNavigation *)navigation {
-    [view evaluateJavaScript:@"!!document.getElementById('t3-epub-preview')" completionHandler:^(id value,NSError *error){
-        [self.spinner stopAnimating];
-        if (![value boolValue]) { [view removeFromSuperview]; [self ready:NO]; }
-    }];
-}
-- (void)webView:(WKWebView *)view didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [view removeFromSuperview]; [self ready:NO];
-}
-- (void)webView:(WKWebView *)view didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    [view removeFromSuperview]; [self ready:NO];
-}
-- (void)readBook {
-    WKWebViewConfiguration *config=[WKWebViewConfiguration new];
-    config.websiteDataStore=WKWebsiteDataStore.nonPersistentDataStore;
-    config.mediaTypesRequiringUserActionForPlayback=WKAudiovisualMediaTypeAll;
-    WKWebView *book=[[WKWebView alloc] initWithFrame:self.view.bounds configuration:config];
-    book.autoresizingMask=UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    book.navigationDelegate=self;
-    [self.view addSubview:book];
-    [book loadRequest:[NSURLRequest requestWithURL:self.viewer]];
-}
 @end
 
 static NSURL *draftFile(NSString *ext) {
@@ -320,56 +185,6 @@ void t3_attachment_thumbnail(const char *path, bool video, float longest, void *
             if (source) CFRelease(source);
         }
     });
-}
-
-bool t3_draft_asset(UIView *host, const char *name, const char *failure, const char *asset) {
-    UIViewController *root = host.window.rootViewController;
-    if (!root || root.presentedViewController || !root.view.window) return false;
-    NSURL *url=[NSURL URLWithString:[NSString stringWithUTF8String:asset]];
-    if (![@[@"http",@"https"] containsObject:url.scheme] || url.user || url.password || ![url.path hasPrefix:@"/api/assets/"]) return false;
-    T3DraftPreview *sheet=[T3DraftPreview new];
-    sheet.previewItemTitle=[NSString stringWithUTF8String:name];
-    sheet.title=sheet.previewItemTitle;
-    sheet.failure=[NSString stringWithUTF8String:failure];
-    sheet.asset=url;
-    NSString *ext=sheet.title.pathExtension.lowercaseString;
-    if ([ext isEqualToString:@"epub"]) {
-        NSURLComponents *parts=[NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
-        NSURLComponents *params=[NSURLComponents new];
-        params.queryItems=@[[NSURLQueryItem queryItemWithName:@"file" value:parts.percentEncodedPath],
-                            [NSURLQueryItem queryItemWithName:@"name" value:sheet.title]];
-        parts.path=@"/epub-preview.html";
-        parts.percentEncodedFragment=[params.percentEncodedQuery stringByReplacingOccurrencesOfString:@"+" withString:@"%2B"];
-        sheet.viewer=parts.URL;
-        if (!sheet.viewer) return false;
-    }
-    UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:sheet];
-    [root presentViewController:nav animated:YES completion:^{
-        if (sheet.viewer) { [sheet readBook]; return; }
-        NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
-        config.URLCredentialStorage=nil;
-        config.HTTPCookieStorage=nil;
-        config.URLCache=nil;
-        sheet.network=[NSURLSession sessionWithConfiguration:config delegate:sheet delegateQueue:NSOperationQueue.mainQueue];
-        UTType *type=[UTType typeWithFilenameExtension:ext];
-        if (![ext isEqualToString:@"pdf"] && ![type conformsToType:UTTypeImage]) {
-            [sheet play];
-            return;
-        }
-        // URLSession spools to disk, so the entire document never crosses the Rust bridge.
-        [[sheet.network downloadTaskWithURL:url completionHandler:^(NSURL *tmp,NSURLResponse *response,NSError *error){
-            [sheet.network finishTasksAndInvalidate];
-            sheet.network=nil;
-            if (!tmp || error || ((NSHTTPURLResponse *)response).statusCode!=200) { [sheet ready:NO]; return; }
-            NSURL *file=draftFile(ext);
-            sheet.previewItemURL=file;
-            NSFileManager *fm=NSFileManager.defaultManager;
-            BOOL ok=file && [fm setAttributes:@{NSFileProtectionKey:NSFileProtectionComplete} ofItemAtPath:tmp.path error:nil]
-                         && [fm moveItemAtURL:tmp toURL:file error:nil];
-            [sheet ready:ok];
-        }] resume];
-    }];
-    return true;
 }
 
 // Only the isolated, local document reaches Quick Look. No server ticket or host path does.

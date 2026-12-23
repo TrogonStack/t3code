@@ -80,7 +80,7 @@ impl App {
         window.blur(cx);
         self.review.closed();
         self.review.open = true;
-        self.push_review(cx);
+        self.slide_in(self.screen.clone(), cx);
         self.refresh_stale_review(false, cx);
         self.arrange_review(cx);
         cx.notify();
@@ -88,15 +88,6 @@ impl App {
 
     pub(super) fn reviewing(&self) -> bool {
         self.review.open && matches!(self.screen, Screen::Thread { .. })
-    }
-
-    /// The page that the user looks at.
-    pub(super) fn top_screen(&self) -> Screen {
-        if self.reviewing() {
-            Screen::Review
-        } else {
-            self.screen.clone()
-        }
     }
 
     fn reviewed_thread(&self) -> Option<(Owner, String)> {

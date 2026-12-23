@@ -27,6 +27,7 @@ mod draft_voice;
 mod environment_settings;
 mod favicons;
 mod feed;
+mod files;
 mod gallery;
 mod git_branches;
 mod git_commit;
@@ -63,7 +64,6 @@ mod settings;
 mod swipe;
 mod thread_agents;
 mod thread_empty;
-mod thread_files;
 mod thread_filters;
 mod thread_git;
 mod thread_header;
@@ -182,6 +182,8 @@ enum Screen {
     },
     /// On top of the open thread, which stays the current screen.
     Review,
+    /// A files page over the screen it was opened from. `App::screen` never holds it.
+    Files(usize),
 }
 
 struct ScanReview {
@@ -251,6 +253,7 @@ pub struct App {
     conversation: conversation::State,
     open_thread: open_thread::State,
     review: review::State,
+    files: files::State,
     outgoing: outgoing::State,
     follow_up: messaging::FollowUp,
     transcript: Option<Vec<Entry>>,
@@ -375,6 +378,7 @@ impl App {
             conversation: Default::default(),
             open_thread: Default::default(),
             review: Default::default(),
+            files: Default::default(),
             outgoing: Default::default(),
             follow_up: Default::default(),
             transcript: None,
@@ -522,6 +526,7 @@ impl App {
                 self.swipe.disconnected(owner);
                 self.usage_connection_changed(owner);
                 self.open_thread.disconnected(owner);
+                self.files_disconnected(owner);
                 lost = true;
                 if matches!(self.screen, Screen::Thread {owner: id,..} if id == owner) {
                     self.conversation.missing = false;
@@ -590,7 +595,7 @@ impl App {
             Update::DraftFolders(reply) => self.draft_folders(owner, reply),
             Update::DraftFiles(reply) => self.draft_files(owner, reply),
             Update::ComposerSearch(reply) => self.command_menu_reply(owner, reply, cx),
-            Update::Inspect(reply) => self.receive_inspect(owner, *reply),
+            Update::Inspect(reply) => self.receive_inspect(owner, *reply, cx),
             Update::Archive(reply) => self.receive_archive(owner, reply, cx),
             Update::Lifecycle(reply)
                 if matches!(
@@ -728,6 +733,7 @@ impl App {
                     self.select_slot(previous);
                     self.recover_draft(cx);
                 }
+                self.sync_files();
                 self.remember_open(owner);
                 self.resume_outbox(owner, cx);
                 self.remember_focused_project(cx);

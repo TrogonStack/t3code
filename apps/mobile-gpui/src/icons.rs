@@ -396,8 +396,25 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "bolt.fill" => glyph!("bolt"),
         "point.3.connected.trianglepath.dotted" => glyph!("sitemap"),
         "play" => glyph!("player-play"),
+        "play.fill" => glyph!("player-play-filled"),
         "doc.on.doc" => glyph!("copy"),
         "ellipsis" => glyph!("dots"),
+        "tray.and.arrow.down" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v9M8.5 9.5l3.5 3.5l3.5-3.5M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4h-4l-1.5 2h-5l-1.5-2z"/></svg>"#
+        }
+        "tablecells" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-14a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1zM4 10h16M4 14.5h16M10 10v9"/></svg>"#
+        }
+        "arrow.up.left.and.arrow.down.right" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v-6h6M4 4l6.5 6.5M20 14v6h-6M20 20l-6.5-6.5"/></svg>"#
+        }
+        "character.cursor.ibeam" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l4-10l4 10M4.4 13.5h5.2M15 5c1.5 0 2.5.5 2.5 2v10c0 1.5 1 2 2.5 2M20 5c-1.5 0-2.5.5-2.5 2M15 19c1.5 0 2.5-.5 2.5-2"/></svg>"#
+        }
+        "arrow.clockwise" => glyph!("refresh"),
+        "text.alignleft" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 10h10M4 14h16M4 18h10"/></svg>"#
+        }
         "arrow.down.circle" => glyph!("arrow-down-circle"),
         "arrow.right.circle" => glyph!("arrow-right-circle"),
         "arrow.up.circle" => glyph!("arrow-up-circle"),
@@ -418,13 +435,10 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "alarm" => glyph!("alarm"),
         "checkmark.shield" => glyph!("shield-check"),
         "arrow.turn.left.up" => glyph!("arrow-back-up"),
-        "arrow.clockwise" => glyph!("refresh"),
         "moon.zzz" => glyph!("moon"),
         "pause" => glyph!("player-pause"),
-        "tray.and.arrow.down" => glyph!("download"),
         "arrow.right" => glyph!("arrow-right"),
         "arrow.left.arrow.right" => glyph!("arrows-left-right"),
-        "arrow.up.left.and.arrow.down.right" => glyph!("arrows-diagonal2"),
         _ => glyph!("tool"),
     };
     symbol(name, size, false, color, fallback)

@@ -29,6 +29,8 @@ pub(super) enum Kind {
     Review,
     ReviewTurns,
     ReviewRepositories,
+    FileActions,
+    FileMedia,
 }
 
 #[derive(Default)]
@@ -108,6 +110,8 @@ impl App {
         match kind {
             Kind::ModelFilters => return self.filter_items(),
             Kind::ModelProviders => return self.provider_items(),
+            Kind::FileActions => return self.file_items(),
+            Kind::FileMedia => return self.media_items(),
             _ => {}
         }
         if !matches!(self.screen, Screen::Thread { .. }) || self.pending.is_some() {
@@ -194,7 +198,9 @@ impl App {
                 });
                 items
             }
-            Kind::ModelFilters | Kind::ModelProviders => vec![],
+            Kind::ModelFilters | Kind::ModelProviders | Kind::FileActions | Kind::FileMedia => {
+                vec![]
+            }
             Kind::Link(target) => self.link_items(target),
             Kind::Git => self.git_items(),
             Kind::SideChat(_) => vec![Item {
@@ -213,6 +219,7 @@ impl App {
         match kind {
             Kind::Git => Some(self.local("Git controls")),
             Kind::PullRequest(link) => self.request_title(link),
+            Kind::FileActions => Some(self.local("File actions")),
             Kind::ModelFilters => Some(self.local("Model filters")),
             Kind::Link(target) => Some(self.link_title(target)).filter(|title| !title.is_empty()),
             Kind::Review => Some(self.local("Select diff")),
@@ -320,6 +327,7 @@ impl App {
                     self.open_popup(kind, popup.anchor, window, cx);
                 }
             }
+            Kind::FileActions | Kind::FileMedia => self.choose_file(id, cx),
             Kind::ModelFilters if id == "provider" => {
                 self.open_popup(Kind::ModelProviders, popup.anchor, window, cx)
             }
