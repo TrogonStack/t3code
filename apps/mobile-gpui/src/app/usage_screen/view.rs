@@ -517,7 +517,7 @@ impl App {
                 16.,
                 false,
                 p.warning,
-                include_bytes!("../../../../mobile-nitro/src/ui/icons/android/alert-triangle.svg"),
+                include_bytes!("../../../resources/icons/alert-triangle.svg"),
             )))
             .child(
                 column().flex_1().gap(px(1.75)).children(

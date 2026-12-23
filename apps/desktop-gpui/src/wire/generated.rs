@@ -339,11 +339,6 @@ impl ::std::convert::TryFrom<::std::string::String> for DefaultProjectScriptsIte
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct EndedWatch {
     #[serde(
-        rename = "approvalAnnounced",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub approval_announced: ::std::option::Option<bool>,
-    #[serde(
         rename = "awaitingApproval",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -386,6 +381,8 @@ pub struct EndedWatch {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub passed_checks: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(rename = "pushedAt", skip_serializing_if = "::std::option::Option::is_none")]
+    pub pushed_at: ::std::option::Option<::std::string::String>,
     #[serde(
         rename = "rebaseRequired",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -397,6 +394,11 @@ pub struct EndedWatch {
     pub remarks_through: ::std::string::String,
     #[serde(rename = "startedAt")]
     pub started_at: ::std::string::String,
+    #[serde(
+        rename = "stoppedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub stopped_at: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub until: ::std::option::Option<EndedWatchUntil>,
     pub wakes: i64,
@@ -567,6 +569,66 @@ impl ::std::convert::TryFrom<&str> for EnvironmentAuthorizationErrorEncodedTag {
 }
 impl ::std::convert::TryFrom<::std::string::String>
 for EnvironmentAuthorizationErrorEncodedTag {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`Evidence2`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Evidence2 {
+    #[serde(rename = "firstSeenAt")]
+    pub first_seen_at: ::std::string::String,
+    pub kind: Evidence2Kind,
+    #[serde(rename = "sampledAt")]
+    pub sampled_at: ::std::string::String,
+}
+///`Evidence2Kind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum Evidence2Kind {
+    #[serde(rename = "command_process")]
+    CommandProcess,
+}
+impl ::std::fmt::Display for Evidence2Kind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::CommandProcess => f.write_str("command_process"),
+        }
+    }
+}
+impl ::std::str::FromStr for Evidence2Kind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "command_process" => Ok(Self::CommandProcess),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Evidence2Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Evidence2Kind {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -868,70 +930,6 @@ impl<'de> ::serde::Deserialize<'de> for FilesystemBrowseSuccessEntriesItemName {
             })
     }
 }
-///`ForkedFrom`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct ForkedFrom {
-    #[serde(rename = "providerThreadId")]
-    pub provider_thread_id: ::std::string::String,
-    #[serde(
-        rename = "providerTurnId",
-        skip_serializing_if = "::std::option::Option::is_none"
-    )]
-    pub provider_turn_id: ::std::option::Option<::std::string::String>,
-    #[serde(rename = "type")]
-    pub type_: ForkedFromType,
-}
-///`ForkedFromType`
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd
-)]
-pub enum ForkedFromType {
-    #[serde(rename = "provider_thread")]
-    ProviderThread,
-}
-impl ::std::fmt::Display for ForkedFromType {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::ProviderThread => f.write_str("provider_thread"),
-        }
-    }
-}
-impl ::std::str::FromStr for ForkedFromType {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "provider_thread" => Ok(Self::ProviderThread),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str> for ForkedFromType {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for ForkedFromType {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
 ///`Goal`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct Goal {
@@ -1036,6 +1034,84 @@ impl ::std::convert::TryFrom<::std::string::String> for GoalStatus {
         value.parse()
     }
 }
+///`Group`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Group {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub icon: ::std::option::Option<GroupIcon>,
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+}
+///`GroupIcon`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum GroupIcon {
+    Icon(Icon),
+    Object { emoji: ::std::string::String, kind: GroupIconObjectKind },
+    Icon2(Icon2),
+    Null,
+}
+impl ::std::convert::From<Icon> for GroupIcon {
+    fn from(value: Icon) -> Self {
+        Self::Icon(value)
+    }
+}
+impl ::std::convert::From<Icon2> for GroupIcon {
+    fn from(value: Icon2) -> Self {
+        Self::Icon2(value)
+    }
+}
+///`GroupIconObjectKind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum GroupIconObjectKind {
+    #[serde(rename = "emoji")]
+    Emoji,
+}
+impl ::std::fmt::Display for GroupIconObjectKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Emoji => f.write_str("emoji"),
+        }
+    }
+}
+impl ::std::str::FromStr for GroupIconObjectKind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "emoji" => Ok(Self::Emoji),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for GroupIconObjectKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for GroupIconObjectKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`Handoff`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct Handoff {
@@ -1089,6 +1165,11 @@ pub struct Handoff2 {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub sent_bundle: ::std::option::Option<Handoff2SentBundle>,
+    #[serde(
+        rename = "sentScratch",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub sent_scratch: ::std::option::Option<::std::string::String>,
     pub state: Handoff2State,
 }
 ///`Handoff2SentBundle`
@@ -1322,6 +1403,360 @@ impl ::std::convert::TryFrom<&str> for HandoffState {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for HandoffState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`Icon`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Icon {
+    pub color: IconColor,
+    pub kind: IconKind,
+    pub name: ::std::string::String,
+}
+///`Icon2`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Icon2 {
+    pub color: Icon2Color,
+    pub kind: Icon2Kind,
+    pub text: ::std::string::String,
+}
+///`Icon2Color`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum Icon2Color {
+    #[serde(rename = "gray")]
+    Gray,
+    #[serde(rename = "red")]
+    Red,
+    #[serde(rename = "orange")]
+    Orange,
+    #[serde(rename = "amber")]
+    Amber,
+    #[serde(rename = "yellow")]
+    Yellow,
+    #[serde(rename = "lime")]
+    Lime,
+    #[serde(rename = "green")]
+    Green,
+    #[serde(rename = "emerald")]
+    Emerald,
+    #[serde(rename = "teal")]
+    Teal,
+    #[serde(rename = "cyan")]
+    Cyan,
+    #[serde(rename = "sky")]
+    Sky,
+    #[serde(rename = "blue")]
+    Blue,
+    #[serde(rename = "indigo")]
+    Indigo,
+    #[serde(rename = "violet")]
+    Violet,
+    #[serde(rename = "purple")]
+    Purple,
+    #[serde(rename = "fuchsia")]
+    Fuchsia,
+    #[serde(rename = "pink")]
+    Pink,
+    #[serde(rename = "rose")]
+    Rose,
+}
+impl ::std::fmt::Display for Icon2Color {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Gray => f.write_str("gray"),
+            Self::Red => f.write_str("red"),
+            Self::Orange => f.write_str("orange"),
+            Self::Amber => f.write_str("amber"),
+            Self::Yellow => f.write_str("yellow"),
+            Self::Lime => f.write_str("lime"),
+            Self::Green => f.write_str("green"),
+            Self::Emerald => f.write_str("emerald"),
+            Self::Teal => f.write_str("teal"),
+            Self::Cyan => f.write_str("cyan"),
+            Self::Sky => f.write_str("sky"),
+            Self::Blue => f.write_str("blue"),
+            Self::Indigo => f.write_str("indigo"),
+            Self::Violet => f.write_str("violet"),
+            Self::Purple => f.write_str("purple"),
+            Self::Fuchsia => f.write_str("fuchsia"),
+            Self::Pink => f.write_str("pink"),
+            Self::Rose => f.write_str("rose"),
+        }
+    }
+}
+impl ::std::str::FromStr for Icon2Color {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "gray" => Ok(Self::Gray),
+            "red" => Ok(Self::Red),
+            "orange" => Ok(Self::Orange),
+            "amber" => Ok(Self::Amber),
+            "yellow" => Ok(Self::Yellow),
+            "lime" => Ok(Self::Lime),
+            "green" => Ok(Self::Green),
+            "emerald" => Ok(Self::Emerald),
+            "teal" => Ok(Self::Teal),
+            "cyan" => Ok(Self::Cyan),
+            "sky" => Ok(Self::Sky),
+            "blue" => Ok(Self::Blue),
+            "indigo" => Ok(Self::Indigo),
+            "violet" => Ok(Self::Violet),
+            "purple" => Ok(Self::Purple),
+            "fuchsia" => Ok(Self::Fuchsia),
+            "pink" => Ok(Self::Pink),
+            "rose" => Ok(Self::Rose),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Icon2Color {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Icon2Color {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`Icon2Kind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum Icon2Kind {
+    #[serde(rename = "monogram")]
+    Monogram,
+}
+impl ::std::fmt::Display for Icon2Kind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Monogram => f.write_str("monogram"),
+        }
+    }
+}
+impl ::std::str::FromStr for Icon2Kind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "monogram" => Ok(Self::Monogram),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Icon2Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Icon2Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`IconColor`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum IconColor {
+    #[serde(rename = "gray")]
+    Gray,
+    #[serde(rename = "red")]
+    Red,
+    #[serde(rename = "orange")]
+    Orange,
+    #[serde(rename = "amber")]
+    Amber,
+    #[serde(rename = "yellow")]
+    Yellow,
+    #[serde(rename = "lime")]
+    Lime,
+    #[serde(rename = "green")]
+    Green,
+    #[serde(rename = "emerald")]
+    Emerald,
+    #[serde(rename = "teal")]
+    Teal,
+    #[serde(rename = "cyan")]
+    Cyan,
+    #[serde(rename = "sky")]
+    Sky,
+    #[serde(rename = "blue")]
+    Blue,
+    #[serde(rename = "indigo")]
+    Indigo,
+    #[serde(rename = "violet")]
+    Violet,
+    #[serde(rename = "purple")]
+    Purple,
+    #[serde(rename = "fuchsia")]
+    Fuchsia,
+    #[serde(rename = "pink")]
+    Pink,
+    #[serde(rename = "rose")]
+    Rose,
+}
+impl ::std::fmt::Display for IconColor {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Gray => f.write_str("gray"),
+            Self::Red => f.write_str("red"),
+            Self::Orange => f.write_str("orange"),
+            Self::Amber => f.write_str("amber"),
+            Self::Yellow => f.write_str("yellow"),
+            Self::Lime => f.write_str("lime"),
+            Self::Green => f.write_str("green"),
+            Self::Emerald => f.write_str("emerald"),
+            Self::Teal => f.write_str("teal"),
+            Self::Cyan => f.write_str("cyan"),
+            Self::Sky => f.write_str("sky"),
+            Self::Blue => f.write_str("blue"),
+            Self::Indigo => f.write_str("indigo"),
+            Self::Violet => f.write_str("violet"),
+            Self::Purple => f.write_str("purple"),
+            Self::Fuchsia => f.write_str("fuchsia"),
+            Self::Pink => f.write_str("pink"),
+            Self::Rose => f.write_str("rose"),
+        }
+    }
+}
+impl ::std::str::FromStr for IconColor {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "gray" => Ok(Self::Gray),
+            "red" => Ok(Self::Red),
+            "orange" => Ok(Self::Orange),
+            "amber" => Ok(Self::Amber),
+            "yellow" => Ok(Self::Yellow),
+            "lime" => Ok(Self::Lime),
+            "green" => Ok(Self::Green),
+            "emerald" => Ok(Self::Emerald),
+            "teal" => Ok(Self::Teal),
+            "cyan" => Ok(Self::Cyan),
+            "sky" => Ok(Self::Sky),
+            "blue" => Ok(Self::Blue),
+            "indigo" => Ok(Self::Indigo),
+            "violet" => Ok(Self::Violet),
+            "purple" => Ok(Self::Purple),
+            "fuchsia" => Ok(Self::Fuchsia),
+            "pink" => Ok(Self::Pink),
+            "rose" => Ok(Self::Rose),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for IconColor {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for IconColor {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`IconKind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum IconKind {
+    #[serde(rename = "lucide")]
+    Lucide,
+}
+impl ::std::fmt::Display for IconKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Lucide => f.write_str("lucide"),
+        }
+    }
+}
+impl ::std::str::FromStr for IconKind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "lucide" => Ok(Self::Lucide),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for IconKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for IconKind {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -1837,6 +2272,11 @@ pub struct Lineage {
     #[serde(rename = "sideChat", skip_serializing_if = "::std::option::Option::is_none")]
     pub side_chat: ::std::option::Option<bool>,
     #[serde(
+        rename = "sideChatContextThreadId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub side_chat_context_thread_id: ::std::option::Option<::std::string::String>,
+    #[serde(
         rename = "workflowStep",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -2009,12 +2449,12 @@ pub struct ModelSelection {
         rename = "instanceId",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
-    pub instance_id: ::std::option::Option<::serde_json::Value>,
-    pub model: ::serde_json::Value,
+    pub instance_id: ::std::option::Option<::std::string::String>,
+    pub model: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub options: ::std::option::Option<ModelSelectionOptions>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub provider: ::std::option::Option<::serde_json::Value>,
+    pub provider: ::std::option::Option<::std::string::String>,
 }
 ///`ModelSelectionOptions`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -2185,7 +2625,7 @@ pub struct OrchestrationGetArchivedShellSnapshotSuccess {
     pub schema_version: ::std::num::NonZeroU64,
     #[serde(rename = "snapshotSequence")]
     pub snapshot_sequence: i64,
-    pub threads: Threads,
+    pub threads: Threads2,
 }
 ///`OrchestrationGetThreadProjectionError`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -2238,6 +2678,11 @@ pub struct OrchestrationSubscribeShellPayload {
     )]
     pub compact_shell: ::std::option::Option<bool>,
     #[serde(
+        rename = "eventLogId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub event_log_id: ::std::option::Option<::std::string::String>,
+    #[serde(
         rename = "httpSnapshotFallback",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -2268,6 +2713,11 @@ pub struct OrchestrationSubscribeShellPayload {
 #[serde(untagged)]
 pub enum OrchestrationSubscribeShellSuccess {
     Variant0 {
+        #[serde(
+            rename = "eventLogId",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        event_log_id: ::std::option::Option<::std::string::String>,
         kind: OrchestrationSubscribeShellSuccessVariant0Kind,
         #[serde(
             rename = "throughSequence",
@@ -2322,7 +2772,7 @@ pub enum OrchestrationSubscribeShellSuccess {
         kind: OrchestrationSubscribeShellSuccessVariant6Kind,
         location: OrchestrationSubscribeShellSuccessVariant6Location,
         sequence: i64,
-        thread: ThreadsEntry,
+        thread: ThreadsEntry2,
     },
     Variant7 {
         kind: OrchestrationSubscribeShellSuccessVariant7Kind,
@@ -2552,7 +3002,12 @@ for OrchestrationSubscribeShellSuccessVariant3Kind {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct OrchestrationSubscribeShellSuccessVariant3Snapshot {
     #[serde(rename = "archivedThreads")]
-    pub archived_threads: Threads,
+    pub archived_threads: Threads2,
+    #[serde(
+        rename = "eventLogId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub event_log_id: ::std::option::Option<::std::string::String>,
     #[serde(
         rename = "olderSettled",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -2565,7 +3020,7 @@ pub struct OrchestrationSubscribeShellSuccessVariant3Snapshot {
     pub schema_version: ::std::num::NonZeroU64,
     #[serde(rename = "snapshotSequence")]
     pub snapshot_sequence: i64,
-    pub threads: Threads,
+    pub threads: Threads2,
 }
 ///`OrchestrationSubscribeShellSuccessVariant3SnapshotOlderSettled`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -2995,13 +3450,16 @@ pub struct OrchestrationSubscribeShellSuccessVariant7Patch {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub goal: ::std::option::Option<Goal>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub group: ::std::option::Option<
-        OrchestrationSubscribeShellSuccessVariant7PatchGroup,
-    >,
+    pub group: ::std::option::Option<Group>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub handoff: ::std::option::Option<
         OrchestrationSubscribeShellSuccessVariant7PatchHandoff,
     >,
+    #[serde(
+        rename = "handoffBlocked",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub handoff_blocked: ::std::option::Option<bool>,
     #[serde(
         rename = "hasActionableProposedPlan",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -3066,10 +3524,20 @@ pub struct OrchestrationSubscribeShellSuccessVariant7Patch {
     )]
     pub latest_run_completed_at: ::std::option::Option<::std::string::String>,
     #[serde(
+        rename = "latestRunHasAgentComments",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_has_agent_comments: ::std::option::Option<bool>,
+    #[serde(
         rename = "latestRunId",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub latest_run_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestRunQuiet",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_quiet: ::std::option::Option<bool>,
     #[serde(
         rename = "latestRunRequestedAt",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -3246,6 +3714,11 @@ pub struct OrchestrationSubscribeShellSuccessVariant7Patch {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub visible_item_count: ::std::option::Option<i64>,
+    #[serde(
+        rename = "workActivity",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub work_activity: ::std::option::Option<WorkActivity>,
     #[serde(
         rename = "workflowRun",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -3483,12 +3956,12 @@ pub enum OrchestrationSubscribeShellSuccessVariant7PatchForkedFrom {
         #[serde(rename = "type")]
         type_: OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant1Type,
     },
-    Variant2(ForkedFrom),
+    Variant2(Source8),
     Variant3,
 }
-impl ::std::convert::From<ForkedFrom>
+impl ::std::convert::From<Source8>
 for OrchestrationSubscribeShellSuccessVariant7PatchForkedFrom {
-    fn from(value: ForkedFrom) -> Self {
+    fn from(value: Source8) -> Self {
         Self::Variant2(value)
     }
 }
@@ -3601,12 +4074,6 @@ for OrchestrationSubscribeShellSuccessVariant7PatchForkedFromVariant1Type {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
-}
-///`OrchestrationSubscribeShellSuccessVariant7PatchGroup`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct OrchestrationSubscribeShellSuccessVariant7PatchGroup {
-    pub id: ::std::string::String,
-    pub name: ::std::string::String,
 }
 ///`OrchestrationSubscribeShellSuccessVariant7PatchHandoff`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -4208,6 +4675,11 @@ pub struct OrchestrationSubscribeThreadPayload {
     )]
     pub accept_deferred_work: ::std::option::Option<bool>,
     #[serde(
+        rename = "acceptHistoryGap",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub accept_history_gap: ::std::option::Option<bool>,
+    #[serde(
         rename = "acceptPrunedOffWindowMessages",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -4222,6 +4694,11 @@ pub struct OrchestrationSubscribeThreadPayload {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub after_sequence: ::std::option::Option<i64>,
+    #[serde(
+        rename = "eventLogId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub event_log_id: ::std::option::Option<::std::string::String>,
     #[serde(
         rename = "requestCompletionMarker",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -4624,183 +5101,6 @@ pub struct ProjectIcon {
     )]
     pub monogram_text: ::std::option::Option<::std::string::String>,
     pub name: ::std::string::String,
-}
-///`ProjectIcon2`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct ProjectIcon2 {
-    pub color: ProjectIcon2Color,
-    pub kind: ProjectIcon2Kind,
-    pub text: ::std::string::String,
-}
-///`ProjectIcon2Color`
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd
-)]
-pub enum ProjectIcon2Color {
-    #[serde(rename = "gray")]
-    Gray,
-    #[serde(rename = "red")]
-    Red,
-    #[serde(rename = "orange")]
-    Orange,
-    #[serde(rename = "amber")]
-    Amber,
-    #[serde(rename = "yellow")]
-    Yellow,
-    #[serde(rename = "lime")]
-    Lime,
-    #[serde(rename = "green")]
-    Green,
-    #[serde(rename = "emerald")]
-    Emerald,
-    #[serde(rename = "teal")]
-    Teal,
-    #[serde(rename = "cyan")]
-    Cyan,
-    #[serde(rename = "sky")]
-    Sky,
-    #[serde(rename = "blue")]
-    Blue,
-    #[serde(rename = "indigo")]
-    Indigo,
-    #[serde(rename = "violet")]
-    Violet,
-    #[serde(rename = "purple")]
-    Purple,
-    #[serde(rename = "fuchsia")]
-    Fuchsia,
-    #[serde(rename = "pink")]
-    Pink,
-    #[serde(rename = "rose")]
-    Rose,
-}
-impl ::std::fmt::Display for ProjectIcon2Color {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Gray => f.write_str("gray"),
-            Self::Red => f.write_str("red"),
-            Self::Orange => f.write_str("orange"),
-            Self::Amber => f.write_str("amber"),
-            Self::Yellow => f.write_str("yellow"),
-            Self::Lime => f.write_str("lime"),
-            Self::Green => f.write_str("green"),
-            Self::Emerald => f.write_str("emerald"),
-            Self::Teal => f.write_str("teal"),
-            Self::Cyan => f.write_str("cyan"),
-            Self::Sky => f.write_str("sky"),
-            Self::Blue => f.write_str("blue"),
-            Self::Indigo => f.write_str("indigo"),
-            Self::Violet => f.write_str("violet"),
-            Self::Purple => f.write_str("purple"),
-            Self::Fuchsia => f.write_str("fuchsia"),
-            Self::Pink => f.write_str("pink"),
-            Self::Rose => f.write_str("rose"),
-        }
-    }
-}
-impl ::std::str::FromStr for ProjectIcon2Color {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "gray" => Ok(Self::Gray),
-            "red" => Ok(Self::Red),
-            "orange" => Ok(Self::Orange),
-            "amber" => Ok(Self::Amber),
-            "yellow" => Ok(Self::Yellow),
-            "lime" => Ok(Self::Lime),
-            "green" => Ok(Self::Green),
-            "emerald" => Ok(Self::Emerald),
-            "teal" => Ok(Self::Teal),
-            "cyan" => Ok(Self::Cyan),
-            "sky" => Ok(Self::Sky),
-            "blue" => Ok(Self::Blue),
-            "indigo" => Ok(Self::Indigo),
-            "violet" => Ok(Self::Violet),
-            "purple" => Ok(Self::Purple),
-            "fuchsia" => Ok(Self::Fuchsia),
-            "pink" => Ok(Self::Pink),
-            "rose" => Ok(Self::Rose),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str> for ProjectIcon2Color {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for ProjectIcon2Color {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-///`ProjectIcon2Kind`
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd
-)]
-pub enum ProjectIcon2Kind {
-    #[serde(rename = "monogram")]
-    Monogram,
-}
-impl ::std::fmt::Display for ProjectIcon2Kind {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Monogram => f.write_str("monogram"),
-        }
-    }
-}
-impl ::std::str::FromStr for ProjectIcon2Kind {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "monogram" => Ok(Self::Monogram),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str> for ProjectIcon2Kind {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for ProjectIcon2Kind {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
 }
 ///`ProjectIconColor`
 #[derive(
@@ -5289,10 +5589,22 @@ pub enum ProjectsMutatePayload {
     Variant2 {
         #[serde(rename = "commandId")]
         command_id: ::std::string::String,
+        #[serde(
+            rename = "expectedThreadIds",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        expected_thread_ids: ::std::option::Option<
+            ::std::vec::Vec<::std::string::String>,
+        >,
         #[serde(skip_serializing_if = "::std::option::Option::is_none")]
         force: ::std::option::Option<bool>,
         #[serde(rename = "projectId")]
         project_id: ::std::string::String,
+        #[serde(
+            rename = "snapshotSequence",
+            skip_serializing_if = "::std::option::Option::is_none"
+        )]
+        snapshot_sequence: ::std::option::Option<i64>,
         #[serde(rename = "type")]
         type_: ProjectsMutatePayloadVariant2Type,
     },
@@ -5416,24 +5728,25 @@ for ProjectsMutatePayloadVariant1DefaultThreadEnvMode {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(untagged)]
 pub enum ProjectsMutatePayloadVariant1ProjectIcon {
-    Variant0 {
-        color: ProjectsMutatePayloadVariant1ProjectIconVariant0Color,
-        kind: ProjectsMutatePayloadVariant1ProjectIconVariant0Kind,
-        name: ::std::string::String,
-    },
-    Variant1 {
+    Icon(Icon),
+    Object {
         emoji: ::std::string::String,
-        kind: ProjectsMutatePayloadVariant1ProjectIconVariant1Kind,
+        kind: ProjectsMutatePayloadVariant1ProjectIconObjectKind,
     },
-    Variant2(ProjectIcon2),
-    Variant3,
+    Icon2(Icon2),
+    Null,
 }
-impl ::std::convert::From<ProjectIcon2> for ProjectsMutatePayloadVariant1ProjectIcon {
-    fn from(value: ProjectIcon2) -> Self {
-        Self::Variant2(value)
+impl ::std::convert::From<Icon> for ProjectsMutatePayloadVariant1ProjectIcon {
+    fn from(value: Icon) -> Self {
+        Self::Icon(value)
     }
 }
-///`ProjectsMutatePayloadVariant1ProjectIconVariant0Color`
+impl ::std::convert::From<Icon2> for ProjectsMutatePayloadVariant1ProjectIcon {
+    fn from(value: Icon2) -> Self {
+        Self::Icon2(value)
+    }
+}
+///`ProjectsMutatePayloadVariant1ProjectIconObjectKind`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -5446,192 +5759,18 @@ impl ::std::convert::From<ProjectIcon2> for ProjectsMutatePayloadVariant1Project
     PartialEq,
     PartialOrd
 )]
-pub enum ProjectsMutatePayloadVariant1ProjectIconVariant0Color {
-    #[serde(rename = "gray")]
-    Gray,
-    #[serde(rename = "red")]
-    Red,
-    #[serde(rename = "orange")]
-    Orange,
-    #[serde(rename = "amber")]
-    Amber,
-    #[serde(rename = "yellow")]
-    Yellow,
-    #[serde(rename = "lime")]
-    Lime,
-    #[serde(rename = "green")]
-    Green,
-    #[serde(rename = "emerald")]
-    Emerald,
-    #[serde(rename = "teal")]
-    Teal,
-    #[serde(rename = "cyan")]
-    Cyan,
-    #[serde(rename = "sky")]
-    Sky,
-    #[serde(rename = "blue")]
-    Blue,
-    #[serde(rename = "indigo")]
-    Indigo,
-    #[serde(rename = "violet")]
-    Violet,
-    #[serde(rename = "purple")]
-    Purple,
-    #[serde(rename = "fuchsia")]
-    Fuchsia,
-    #[serde(rename = "pink")]
-    Pink,
-    #[serde(rename = "rose")]
-    Rose,
-}
-impl ::std::fmt::Display for ProjectsMutatePayloadVariant1ProjectIconVariant0Color {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Gray => f.write_str("gray"),
-            Self::Red => f.write_str("red"),
-            Self::Orange => f.write_str("orange"),
-            Self::Amber => f.write_str("amber"),
-            Self::Yellow => f.write_str("yellow"),
-            Self::Lime => f.write_str("lime"),
-            Self::Green => f.write_str("green"),
-            Self::Emerald => f.write_str("emerald"),
-            Self::Teal => f.write_str("teal"),
-            Self::Cyan => f.write_str("cyan"),
-            Self::Sky => f.write_str("sky"),
-            Self::Blue => f.write_str("blue"),
-            Self::Indigo => f.write_str("indigo"),
-            Self::Violet => f.write_str("violet"),
-            Self::Purple => f.write_str("purple"),
-            Self::Fuchsia => f.write_str("fuchsia"),
-            Self::Pink => f.write_str("pink"),
-            Self::Rose => f.write_str("rose"),
-        }
-    }
-}
-impl ::std::str::FromStr for ProjectsMutatePayloadVariant1ProjectIconVariant0Color {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "gray" => Ok(Self::Gray),
-            "red" => Ok(Self::Red),
-            "orange" => Ok(Self::Orange),
-            "amber" => Ok(Self::Amber),
-            "yellow" => Ok(Self::Yellow),
-            "lime" => Ok(Self::Lime),
-            "green" => Ok(Self::Green),
-            "emerald" => Ok(Self::Emerald),
-            "teal" => Ok(Self::Teal),
-            "cyan" => Ok(Self::Cyan),
-            "sky" => Ok(Self::Sky),
-            "blue" => Ok(Self::Blue),
-            "indigo" => Ok(Self::Indigo),
-            "violet" => Ok(Self::Violet),
-            "purple" => Ok(Self::Purple),
-            "fuchsia" => Ok(Self::Fuchsia),
-            "pink" => Ok(Self::Pink),
-            "rose" => Ok(Self::Rose),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str>
-for ProjectsMutatePayloadVariant1ProjectIconVariant0Color {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String>
-for ProjectsMutatePayloadVariant1ProjectIconVariant0Color {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-///`ProjectsMutatePayloadVariant1ProjectIconVariant0Kind`
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd
-)]
-pub enum ProjectsMutatePayloadVariant1ProjectIconVariant0Kind {
-    #[serde(rename = "lucide")]
-    Lucide,
-}
-impl ::std::fmt::Display for ProjectsMutatePayloadVariant1ProjectIconVariant0Kind {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Lucide => f.write_str("lucide"),
-        }
-    }
-}
-impl ::std::str::FromStr for ProjectsMutatePayloadVariant1ProjectIconVariant0Kind {
-    type Err = self::error::ConversionError;
-    fn from_str(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "lucide" => Ok(Self::Lucide),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str>
-for ProjectsMutatePayloadVariant1ProjectIconVariant0Kind {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: &str,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String>
-for ProjectsMutatePayloadVariant1ProjectIconVariant0Kind {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-///`ProjectsMutatePayloadVariant1ProjectIconVariant1Kind`
-#[derive(
-    ::serde::Deserialize,
-    ::serde::Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd
-)]
-pub enum ProjectsMutatePayloadVariant1ProjectIconVariant1Kind {
+pub enum ProjectsMutatePayloadVariant1ProjectIconObjectKind {
     #[serde(rename = "emoji")]
     Emoji,
 }
-impl ::std::fmt::Display for ProjectsMutatePayloadVariant1ProjectIconVariant1Kind {
+impl ::std::fmt::Display for ProjectsMutatePayloadVariant1ProjectIconObjectKind {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Emoji => f.write_str("emoji"),
         }
     }
 }
-impl ::std::str::FromStr for ProjectsMutatePayloadVariant1ProjectIconVariant1Kind {
+impl ::std::str::FromStr for ProjectsMutatePayloadVariant1ProjectIconObjectKind {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -5643,7 +5782,7 @@ impl ::std::str::FromStr for ProjectsMutatePayloadVariant1ProjectIconVariant1Kin
     }
 }
 impl ::std::convert::TryFrom<&str>
-for ProjectsMutatePayloadVariant1ProjectIconVariant1Kind {
+for ProjectsMutatePayloadVariant1ProjectIconObjectKind {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -5652,7 +5791,7 @@ for ProjectsMutatePayloadVariant1ProjectIconVariant1Kind {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String>
-for ProjectsMutatePayloadVariant1ProjectIconVariant1Kind {
+for ProjectsMutatePayloadVariant1ProjectIconObjectKind {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -5900,7 +6039,7 @@ pub enum ProjectsMutateSuccessProjectIcon {
         emoji: ::std::string::String,
         kind: ProjectsMutateSuccessProjectIconVariant1Kind,
     },
-    Variant2(ProjectIcon2),
+    Variant2(Icon2),
     Variant3 { kind: ::std::string::String },
     Variant4,
 }
@@ -5909,8 +6048,8 @@ impl ::std::convert::From<ProjectIcon> for ProjectsMutateSuccessProjectIcon {
         Self::Variant0(value)
     }
 }
-impl ::std::convert::From<ProjectIcon2> for ProjectsMutateSuccessProjectIcon {
-    fn from(value: ProjectIcon2) -> Self {
+impl ::std::convert::From<Icon2> for ProjectsMutateSuccessProjectIcon {
+    fn from(value: Icon2) -> Self {
         Self::Variant2(value)
     }
 }
@@ -6004,6 +6143,11 @@ pub struct PullRequestsEntry {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub repository_web_url: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "reviewTarget",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub review_target: ::std::option::Option<bool>,
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub snapshot: ::std::option::Option<Snapshot>,
     pub source: PullRequestsEntrySource,
@@ -7506,6 +7650,70 @@ impl ::std::convert::TryFrom<::std::string::String> for SnapshotState {
         value.parse()
     }
 }
+///`Source8`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Source8 {
+    #[serde(rename = "providerThreadId")]
+    pub provider_thread_id: ::std::string::String,
+    #[serde(
+        rename = "providerTurnId",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub provider_turn_id: ::std::option::Option<::std::string::String>,
+    #[serde(rename = "type")]
+    pub type_: Source8Type,
+}
+///`Source8Type`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum Source8Type {
+    #[serde(rename = "provider_thread")]
+    ProviderThread,
+}
+impl ::std::fmt::Display for Source8Type {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ProviderThread => f.write_str("provider_thread"),
+        }
+    }
+}
+impl ::std::str::FromStr for Source8Type {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "provider_thread" => Ok(Self::ProviderThread),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Source8Type {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Source8Type {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///`SourceControlSignInCancelError`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(untagged)]
@@ -7950,29 +8158,29 @@ impl ::std::convert::TryFrom<::std::string::String> for TaskFolderErrorEncodedTa
         value.parse()
     }
 }
-///`Threads`
+///`Threads2`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(transparent)]
-pub struct Threads(pub ::std::vec::Vec<ThreadsEntry>);
-impl ::std::ops::Deref for Threads {
-    type Target = ::std::vec::Vec<ThreadsEntry>;
-    fn deref(&self) -> &::std::vec::Vec<ThreadsEntry> {
+pub struct Threads2(pub ::std::vec::Vec<ThreadsEntry2>);
+impl ::std::ops::Deref for Threads2 {
+    type Target = ::std::vec::Vec<ThreadsEntry2>;
+    fn deref(&self) -> &::std::vec::Vec<ThreadsEntry2> {
         &self.0
     }
 }
-impl ::std::convert::From<Threads> for ::std::vec::Vec<ThreadsEntry> {
-    fn from(value: Threads) -> Self {
+impl ::std::convert::From<Threads2> for ::std::vec::Vec<ThreadsEntry2> {
+    fn from(value: Threads2) -> Self {
         value.0
     }
 }
-impl ::std::convert::From<::std::vec::Vec<ThreadsEntry>> for Threads {
-    fn from(value: ::std::vec::Vec<ThreadsEntry>) -> Self {
+impl ::std::convert::From<::std::vec::Vec<ThreadsEntry2>> for Threads2 {
+    fn from(value: ::std::vec::Vec<ThreadsEntry2>) -> Self {
         Self(value)
     }
 }
-///`ThreadsEntry`
+///`ThreadsEntry2`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct ThreadsEntry {
+pub struct ThreadsEntry2 {
     #[serde(
         rename = "activeOrderAt",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -8002,7 +8210,7 @@ pub struct ThreadsEntry {
         rename = "activityRunStatus",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
-    pub activity_run_status: ::std::option::Option<ThreadsEntryActivityRunStatus>,
+    pub activity_run_status: ::std::option::Option<ThreadsEntry2ActivityRunStatus>,
     #[serde(
         rename = "archivedAt",
         deserialize_with = "::std::option::Option::deserialize"
@@ -8028,37 +8236,42 @@ pub struct ThreadsEntry {
     #[serde(rename = "createdAt")]
     pub created_at: ::std::string::String,
     #[serde(rename = "createdBy")]
-    pub created_by: ThreadsEntryCreatedBy,
+    pub created_by: ThreadsEntry2CreatedBy,
     #[serde(rename = "creationSource")]
-    pub creation_source: ThreadsEntryCreationSource,
+    pub creation_source: ThreadsEntry2CreationSource,
     #[serde(
         rename = "delegatedFrom",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
-    pub delegated_from: ::std::option::Option<ThreadsEntryDelegatedFrom>,
+    pub delegated_from: ::std::option::Option<ThreadsEntry2DelegatedFrom>,
     #[serde(
         rename = "deletedAt",
         deserialize_with = "::std::option::Option::deserialize"
     )]
     pub deleted_at: ::std::option::Option<::std::string::String>,
     #[serde(rename = "forkedFrom")]
-    pub forked_from: ThreadsEntryForkedFrom,
+    pub forked_from: ThreadsEntry2ForkedFrom,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub goal: ::std::option::Option<Goal>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub group: ::std::option::Option<ThreadsEntryGroup>,
+    pub group: ::std::option::Option<Group>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub handoff: ::std::option::Option<ThreadsEntryHandoff>,
+    pub handoff: ::std::option::Option<ThreadsEntry2Handoff>,
+    #[serde(
+        rename = "handoffBlocked",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub handoff_blocked: ::std::option::Option<bool>,
     #[serde(rename = "hasActionableProposedPlan")]
     pub has_actionable_proposed_plan: bool,
     #[serde(
         rename = "historyOrigin",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
-    pub history_origin: ::std::option::Option<ThreadsEntryHistoryOrigin>,
+    pub history_origin: ::std::option::Option<ThreadsEntry2HistoryOrigin>,
     pub id: ::std::string::String,
     #[serde(rename = "interactionMode")]
-    pub interaction_mode: ThreadsEntryInteractionMode,
+    pub interaction_mode: ThreadsEntry2InteractionMode,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub issues: ::std::option::Option<Issues>,
     #[serde(rename = "itemCount")]
@@ -8072,7 +8285,7 @@ pub struct ThreadsEntry {
         rename = "lastErrorClass",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
-    pub last_error_class: ::std::option::Option<ThreadsEntryLastErrorClass>,
+    pub last_error_class: ::std::option::Option<ThreadsEntry2LastErrorClass>,
     #[serde(
         rename = "lastErrorCode",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -8099,10 +8312,20 @@ pub struct ThreadsEntry {
     )]
     pub latest_run_completed_at: ::std::option::Option<::std::string::String>,
     #[serde(
+        rename = "latestRunHasAgentComments",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_has_agent_comments: ::std::option::Option<bool>,
+    #[serde(
         rename = "latestRunId",
         deserialize_with = "::std::option::Option::deserialize"
     )]
     pub latest_run_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestRunQuiet",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_quiet: ::std::option::Option<bool>,
     #[serde(
         rename = "latestRunRequestedAt",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -8202,7 +8425,7 @@ pub struct ThreadsEntry {
     )]
     pub running_subagent_count: ::std::option::Option<i64>,
     #[serde(rename = "runtimeMode")]
-    pub runtime_mode: ThreadsEntryRuntimeMode,
+    pub runtime_mode: ThreadsEntry2RuntimeMode,
     #[serde(
         rename = "settledAt",
         deserialize_with = "::std::option::Option::deserialize"
@@ -8212,7 +8435,7 @@ pub struct ThreadsEntry {
         rename = "settledOverride",
         deserialize_with = "::std::option::Option::deserialize"
     )]
-    pub settled_override: ::std::option::Option<ThreadsEntrySettledOverride>,
+    pub settled_override: ::std::option::Option<ThreadsEntry2SettledOverride>,
     #[serde(
         rename = "snoozedAt",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -8223,7 +8446,7 @@ pub struct ThreadsEntry {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub snoozed_until: ::std::option::Option<::std::string::String>,
-    pub status: ThreadsEntryStatus,
+    pub status: ThreadsEntry2Status,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tags: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub title: ::std::string::String,
@@ -8231,7 +8454,7 @@ pub struct ThreadsEntry {
         rename = "titleRegeneration",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
-    pub title_regeneration: ::std::option::Option<ThreadsEntryTitleRegeneration>,
+    pub title_regeneration: ::std::option::Option<ThreadsEntry2TitleRegeneration>,
     #[serde(
         rename = "toolOverrides",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -8252,6 +8475,11 @@ pub struct ThreadsEntry {
     #[serde(rename = "visibleItemCount")]
     pub visible_item_count: i64,
     #[serde(
+        rename = "workActivity",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub work_activity: ::std::option::Option<WorkActivity>,
+    #[serde(
         rename = "workflowRun",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -8262,7 +8490,7 @@ pub struct ThreadsEntry {
     )]
     pub worktree_path: ::std::option::Option<::std::string::String>,
 }
-///`ThreadsEntryActivityRunStatus`
+///`ThreadsEntry2ActivityRunStatus`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8275,7 +8503,7 @@ pub struct ThreadsEntry {
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntryActivityRunStatus {
+pub enum ThreadsEntry2ActivityRunStatus {
     #[serde(rename = "preparing")]
     Preparing,
     #[serde(rename = "starting")]
@@ -8285,7 +8513,7 @@ pub enum ThreadsEntryActivityRunStatus {
     #[serde(rename = "waiting")]
     Waiting,
 }
-impl ::std::fmt::Display for ThreadsEntryActivityRunStatus {
+impl ::std::fmt::Display for ThreadsEntry2ActivityRunStatus {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Preparing => f.write_str("preparing"),
@@ -8295,7 +8523,7 @@ impl ::std::fmt::Display for ThreadsEntryActivityRunStatus {
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntryActivityRunStatus {
+impl ::std::str::FromStr for ThreadsEntry2ActivityRunStatus {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -8309,7 +8537,7 @@ impl ::std::str::FromStr for ThreadsEntryActivityRunStatus {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntryActivityRunStatus {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2ActivityRunStatus {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -8317,7 +8545,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryActivityRunStatus {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryActivityRunStatus {
+impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntry2ActivityRunStatus {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -8325,7 +8553,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryActivityRunS
         value.parse()
     }
 }
-///`ThreadsEntryCreatedBy`
+///`ThreadsEntry2CreatedBy`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8338,7 +8566,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryActivityRunS
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntryCreatedBy {
+pub enum ThreadsEntry2CreatedBy {
     #[serde(rename = "user")]
     User,
     #[serde(rename = "agent")]
@@ -8346,7 +8574,7 @@ pub enum ThreadsEntryCreatedBy {
     #[serde(rename = "system")]
     System,
 }
-impl ::std::fmt::Display for ThreadsEntryCreatedBy {
+impl ::std::fmt::Display for ThreadsEntry2CreatedBy {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::User => f.write_str("user"),
@@ -8355,7 +8583,7 @@ impl ::std::fmt::Display for ThreadsEntryCreatedBy {
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntryCreatedBy {
+impl ::std::str::FromStr for ThreadsEntry2CreatedBy {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -8368,7 +8596,7 @@ impl ::std::str::FromStr for ThreadsEntryCreatedBy {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntryCreatedBy {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2CreatedBy {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -8376,7 +8604,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryCreatedBy {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryCreatedBy {
+impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntry2CreatedBy {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -8384,7 +8612,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryCreatedBy {
         value.parse()
     }
 }
-///`ThreadsEntryCreationSource`
+///`ThreadsEntry2CreationSource`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8397,7 +8625,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryCreatedBy {
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntryCreationSource {
+pub enum ThreadsEntry2CreationSource {
     #[serde(rename = "web")]
     Web,
     #[serde(rename = "mobile")]
@@ -8409,7 +8637,7 @@ pub enum ThreadsEntryCreationSource {
     #[serde(rename = "server")]
     Server,
 }
-impl ::std::fmt::Display for ThreadsEntryCreationSource {
+impl ::std::fmt::Display for ThreadsEntry2CreationSource {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Web => f.write_str("web"),
@@ -8420,7 +8648,7 @@ impl ::std::fmt::Display for ThreadsEntryCreationSource {
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntryCreationSource {
+impl ::std::str::FromStr for ThreadsEntry2CreationSource {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -8435,7 +8663,7 @@ impl ::std::str::FromStr for ThreadsEntryCreationSource {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntryCreationSource {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2CreationSource {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -8443,7 +8671,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryCreationSource {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryCreationSource {
+impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntry2CreationSource {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -8451,42 +8679,42 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryCreationSour
         value.parse()
     }
 }
-///`ThreadsEntryDelegatedFrom`
+///`ThreadsEntry2DelegatedFrom`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct ThreadsEntryDelegatedFrom {
+pub struct ThreadsEntry2DelegatedFrom {
     #[serde(rename = "environmentId")]
     pub environment_id: ::std::string::String,
     #[serde(rename = "threadId")]
     pub thread_id: ::std::string::String,
     pub title: ::std::string::String,
 }
-///`ThreadsEntryForkedFrom`
+///`ThreadsEntry2ForkedFrom`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(untagged)]
-pub enum ThreadsEntryForkedFrom {
+pub enum ThreadsEntry2ForkedFrom {
     Variant0 {
         #[serde(rename = "runId")]
         run_id: ::std::string::String,
         #[serde(rename = "threadId")]
         thread_id: ::std::string::String,
         #[serde(rename = "type")]
-        type_: ThreadsEntryForkedFromVariant0Type,
+        type_: ThreadsEntry2ForkedFromVariant0Type,
     },
     Variant1 {
         #[serde(rename = "nodeId")]
         node_id: ::std::string::String,
         #[serde(rename = "type")]
-        type_: ThreadsEntryForkedFromVariant1Type,
+        type_: ThreadsEntry2ForkedFromVariant1Type,
     },
-    Variant2(ForkedFrom),
+    Variant2(Source8),
     Variant3,
 }
-impl ::std::convert::From<ForkedFrom> for ThreadsEntryForkedFrom {
-    fn from(value: ForkedFrom) -> Self {
+impl ::std::convert::From<Source8> for ThreadsEntry2ForkedFrom {
+    fn from(value: Source8) -> Self {
         Self::Variant2(value)
     }
 }
-///`ThreadsEntryForkedFromVariant0Type`
+///`ThreadsEntry2ForkedFromVariant0Type`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8499,18 +8727,18 @@ impl ::std::convert::From<ForkedFrom> for ThreadsEntryForkedFrom {
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntryForkedFromVariant0Type {
+pub enum ThreadsEntry2ForkedFromVariant0Type {
     #[serde(rename = "run")]
     Run,
 }
-impl ::std::fmt::Display for ThreadsEntryForkedFromVariant0Type {
+impl ::std::fmt::Display for ThreadsEntry2ForkedFromVariant0Type {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Run => f.write_str("run"),
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntryForkedFromVariant0Type {
+impl ::std::str::FromStr for ThreadsEntry2ForkedFromVariant0Type {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -8521,7 +8749,7 @@ impl ::std::str::FromStr for ThreadsEntryForkedFromVariant0Type {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntryForkedFromVariant0Type {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2ForkedFromVariant0Type {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -8530,7 +8758,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryForkedFromVariant0Type {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String>
-for ThreadsEntryForkedFromVariant0Type {
+for ThreadsEntry2ForkedFromVariant0Type {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -8538,7 +8766,7 @@ for ThreadsEntryForkedFromVariant0Type {
         value.parse()
     }
 }
-///`ThreadsEntryForkedFromVariant1Type`
+///`ThreadsEntry2ForkedFromVariant1Type`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8551,18 +8779,18 @@ for ThreadsEntryForkedFromVariant0Type {
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntryForkedFromVariant1Type {
+pub enum ThreadsEntry2ForkedFromVariant1Type {
     #[serde(rename = "node")]
     Node,
 }
-impl ::std::fmt::Display for ThreadsEntryForkedFromVariant1Type {
+impl ::std::fmt::Display for ThreadsEntry2ForkedFromVariant1Type {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Node => f.write_str("node"),
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntryForkedFromVariant1Type {
+impl ::std::str::FromStr for ThreadsEntry2ForkedFromVariant1Type {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -8573,7 +8801,7 @@ impl ::std::str::FromStr for ThreadsEntryForkedFromVariant1Type {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntryForkedFromVariant1Type {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2ForkedFromVariant1Type {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -8582,7 +8810,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryForkedFromVariant1Type {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String>
-for ThreadsEntryForkedFromVariant1Type {
+for ThreadsEntry2ForkedFromVariant1Type {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -8590,43 +8818,37 @@ for ThreadsEntryForkedFromVariant1Type {
         value.parse()
     }
 }
-///`ThreadsEntryGroup`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct ThreadsEntryGroup {
-    pub id: ::std::string::String,
-    pub name: ::std::string::String,
-}
-///`ThreadsEntryHandoff`
+///`ThreadsEntry2Handoff`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(untagged)]
-pub enum ThreadsEntryHandoff {
+pub enum ThreadsEntry2Handoff {
     Handoff(Handoff),
     Handoff2(Handoff2),
     Handoff3(Handoff3),
     Handoff4(Handoff4),
     Null,
 }
-impl ::std::convert::From<Handoff> for ThreadsEntryHandoff {
+impl ::std::convert::From<Handoff> for ThreadsEntry2Handoff {
     fn from(value: Handoff) -> Self {
         Self::Handoff(value)
     }
 }
-impl ::std::convert::From<Handoff2> for ThreadsEntryHandoff {
+impl ::std::convert::From<Handoff2> for ThreadsEntry2Handoff {
     fn from(value: Handoff2) -> Self {
         Self::Handoff2(value)
     }
 }
-impl ::std::convert::From<Handoff3> for ThreadsEntryHandoff {
+impl ::std::convert::From<Handoff3> for ThreadsEntry2Handoff {
     fn from(value: Handoff3) -> Self {
         Self::Handoff3(value)
     }
 }
-impl ::std::convert::From<Handoff4> for ThreadsEntryHandoff {
+impl ::std::convert::From<Handoff4> for ThreadsEntry2Handoff {
     fn from(value: Handoff4) -> Self {
         Self::Handoff4(value)
     }
 }
-///`ThreadsEntryHistoryOrigin`
+///`ThreadsEntry2HistoryOrigin`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8639,13 +8861,13 @@ impl ::std::convert::From<Handoff4> for ThreadsEntryHandoff {
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntryHistoryOrigin {
+pub enum ThreadsEntry2HistoryOrigin {
     #[serde(rename = "native")]
     Native,
     #[serde(rename = "v1_import")]
     V1Import,
 }
-impl ::std::fmt::Display for ThreadsEntryHistoryOrigin {
+impl ::std::fmt::Display for ThreadsEntry2HistoryOrigin {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Native => f.write_str("native"),
@@ -8653,7 +8875,7 @@ impl ::std::fmt::Display for ThreadsEntryHistoryOrigin {
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntryHistoryOrigin {
+impl ::std::str::FromStr for ThreadsEntry2HistoryOrigin {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -8665,7 +8887,7 @@ impl ::std::str::FromStr for ThreadsEntryHistoryOrigin {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntryHistoryOrigin {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2HistoryOrigin {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -8673,7 +8895,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryHistoryOrigin {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryHistoryOrigin {
+impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntry2HistoryOrigin {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -8681,7 +8903,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryHistoryOrigi
         value.parse()
     }
 }
-///`ThreadsEntryInteractionMode`
+///`ThreadsEntry2InteractionMode`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8694,13 +8916,13 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryHistoryOrigi
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntryInteractionMode {
+pub enum ThreadsEntry2InteractionMode {
     #[serde(rename = "default")]
     Default,
     #[serde(rename = "plan")]
     Plan,
 }
-impl ::std::fmt::Display for ThreadsEntryInteractionMode {
+impl ::std::fmt::Display for ThreadsEntry2InteractionMode {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Default => f.write_str("default"),
@@ -8708,7 +8930,7 @@ impl ::std::fmt::Display for ThreadsEntryInteractionMode {
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntryInteractionMode {
+impl ::std::str::FromStr for ThreadsEntry2InteractionMode {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -8720,7 +8942,7 @@ impl ::std::str::FromStr for ThreadsEntryInteractionMode {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntryInteractionMode {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2InteractionMode {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -8728,7 +8950,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryInteractionMode {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryInteractionMode {
+impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntry2InteractionMode {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -8736,7 +8958,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryInteractionM
         value.parse()
     }
 }
-///`ThreadsEntryLastErrorClass`
+///`ThreadsEntry2LastErrorClass`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8749,7 +8971,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryInteractionM
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntryLastErrorClass {
+pub enum ThreadsEntry2LastErrorClass {
     #[serde(rename = "usage_limit")]
     UsageLimit,
     #[serde(rename = "provider_error")]
@@ -8763,7 +8985,7 @@ pub enum ThreadsEntryLastErrorClass {
     #[serde(rename = "unknown")]
     Unknown,
 }
-impl ::std::fmt::Display for ThreadsEntryLastErrorClass {
+impl ::std::fmt::Display for ThreadsEntry2LastErrorClass {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::UsageLimit => f.write_str("usage_limit"),
@@ -8775,7 +8997,7 @@ impl ::std::fmt::Display for ThreadsEntryLastErrorClass {
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntryLastErrorClass {
+impl ::std::str::FromStr for ThreadsEntry2LastErrorClass {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -8791,7 +9013,7 @@ impl ::std::str::FromStr for ThreadsEntryLastErrorClass {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntryLastErrorClass {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2LastErrorClass {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -8799,7 +9021,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryLastErrorClass {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryLastErrorClass {
+impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntry2LastErrorClass {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -8807,7 +9029,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryLastErrorCla
         value.parse()
     }
 }
-///`ThreadsEntryRuntimeMode`
+///`ThreadsEntry2RuntimeMode`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8820,7 +9042,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryLastErrorCla
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntryRuntimeMode {
+pub enum ThreadsEntry2RuntimeMode {
     #[serde(rename = "approval-required")]
     ApprovalRequired,
     #[serde(rename = "auto-accept-edits")]
@@ -8830,7 +9052,7 @@ pub enum ThreadsEntryRuntimeMode {
     #[serde(rename = "full-access")]
     FullAccess,
 }
-impl ::std::fmt::Display for ThreadsEntryRuntimeMode {
+impl ::std::fmt::Display for ThreadsEntry2RuntimeMode {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::ApprovalRequired => f.write_str("approval-required"),
@@ -8840,7 +9062,7 @@ impl ::std::fmt::Display for ThreadsEntryRuntimeMode {
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntryRuntimeMode {
+impl ::std::str::FromStr for ThreadsEntry2RuntimeMode {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -8854,7 +9076,7 @@ impl ::std::str::FromStr for ThreadsEntryRuntimeMode {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntryRuntimeMode {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2RuntimeMode {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -8862,7 +9084,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryRuntimeMode {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryRuntimeMode {
+impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntry2RuntimeMode {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -8870,7 +9092,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryRuntimeMode 
         value.parse()
     }
 }
-///`ThreadsEntrySettledOverride`
+///`ThreadsEntry2SettledOverride`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8883,13 +9105,13 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryRuntimeMode 
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntrySettledOverride {
+pub enum ThreadsEntry2SettledOverride {
     #[serde(rename = "settled")]
     Settled,
     #[serde(rename = "active")]
     Active,
 }
-impl ::std::fmt::Display for ThreadsEntrySettledOverride {
+impl ::std::fmt::Display for ThreadsEntry2SettledOverride {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Settled => f.write_str("settled"),
@@ -8897,7 +9119,7 @@ impl ::std::fmt::Display for ThreadsEntrySettledOverride {
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntrySettledOverride {
+impl ::std::str::FromStr for ThreadsEntry2SettledOverride {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -8909,7 +9131,7 @@ impl ::std::str::FromStr for ThreadsEntrySettledOverride {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntrySettledOverride {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2SettledOverride {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -8917,7 +9139,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntrySettledOverride {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntrySettledOverride {
+impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntry2SettledOverride {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -8925,7 +9147,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntrySettledOverr
         value.parse()
     }
 }
-///`ThreadsEntryStatus`
+///`ThreadsEntry2Status`
 #[derive(
     ::serde::Deserialize,
     ::serde::Serialize,
@@ -8938,7 +9160,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntrySettledOverr
     PartialEq,
     PartialOrd
 )]
-pub enum ThreadsEntryStatus {
+pub enum ThreadsEntry2Status {
     #[serde(rename = "idle")]
     Idle,
     #[serde(rename = "preparing")]
@@ -8962,7 +9184,7 @@ pub enum ThreadsEntryStatus {
     #[serde(rename = "rolled_back")]
     RolledBack,
 }
-impl ::std::fmt::Display for ThreadsEntryStatus {
+impl ::std::fmt::Display for ThreadsEntry2Status {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
             Self::Idle => f.write_str("idle"),
@@ -8979,7 +9201,7 @@ impl ::std::fmt::Display for ThreadsEntryStatus {
         }
     }
 }
-impl ::std::str::FromStr for ThreadsEntryStatus {
+impl ::std::str::FromStr for ThreadsEntry2Status {
     type Err = self::error::ConversionError;
     fn from_str(
         value: &str,
@@ -9000,7 +9222,7 @@ impl ::std::str::FromStr for ThreadsEntryStatus {
         }
     }
 }
-impl ::std::convert::TryFrom<&str> for ThreadsEntryStatus {
+impl ::std::convert::TryFrom<&str> for ThreadsEntry2Status {
     type Error = self::error::ConversionError;
     fn try_from(
         value: &str,
@@ -9008,7 +9230,7 @@ impl ::std::convert::TryFrom<&str> for ThreadsEntryStatus {
         value.parse()
     }
 }
-impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryStatus {
+impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntry2Status {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -9016,9 +9238,9 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntryStatus {
         value.parse()
     }
 }
-///`ThreadsEntryTitleRegeneration`
+///`ThreadsEntry2TitleRegeneration`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct ThreadsEntryTitleRegeneration {
+pub struct ThreadsEntry2TitleRegeneration {
     #[serde(rename = "requestId")]
     pub request_id: ::std::string::String,
     #[serde(rename = "startedAt")]
@@ -9082,6 +9304,359 @@ impl ::std::convert::From<WireRoot> for ::serde_json::Value {
 impl ::std::convert::From<::serde_json::Value> for WireRoot {
     fn from(value: ::serde_json::Value) -> Self {
         Self(value)
+    }
+}
+///`WorkActivity`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkActivity {
+    pub evidence: WorkActivityEvidence,
+    #[serde(rename = "lastProgressAt")]
+    pub last_progress_at: ::std::string::String,
+    #[serde(
+        rename = "progressSource",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub progress_source: ::std::option::Option<WorkActivityProgressSource>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<WorkActivityReason>,
+    #[serde(rename = "runId", deserialize_with = "::std::option::Option::deserialize")]
+    pub run_id: ::std::option::Option<::std::string::String>,
+    pub since: ::std::string::String,
+    #[serde(
+        rename = "startedAt",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub started_at: ::std::option::Option<::std::string::String>,
+    pub state: WorkActivityState,
+}
+///`WorkActivityEvidence`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum WorkActivityEvidence {
+    Variant0(Evidence2),
+    Variant1 {
+        #[serde(rename = "detectedAt")]
+        detected_at: ::std::string::String,
+        kind: WorkActivityEvidenceVariant1Kind,
+    },
+    Variant2 { kind: WorkActivityEvidenceVariant2Kind },
+}
+impl ::std::convert::From<Evidence2> for WorkActivityEvidence {
+    fn from(value: Evidence2) -> Self {
+        Self::Variant0(value)
+    }
+}
+///`WorkActivityEvidenceVariant1Kind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkActivityEvidenceVariant1Kind {
+    #[serde(rename = "stop_unresponsive")]
+    StopUnresponsive,
+}
+impl ::std::fmt::Display for WorkActivityEvidenceVariant1Kind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::StopUnresponsive => f.write_str("stop_unresponsive"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkActivityEvidenceVariant1Kind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "stop_unresponsive" => Ok(Self::StopUnresponsive),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for WorkActivityEvidenceVariant1Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for WorkActivityEvidenceVariant1Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`WorkActivityEvidenceVariant2Kind`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkActivityEvidenceVariant2Kind {
+    #[serde(rename = "command_record")]
+    CommandRecord,
+    #[serde(rename = "dependency")]
+    Dependency,
+    #[serde(rename = "progress")]
+    Progress,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display for WorkActivityEvidenceVariant2Kind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::CommandRecord => f.write_str("command_record"),
+            Self::Dependency => f.write_str("dependency"),
+            Self::Progress => f.write_str("progress"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkActivityEvidenceVariant2Kind {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "command_record" => Ok(Self::CommandRecord),
+            "dependency" => Ok(Self::Dependency),
+            "progress" => Ok(Self::Progress),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for WorkActivityEvidenceVariant2Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String>
+for WorkActivityEvidenceVariant2Kind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`WorkActivityProgressSource`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkActivityProgressSource {
+    #[serde(rename = "thread_update")]
+    ThreadUpdate,
+    #[serde(rename = "command_output")]
+    CommandOutput,
+    #[serde(rename = "command_update")]
+    CommandUpdate,
+    #[serde(rename = "background_task")]
+    BackgroundTask,
+    #[serde(rename = "child_task")]
+    ChildTask,
+    #[serde(rename = "process_cpu")]
+    ProcessCpu,
+}
+impl ::std::fmt::Display for WorkActivityProgressSource {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ThreadUpdate => f.write_str("thread_update"),
+            Self::CommandOutput => f.write_str("command_output"),
+            Self::CommandUpdate => f.write_str("command_update"),
+            Self::BackgroundTask => f.write_str("background_task"),
+            Self::ChildTask => f.write_str("child_task"),
+            Self::ProcessCpu => f.write_str("process_cpu"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkActivityProgressSource {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "thread_update" => Ok(Self::ThreadUpdate),
+            "command_output" => Ok(Self::CommandOutput),
+            "command_update" => Ok(Self::CommandUpdate),
+            "background_task" => Ok(Self::BackgroundTask),
+            "child_task" => Ok(Self::ChildTask),
+            "process_cpu" => Ok(Self::ProcessCpu),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for WorkActivityProgressSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for WorkActivityProgressSource {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`WorkActivityReason`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkActivityReason {
+    #[serde(rename = "command")]
+    Command,
+    #[serde(rename = "background_task")]
+    BackgroundTask,
+    #[serde(rename = "child_task")]
+    ChildTask,
+    #[serde(rename = "question")]
+    Question,
+    #[serde(rename = "approval")]
+    Approval,
+}
+impl ::std::fmt::Display for WorkActivityReason {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Command => f.write_str("command"),
+            Self::BackgroundTask => f.write_str("background_task"),
+            Self::ChildTask => f.write_str("child_task"),
+            Self::Question => f.write_str("question"),
+            Self::Approval => f.write_str("approval"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkActivityReason {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "command" => Ok(Self::Command),
+            "background_task" => Ok(Self::BackgroundTask),
+            "child_task" => Ok(Self::ChildTask),
+            "question" => Ok(Self::Question),
+            "approval" => Ok(Self::Approval),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for WorkActivityReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for WorkActivityReason {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///`WorkActivityState`
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum WorkActivityState {
+    #[serde(rename = "active")]
+    Active,
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "quiet")]
+    Quiet,
+}
+impl ::std::fmt::Display for WorkActivityState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Active => f.write_str("active"),
+            Self::Waiting => f.write_str("waiting"),
+            Self::Quiet => f.write_str("quiet"),
+        }
+    }
+}
+impl ::std::str::FromStr for WorkActivityState {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "active" => Ok(Self::Active),
+            "waiting" => Ok(Self::Waiting),
+            "quiet" => Ok(Self::Quiet),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for WorkActivityState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for WorkActivityState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 ///`WorkflowRun`

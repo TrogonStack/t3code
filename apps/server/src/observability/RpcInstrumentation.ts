@@ -1,9 +1,10 @@
-import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS, type WsRpcGroup } from "@t3tools/contracts";
+import { ORCHESTRATION_V2_WS_METHODS, WS_METHODS, WsRpcGroup } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
 import type * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
+import * as RpcSchema from "effect/rpc/RpcSchema";
 
 import { rpcRequestDuration, rpcRequestsTotal, withMetrics } from "./Metrics.ts";
 
@@ -15,6 +16,7 @@ const RPC_AGGREGATES = {
   [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: "orchestration",
+  [ORCHESTRATION_V2_WS_METHODS.stopCommand]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getTurnItem]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.getTurnDiff]: "orchestration",
@@ -44,6 +46,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.sandboxesStartConversation]: "server",
   [WS_METHODS.sandboxesListConversations]: "server",
   [WS_METHODS.sandboxesList]: "server",
+  [WS_METHODS.sandboxesServiceStatus]: "server",
   [WS_METHODS.sandboxesCreate]: "server",
   [WS_METHODS.sandboxesDelete]: "server",
   [WS_METHODS.sandboxesExec]: "server",
@@ -123,6 +126,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverGetResourceTelemetryHistory]: "server",
   [WS_METHODS.serverRetryResourceTelemetry]: "server",
   [WS_METHODS.serverCheckOtlpEndpoint]: "server",
+  [WS_METHODS.serverSetTelemetryTier]: "server",
+  [WS_METHODS.serverReportClientError]: "server",
   [WS_METHODS.serverListTextGeneratorModels]: "server",
   [WS_METHODS.serverPrepareTriage]: "server",
   [WS_METHODS.serverGetUsageSummary]: "server",
@@ -140,6 +145,10 @@ const RPC_AGGREGATES = {
   [WS_METHODS.workflowsSaveDefinition]: "workflows",
   [WS_METHODS.workflowsDeleteDefinition]: "workflows",
   [WS_METHODS.scheduledTasksSubscribe]: "scheduledTasks",
+  [WS_METHODS.scheduledTasksSubscribeClock]: "scheduledTasks",
+  [WS_METHODS.homeWidgetsSubscribe]: "homeWidgets",
+  [WS_METHODS.homeWidgetsDelete]: "homeWidgets",
+  [WS_METHODS.homeWidgetsApplyEdits]: "homeWidgets",
   [WS_METHODS.scheduledTasksUpsert]: "scheduledTasks",
   [WS_METHODS.scheduledTasksSetEnabled]: "scheduledTasks",
   [WS_METHODS.scheduledTasksDelete]: "scheduledTasks",
@@ -148,6 +157,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.scheduledTasksListWebhookDeliveries]: "scheduledTasks",
   [WS_METHODS.scheduledTasksGetWebhookDelivery]: "scheduledTasks",
   [WS_METHODS.secretsAnswerRequest]: "secrets",
+  [WS_METHODS.secretsStorePasted]: "secrets",
   [WS_METHODS.agentFeedbackAnswerRequest]: "agentFeedback",
   [WS_METHODS.guestShareCreate]: "guest-share",
   [WS_METHODS.cloudGetRelayClientStatus]: "cloud",
@@ -164,6 +174,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.pullRequestsPreview]: "pull-requests",
   [WS_METHODS.pullRequestsChecks]: "pull-requests",
   [WS_METHODS.pullRequestsActivity]: "pull-requests",
+  [WS_METHODS.pullRequestsArtifacts]: "pull-requests",
   [WS_METHODS.pullRequestsReviewGuide]: "pull-requests",
   [WS_METHODS.pullRequestsGenerateReviewGuide]: "pull-requests",
   [WS_METHODS.pullRequestsThreadComments]: "pull-requests",
@@ -188,6 +199,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.pullRequestsLabelCandidates]: "pull-requests",
   [WS_METHODS.pullRequestsSetLabels]: "pull-requests",
   [WS_METHODS.issuesList]: "issues",
+  [WS_METHODS.issuesSummaries]: "issues",
   [WS_METHODS.issuesDetail]: "issues",
   [WS_METHODS.issuesComments]: "issues",
   [WS_METHODS.issuesTemplates]: "issues",
@@ -204,10 +216,18 @@ const RPC_AGGREGATES = {
   [WS_METHODS.sourceControlLookupRepository]: "source-control",
   [WS_METHODS.sourceControlCloneRepository]: "source-control",
   [WS_METHODS.sourceControlPublishRepository]: "source-control",
+  [WS_METHODS.sourceControlPublishHost]: "source-control",
   [WS_METHODS.sourceControlSignInStart]: "source-control",
   [WS_METHODS.sourceControlSignInWait]: "source-control",
   [WS_METHODS.sourceControlSignInCancel]: "source-control",
   [WS_METHODS.sourceControlAppAccess]: "source-control",
+  [WS_METHODS.inboxOpen]: "source-control",
+  [WS_METHODS.inboxPatch]: "source-control",
+  [WS_METHODS.inboxList]: "source-control",
+  [WS_METHODS.inboxDone]: "source-control",
+  [WS_METHODS.inboxOutbox]: "source-control",
+  [WS_METHODS.inboxWatch]: "source-control",
+  [WS_METHODS.inboxRepositories]: "source-control",
   [WS_METHODS.sourceControlStarred]: "source-control",
   [WS_METHODS.sourceControlStar]: "source-control",
   [WS_METHODS.projectCloneStart]: "source-control",
@@ -300,6 +320,16 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeAuthAccess]: "auth",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
+/** Every RPC method name. A method tag outside this set is not a name from the code. */
+export const RPC_METHOD_NAMES: ReadonlySet<string> = new Set(Object.keys(RPC_AGGREGATES));
+
+/** RPCs that stream. Their duration is how long the stream stayed open, not how slow it was. */
+export const STREAMING_RPC_METHODS: ReadonlySet<string> = new Set(
+  [...WsRpcGroup.requests.values()]
+    .filter((rpc) => RpcSchema.isStreamSchema(rpc.successSchema))
+    .map((rpc) => rpc._tag),
+);
+
 /**
  * Passed to `RpcServer.make` so the server opens each request's `ws.rpc.<method>` span as a child
  * of the span the client sent with it. `rpcInstrumentationLayer` only annotates that span.
@@ -324,24 +354,44 @@ export class RpcInstrumentation extends RpcMiddleware.Service<RpcInstrumentation
   "t3/server/RpcInstrumentation",
 ) {}
 
+const MAX_USER_AGENT_LENGTH = 256;
+
 /**
  * Annotates RpcServer's `ws.rpc.<method>` request span rather than opening its own. Methods in
- * `RPC_METHODS_WITH_TRACING_DISABLED` keep that span but trace nothing the call runs.
+ * `RPC_METHODS_WITH_TRACING_DISABLED` keep that span but trace nothing the call runs. Built once
+ * per socket so every call's span names the client that sent it.
  */
-export const rpcInstrumentationLayer = Layer.succeed(RpcInstrumentation)((effect, { rpc }) => {
-  const method = rpc._tag;
-  const measured = effect.pipe(
-    withMetrics({ counter: rpcRequestsTotal, timer: rpcRequestDuration, attributes: { method } }),
-  );
+export const makeRpcInstrumentationLayer = (client: {
+  readonly userAgent: string | undefined;
+  readonly surface: string | undefined;
+}) => {
+  const connectionAttributes = {
+    ...(client.userAgent
+      ? { "user_agent.original": client.userAgent.slice(0, MAX_USER_AGENT_LENGTH) }
+      : {}),
+    ...(client.surface === undefined ? {} : { "t3.client.surface": client.surface }),
+  };
+  return Layer.succeed(RpcInstrumentation)((effect, { rpc }) => {
+    const method = rpc._tag;
+    const measured = effect.pipe(
+      withMetrics({ counter: rpcRequestsTotal, timer: rpcRequestDuration, attributes: { method } }),
+    );
 
-  if (RPC_METHODS_WITH_TRACING_DISABLED.has(method)) {
-    return measured.pipe(Effect.provideService(References.TracerEnabled, false));
-  }
-  return Effect.andThen(
-    Effect.annotateCurrentSpan({
-      "rpc.method": method,
-      "rpc.aggregate": RPC_AGGREGATES[method as WsRpcMethod],
-    }),
-    measured,
-  );
+    if (RPC_METHODS_WITH_TRACING_DISABLED.has(method)) {
+      return measured.pipe(Effect.provideService(References.TracerEnabled, false));
+    }
+    return Effect.andThen(
+      Effect.annotateCurrentSpan({
+        ...connectionAttributes,
+        "rpc.method": method,
+        "rpc.aggregate": RPC_AGGREGATES[method as WsRpcMethod],
+      }),
+      measured,
+    );
+  });
+};
+
+export const rpcInstrumentationLayer = makeRpcInstrumentationLayer({
+  userAgent: undefined,
+  surface: undefined,
 });

@@ -345,3 +345,10 @@ export const collectStreamAsString = <E>(
   options?: { readonly maxBytes?: number | undefined },
 ): Effect.Effect<string, E> =>
   collectUint8StreamText({ stream, ...options }).pipe(Effect.map((collected) => collected.text));
+
+export {
+  type CatalogModel,
+  fetchConfiguredModels,
+  ModelCatalogError,
+  withModelCatalog,
+} from "./configuredModelCatalog.ts";

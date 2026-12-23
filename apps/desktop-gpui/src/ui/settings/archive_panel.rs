@@ -540,7 +540,7 @@ impl ArchivePanel {
                 let created = relative_label(Some(&entry.thread.created_at), now);
                 let description = format!(
                     "{prefix}{}",
-                    format_slots("d0f1c09ce8cffc05", &[&archived, &created])
+                    format_slots("5792186af998d39a", &[&archived, &created])
                         .unwrap_or_else(|| format!("Archived {archived} · Created {created}"))
                 );
                 let controls = h_flex()

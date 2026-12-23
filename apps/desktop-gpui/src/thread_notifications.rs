@@ -8,7 +8,7 @@ use crate::settings::NotificationMode;
 use crate::shell;
 use crate::wire::Thread;
 use crate::wire::generated::{
-    PendingRuntimeRequestKind as RequestKind, ThreadsEntryLastErrorClass, ThreadsEntryStatus,
+    PendingRuntimeRequestKind as RequestKind, ThreadsEntry2LastErrorClass, ThreadsEntry2Status,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -1470,10 +1470,10 @@ mod tests {
         assert!(!has_unseen_completion(&thread));
 
         thread.last_visited_at = Some("2026-06-20T00:09:00.000Z".into());
-        thread.status = ThreadsEntryStatus::Interrupted;
+        thread.status = ThreadsEntry2Status::Interrupted;
         assert!(!has_unseen_completion(&thread));
 
-        thread.status = ThreadsEntryStatus::Completed;
+        thread.status = ThreadsEntry2Status::Completed;
         thread.latest_run_completed_at = None;
         assert!(!has_unseen_completion(&thread));
     }
@@ -2232,10 +2232,10 @@ fn monitor_holds_wake_completion(thread: &Thread) -> bool {
         })
 }
 
-fn latest_run_status(thread: &Thread) -> Option<ThreadsEntryStatus> {
+fn latest_run_status(thread: &Thread) -> Option<ThreadsEntry2Status> {
     thread.latest_run_id.as_ref()?;
-    Some(if thread.status == ThreadsEntryStatus::Idle {
-        ThreadsEntryStatus::Completed
+    Some(if thread.status == ThreadsEntry2Status::Idle {
+        ThreadsEntry2Status::Completed
     } else {
         thread.status
     })
@@ -2255,7 +2255,7 @@ pub fn has_unseen_completion(thread: &Thread) -> bool {
     };
     if matches!(
         latest_run_status(thread),
-        Some(ThreadsEntryStatus::Interrupted | ThreadsEntryStatus::Cancelled)
+        Some(ThreadsEntry2Status::Interrupted | ThreadsEntry2Status::Cancelled)
     ) {
         return false;
     }
@@ -2268,27 +2268,27 @@ pub fn has_unseen_completion(thread: &Thread) -> bool {
     }
 }
 
-fn runtime_status(thread: &Thread) -> Option<ThreadsEntryStatus> {
+fn runtime_status(thread: &Thread) -> Option<ThreadsEntry2Status> {
     let park_at_idle =
-        background_work_holds_completion(thread) && thread.status != ThreadsEntryStatus::Failed;
+        background_work_holds_completion(thread) && thread.status != ThreadsEntry2Status::Failed;
     if thread.latest_run_id.is_none() && !park_at_idle {
         return None;
     }
     Some(if park_at_idle {
-        ThreadsEntryStatus::Idle
+        ThreadsEntry2Status::Idle
     } else {
         match thread.activity_run_status {
-            Some(crate::wire::generated::ThreadsEntryActivityRunStatus::Preparing) => {
-                ThreadsEntryStatus::Preparing
+            Some(crate::wire::generated::ThreadsEntry2ActivityRunStatus::Preparing) => {
+                ThreadsEntry2Status::Preparing
             }
-            Some(crate::wire::generated::ThreadsEntryActivityRunStatus::Starting) => {
-                ThreadsEntryStatus::Starting
+            Some(crate::wire::generated::ThreadsEntry2ActivityRunStatus::Starting) => {
+                ThreadsEntry2Status::Starting
             }
-            Some(crate::wire::generated::ThreadsEntryActivityRunStatus::Running) => {
-                ThreadsEntryStatus::Running
+            Some(crate::wire::generated::ThreadsEntry2ActivityRunStatus::Running) => {
+                ThreadsEntry2Status::Running
             }
-            Some(crate::wire::generated::ThreadsEntryActivityRunStatus::Waiting) => {
-                ThreadsEntryStatus::Waiting
+            Some(crate::wire::generated::ThreadsEntry2ActivityRunStatus::Waiting) => {
+                ThreadsEntry2Status::Waiting
             }
             None => thread.status,
         }
@@ -2328,23 +2328,23 @@ fn list_status(thread: &Thread) -> (ListStatus, bool, bool, bool) {
         ListStatus::Request
     } else {
         match runtime_status(thread) {
-            Some(ThreadsEntryStatus::Running) if thread.blocked_on_thread_wait == Some(true) => {
+            Some(ThreadsEntry2Status::Running) if thread.blocked_on_thread_wait == Some(true) => {
                 ListStatus::Waiting
             }
-            Some(ThreadsEntryStatus::Preparing) => ListStatus::Preparing,
+            Some(ThreadsEntry2Status::Preparing) => ListStatus::Preparing,
             Some(
-                ThreadsEntryStatus::Queued
-                | ThreadsEntryStatus::Starting
-                | ThreadsEntryStatus::Running
-                | ThreadsEntryStatus::Waiting,
+                ThreadsEntry2Status::Queued
+                | ThreadsEntry2Status::Starting
+                | ThreadsEntry2Status::Running
+                | ThreadsEntry2Status::Waiting,
             ) => ListStatus::Working,
-            Some(ThreadsEntryStatus::Idle) => ListStatus::Waiting,
-            Some(ThreadsEntryStatus::Failed)
-                if thread.last_error_class == Some(ThreadsEntryLastErrorClass::UsageLimit) =>
+            Some(ThreadsEntry2Status::Idle) => ListStatus::Waiting,
+            Some(ThreadsEntry2Status::Failed)
+                if thread.last_error_class == Some(ThreadsEntry2LastErrorClass::UsageLimit) =>
             {
                 ListStatus::Limited
             }
-            Some(ThreadsEntryStatus::Failed) => ListStatus::Failed,
+            Some(ThreadsEntry2Status::Failed) => ListStatus::Failed,
             _ => ListStatus::Ready,
         }
     };
@@ -2358,12 +2358,12 @@ fn latest_run_completed_at(thread: &Thread) -> Option<i64> {
     }
     let terminal = matches!(
         thread.status,
-        ThreadsEntryStatus::Idle
-            | ThreadsEntryStatus::Completed
-            | ThreadsEntryStatus::Interrupted
-            | ThreadsEntryStatus::Failed
-            | ThreadsEntryStatus::Cancelled
-            | ThreadsEntryStatus::RolledBack
+        ThreadsEntry2Status::Idle
+            | ThreadsEntry2Status::Completed
+            | ThreadsEntry2Status::Interrupted
+            | ThreadsEntry2Status::Failed
+            | ThreadsEntry2Status::Cancelled
+            | ThreadsEntry2Status::RolledBack
     );
     terminal
         .then(|| shell::timestamp_ms(&thread.updated_at))
@@ -2423,7 +2423,7 @@ pub fn select_activity(thread: &Thread, now_ms: i64) -> Option<ThreadNotificatio
         }
     });
     let completed = status == ListStatus::Ready
-        && latest_run_status(thread) == Some(ThreadsEntryStatus::Completed);
+        && latest_run_status(thread) == Some(ThreadsEntry2Status::Completed);
     let settled = completed && !monitor_holds_wake_completion(thread);
     let completed_at_ms = settled.then(|| latest_run_completed_at(thread)).flatten();
     let snoozed = shell::snoozed_for_notification(thread, completed_at_ms, now_ms);

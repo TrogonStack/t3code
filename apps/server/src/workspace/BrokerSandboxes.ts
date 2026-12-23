@@ -15,6 +15,7 @@ import {
   type BrokerSandboxListConversationsInput,
   type BrokerSandboxListConversationsResult,
   type BrokerSandboxResource,
+  type SandboxBrokerSummary,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
@@ -30,6 +31,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProcessRunner from "../processRunner.ts";
+import type { SandboxStatusTarget } from "./SandboxStatusTarget.ts";
 
 const configurationPath = Config.option(Config.String("T3CODE_SANDBOX_CONFIG"));
 const BrokerConfiguration = Schema.Struct({
@@ -110,6 +112,13 @@ export class BrokerSandboxes extends Context.Service<
   BrokerSandboxes,
   {
     readonly list: Effect.Effect<BrokerSandboxList, BrokerSandboxError>;
+    readonly statusSnapshot: Effect.Effect<
+      {
+        readonly broker: SandboxBrokerSummary;
+        readonly targets: ReadonlyArray<SandboxStatusTarget>;
+      },
+      BrokerSandboxError
+    >;
     readonly listConversations: (
       input: BrokerSandboxListConversationsInput,
     ) => Effect.Effect<BrokerSandboxListConversationsResult, BrokerSandboxError>;
@@ -159,11 +168,16 @@ const make = Effect.gen(function* () {
       .pipe(Effect.flatMap(decodeConfiguration));
     return path.isAbsolute(decoded.binary) ? decoded : undefined;
   }).pipe(Effect.orElseSucceed(() => undefined));
+  const configurationStatus = Option.isNone(operatorFile)
+    ? "not-configured"
+    : configuration === undefined
+      ? "error"
+      : "ready";
   const encodedConfiguration =
     configuration === undefined
       ? undefined
       : yield* encodeConfiguration(configuration).pipe(
-          Effect.mapError(() => new BrokerSandboxError({ category: "configuration" })),
+          Effect.mapError((cause) => new BrokerSandboxError({ category: "configuration", cause })),
         );
   const columns = sql`
     id, request_id AS "requestId", name, broker_name AS "brokerName", configuration,
@@ -177,7 +191,7 @@ const make = Effect.gen(function* () {
   const read = Effect.fnUntraced(function* (id: BrokerSandboxResourceId) {
     const rows =
       yield* sql<RecordRow>`SELECT ${columns} FROM broker_sandboxes WHERE id = ${id}`.pipe(
-        Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+        Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
       );
     if (rows[0] === undefined) return yield* new BrokerSandboxError({ category: "not-found" });
     return rows[0];
@@ -192,7 +206,7 @@ const make = Effect.gen(function* () {
         outputMode: "truncate",
         stdin: "",
       })
-      .pipe(Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })));
+      .pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
   const find = Effect.fn("BrokerSandboxes.find")(function* (row: RecordRow) {
     const config = yield* requireConfiguration(row);
     const result = yield* run(config, ["get", row.brokerName]);
@@ -206,7 +220,7 @@ const make = Effect.gen(function* () {
       return yield* new BrokerSandboxError({ category: "unavailable" });
     }
     const receipt = yield* decodeLookup(result.stdout).pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "invalid-receipt" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "invalid-receipt", cause })),
     );
     if (
       (row.leaseId !== null && row.leaseId !== receipt.lease_id) ||
@@ -228,7 +242,7 @@ const make = Effect.gen(function* () {
     yield* sql`
       UPDATE broker_sandboxes SET lease_id = ${receipt.lease_id}, state = ${state},
         deadline_ms = ${deadlineMs}, observed_at_ms = ${observedAtMs} WHERE id = ${row.id}
-    `.pipe(Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })));
+    `.pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
     return {
       ...row,
       leaseId: receipt.lease_id,
@@ -241,7 +255,7 @@ const make = Effect.gen(function* () {
   const bindingForThread = Effect.fnUntraced(function* (threadId: ThreadId) {
     const rows =
       yield* sql<ConversationBinding>`SELECT ${conversationColumns} FROM broker_sandbox_conversations WHERE thread_id = ${threadId}`.pipe(
-        Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+        Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
       );
     return rows[0];
   });
@@ -249,7 +263,7 @@ const make = Effect.gen(function* () {
     const rows = yield* sql<{ count: number }>`SELECT count(*) AS count
       FROM broker_sandbox_conversations c JOIN orchestration_v2_projection_threads t ON t.thread_id = c.thread_id
       WHERE c.resource_id = ${id} AND t.deleted_at IS NULL`.pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
     );
     return rows[0]?.count ?? 0;
   });
@@ -268,7 +282,7 @@ const make = Effect.gen(function* () {
         createdAtMs: number;
       }>`SELECT thread_id AS "threadId",created_at_ms AS "createdAtMs"
         FROM broker_sandbox_conversations WHERE resource_id = ${input.id} AND thread_id = ${input.cursor}`.pipe(
-        Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+        Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
       );
       anchor = rows[0];
       if (anchor === undefined) return yield* new BrokerSandboxError({ category: "not-found" });
@@ -287,7 +301,7 @@ const make = Effect.gen(function* () {
       FROM broker_sandbox_conversations c JOIN orchestration_v2_projection_threads t ON t.thread_id = c.thread_id
       WHERE c.resource_id = ${input.id} AND t.deleted_at IS NULL AND ${page}
       ORDER BY c.created_at_ms DESC,c.thread_id DESC LIMIT ${limit + 1}`.pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
     );
     const conversations = rows.slice(0, limit).map((row) => ({ ...row, active: row.active !== 0 }));
     return {
@@ -298,7 +312,7 @@ const make = Effect.gen(function* () {
   const list = Effect.gen(function* () {
     const rows =
       yield* sql<RecordRow>`SELECT ${columns} FROM broker_sandboxes ORDER BY created_at_ms DESC`.pipe(
-        Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+        Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
       );
     const resources = yield* Effect.forEach(rows, (row) =>
       observe(row).pipe(
@@ -309,7 +323,41 @@ const make = Effect.gen(function* () {
     return {
       configured: configuration !== undefined,
       conversationConfigured: configuration?.conversation !== undefined,
+      configurationStatus,
+      ...(configuration === undefined
+        ? {}
+        : { configuration: { provider: configuration.provider, profile: configuration.profile } }),
       resources,
+    } satisfies BrokerSandboxList;
+  });
+  const readStatusSnapshot = Effect.fn("BrokerSandboxes.readStatusSnapshot")(function* () {
+    const [row] = yield* sql<{
+      count: number;
+    }>`SELECT count(*) AS count FROM broker_sandboxes`.pipe(
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
+    );
+    return {
+      broker: {
+        configured: configuration !== undefined,
+        conversationConfigured: configuration?.conversation !== undefined,
+        configurationStatus,
+        ...(configuration === undefined
+          ? {}
+          : {
+              configuration: { provider: configuration.provider, profile: configuration.profile },
+            }),
+        recordedResourceCount: row?.count ?? 0,
+      } satisfies SandboxBrokerSummary,
+      targets:
+        configuration === undefined
+          ? []
+          : ([
+              {
+                binary: configuration.binary,
+                profile: configuration.profile,
+                provider: configuration.provider,
+              },
+            ] satisfies ReadonlyArray<SandboxStatusTarget>),
     };
   });
   const create = Effect.fn("BrokerSandboxes.create")(function* (input: BrokerSandboxCreateInput) {
@@ -318,7 +366,7 @@ const make = Effect.gen(function* () {
     const name = input.name.trim();
     const existing =
       yield* sql<RecordRow>`SELECT ${columns} FROM broker_sandboxes WHERE request_id = ${input.requestId}`.pipe(
-        Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+        Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
       );
     if (existing[0] !== undefined) {
       if (
@@ -334,12 +382,12 @@ const make = Effect.gen(function* () {
     const brokerName = `t3-${id}`;
     const createdAtMs = yield* Clock.currentTimeMillis;
     const storedConfiguration = yield* encodeConfiguration(config).pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "configuration" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "configuration", cause })),
     );
     yield* sql`
       INSERT INTO broker_sandboxes (id, request_id, name, broker_name, configuration, timeout_ms, state, created_at_ms)
       VALUES (${id}, ${input.requestId}, ${name}, ${brokerName}, ${storedConfiguration}, ${timeoutMs}, 'creating', ${createdAtMs})
-    `.pipe(Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })));
+    `.pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
     const result = yield* run(
       config,
       [
@@ -359,12 +407,12 @@ const make = Effect.gen(function* () {
     );
     if (result.code !== 0) return yield* new BrokerSandboxError({ category: "unavailable" });
     const receipt = yield* decodeGrant(result.stdout).pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "invalid-receipt" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "invalid-receipt", cause })),
     );
     yield* sql`
       UPDATE broker_sandboxes SET lease_id = ${receipt.lease_id}, deadline_ms = ${receipt.deadline.secs_since_epoch * 1000}
       WHERE id = ${id}
-    `.pipe(Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })));
+    `.pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
     return yield* toResource(yield* observe(yield* read(id)));
   }, lock.withPermits(1));
   const remove = Effect.fn("BrokerSandboxes.remove")(function* (id: BrokerSandboxResourceId) {
@@ -375,7 +423,7 @@ const make = Effect.gen(function* () {
     }>`SELECT count(*) AS count FROM orchestration_v2_projection_runs r
       JOIN broker_sandbox_conversations c ON c.thread_id = r.thread_id
       WHERE c.resource_id = ${id} AND r.status IN ('preparing','queued','starting','running','waiting')`.pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
     );
     if ((active[0]?.count ?? 0) > 0) return yield* new BrokerSandboxError({ category: "in-use" });
     const config = yield* requireConfiguration(row);
@@ -383,18 +431,18 @@ const make = Effect.gen(function* () {
     const leaseId = receipt?.lease_id ?? row.leaseId;
     if (leaseId === null) return yield* new BrokerSandboxError({ category: "not-running" });
     yield* sql`UPDATE broker_sandboxes SET state = 'stopping' WHERE id = ${id}`.pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
     );
     const result = yield* run(config, ["remove", leaseId]);
     if (result.code !== 0) return yield* new BrokerSandboxError({ category: "unavailable" });
     const removed = yield* decodeRemoved(result.stdout).pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "invalid-receipt" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "invalid-receipt", cause })),
     );
     if (removed.lease_id !== leaseId)
       return yield* new BrokerSandboxError({ category: "invalid-receipt" });
     const observedAtMs = yield* Clock.currentTimeMillis;
     yield* sql`UPDATE broker_sandboxes SET state = 'stopped', lease_id = ${leaseId}, observed_at_ms = ${observedAtMs} WHERE id = ${id}`.pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
     );
     return yield* toResource({ ...row, leaseId, state: "stopped", observedAtMs });
   }, lock.withPermits(1));
@@ -413,7 +461,9 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const tmp = yield* fs
           .makeTempDirectoryScoped({ prefix: "t3-sandbox-exec-" })
-          .pipe(Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })));
+          .pipe(
+            Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
+          );
         const receiptPath = path.join(tmp, "exit.json");
         const result = yield* run(config, [
           "exec",
@@ -429,7 +479,7 @@ const make = Effect.gen(function* () {
         ]);
         const receipt = yield* fs.readFileString(receiptPath).pipe(
           Effect.flatMap(decodeExitReceipt),
-          Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+          Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
         );
         if (result.code !== receipt.exit_code)
           return yield* new BrokerSandboxError({ category: "invalid-receipt" });
@@ -456,10 +506,12 @@ const make = Effect.gen(function* () {
       return yield* new BrokerSandboxError({ category: "configuration" });
     const controlRoot = yield* fs
       .realPath(input.controlRoot)
-      .pipe(Effect.mapError(() => new BrokerSandboxError({ category: "configuration" })));
+      .pipe(
+        Effect.mapError((cause) => new BrokerSandboxError({ category: "configuration", cause })),
+      );
     const existing =
       yield* sql<ConversationBinding>`SELECT ${conversationColumns} FROM broker_sandbox_conversations WHERE request_id = ${input.requestId}`.pipe(
-        Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+        Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
       );
     if (existing[0] !== undefined) {
       if (
@@ -481,12 +533,14 @@ const make = Effect.gen(function* () {
       return yield* new BrokerSandboxError({ category: "not-running" });
     const entries = yield* fs
       .readDirectory(controlRoot)
-      .pipe(Effect.mapError(() => new BrokerSandboxError({ category: "configuration" })));
+      .pipe(
+        Effect.mapError((cause) => new BrokerSandboxError({ category: "configuration", cause })),
+      );
     if (entries.length !== 0) return yield* new BrokerSandboxError({ category: "configuration" });
     const threadId = ThreadId.make(`sandbox:${yield* random.uuidV4()}`);
     const createdAtMs = yield* Clock.currentTimeMillis;
     yield* sql`INSERT INTO broker_sandbox_conversations (thread_id, resource_id, request_id, project_id, provider_instance_id, control_root, created_at_ms) VALUES (${threadId},${input.id},${input.requestId},${configured.projectId},${configured.modelSelection.instanceId},${controlRoot},${createdAtMs})`.pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
     );
     return {
       threadId,
@@ -514,7 +568,11 @@ const make = Effect.gen(function* () {
         binding.controlRoot !==
           (yield* fs
             .realPath(input.cwd)
-            .pipe(Effect.mapError(() => new BrokerSandboxError({ category: "configuration" }))))
+            .pipe(
+              Effect.mapError(
+                (cause) => new BrokerSandboxError({ category: "configuration", cause }),
+              ),
+            ))
       )
         return yield* new BrokerSandboxError({ category: "configuration" });
       if (input.runtimeMode !== "full-access" || input.interactionMode !== "default")
@@ -546,7 +604,7 @@ const make = Effect.gen(function* () {
       providerInstanceId: ProviderInstanceId;
       projectId: ProjectId;
     }>`SELECT json_extract(payload_json,'$.runtimeMode') AS "runtimeMode",json_extract(payload_json,'$.interactionMode') AS "interactionMode",json_extract(payload_json,'$.modelSelection.instanceId') AS "providerInstanceId",project_id AS "projectId" FROM orchestration_v2_projection_threads WHERE thread_id = ${input.threadId} AND deleted_at IS NULL`.pipe(
-      Effect.mapError(() => new BrokerSandboxError({ category: "unavailable" })),
+      Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
     );
     const owner = owners[0];
     if (
@@ -561,6 +619,7 @@ const make = Effect.gen(function* () {
   }, lock.withPermits(1));
   return BrokerSandboxes.of({
     list: lock.withPermits(1)(list),
+    statusSnapshot: readStatusSnapshot(),
     listConversations,
     create,
     remove,

@@ -1,6 +1,6 @@
 import type { AgentMessage, InteractionUpdate, RunResult, SteerAckOutcome } from "@cursor/sdk";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
-import { AgentScope } from "@t3tools/shared/AgentScope";
+import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
@@ -211,6 +211,8 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           Effect.mapError((cause) => toRunnerError("worker.spawn", cause)),
         );
 
+        yield* trackAgentProcess(agentScope, workerScope, handle.pid, "cursor");
+        if (wrapped.unit !== undefined) yield* agentScope.hold(wrapped.unit, handle.pid);
         if (launch.registerProcess !== undefined) {
           const unregister = yield* Effect.try({
             try: () => launch.registerProcess!(handle.pid),
@@ -412,18 +414,14 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                         shellId: id,
                       }),
                       "shell.stop",
-                    ).pipe(
-                      Effect.ignore,
-                      Effect.ensuring(
-                        Effect.sync(() => {
-                          if (pendingShellStops.get(key) === stopFiber) {
-                            pendingShellStops.delete(key);
-                          }
-                        }),
-                      ),
-                    ),
+                    ).pipe(Effect.ignore),
                   );
                   pendingShellStops.set(key, stopFiber);
+                  stopFiber.addObserver(() => {
+                    if (pendingShellStops.get(key) === stopFiber) {
+                      pendingShellStops.delete(key);
+                    }
+                  });
                 };
                 Queue.offerUnsafe(sessionState.queue, {
                   type: "started",
@@ -827,6 +825,9 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
               ...(input.agentId === undefined ? {} : { agentId: input.agentId }),
               ...(input.storeCwd === undefined ? {} : { storeCwd: input.storeCwd }),
               options: input.options,
+              ...(input.localModelCatalog === undefined
+                ? {}
+                : { localModelCatalog: input.localModelCatalog }),
               threadId: input.threadId,
               providerSessionId: input.providerSessionId,
             },
@@ -905,6 +906,9 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                     sessionId,
                     message: sendInput.message,
                     ...(sendInput.options === undefined ? {} : { options: sendInput.options }),
+                    ...(sendInput.localModelCatalog === undefined
+                      ? {}
+                      : { localModelCatalog: sendInput.localModelCatalog }),
                     ...(sendInput.summarize === undefined
                       ? {}
                       : { summarize: sendInput.summarize }),
@@ -1174,6 +1178,45 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
             Effect.ensuring(releaseWorker(lease)),
           );
       }),
+      prewarmWorkspace: Effect.fn("CursorAgentSdkProcessRunner.prewarmWorkspace")(
+        function* (input) {
+          let prewarmId: number | undefined;
+          const leaseOpt = yield* Effect.acquireRelease(
+            acquireWorker.pipe(Effect.option),
+            (heldOpt) =>
+              Option.isSome(heldOpt)
+                ? (prewarmId === undefined
+                    ? Effect.void
+                    : heldOpt.value.worker
+                        .request(
+                          (id) => ({
+                            id,
+                            type: "releasePrewarmWorkspace",
+                            prewarmId: prewarmId!,
+                          }),
+                          "releasePrewarmWorkspace",
+                        )
+                        .pipe(Effect.timeoutOption(WORKER_CLOSE_TIMEOUT), Effect.ignore)
+                  ).pipe(Effect.ensuring(releaseWorker(heldOpt.value)))
+                : Effect.void,
+          );
+          if (Option.isNone(leaseOpt)) return;
+          const { worker } = leaseOpt.value;
+          const id = worker.nextId();
+          prewarmId = id;
+          yield* worker
+            .requestWithId(
+              id,
+              {
+                id,
+                type: "prewarmWorkspace",
+                options: input.options,
+              },
+              "prewarmLocalWorkspace",
+            )
+            .pipe(Effect.ignore);
+        },
+      ),
       assertComplete: Effect.void,
     });
   },

@@ -175,7 +175,7 @@ impl App {
             20.,
             false,
             color,
-            include_bytes!("../../../mobile-nitro/src/ui/icons/android/microphone.svg"),
+            include_bytes!("../../resources/icons/microphone.svg"),
         );
         div().flex_none().child(
             button("draft-dictate", self.local("Start dictation"))
@@ -198,7 +198,7 @@ impl App {
                 20.,
                 false,
                 p.text,
-                include_bytes!("../../../mobile-nitro/src/ui/icons/android/x.svg"),
+                include_bytes!("../../resources/icons/x.svg"),
             ))
             .on_click(cx.listener(|app, _, _, cx| {
                 app.draft_voice = None;

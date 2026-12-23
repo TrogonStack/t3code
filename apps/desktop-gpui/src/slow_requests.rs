@@ -6,7 +6,7 @@ use gpui::{FontWeight, ParentElement, Styled, div, prelude::*, px};
 use gpui_component::{ActiveTheme, v_flex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use crate::slow_request_tracker::{SlowRequest, Tracker};
+pub use crate::slow_request_tracker::SlowRequest;
 
 /// `${count} request${s} waiting longer than ${Math.round(min threshold / 1000)}s.`
 fn describe(requests: &[SlowRequest]) -> String {

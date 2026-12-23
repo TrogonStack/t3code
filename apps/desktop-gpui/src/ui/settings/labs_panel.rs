@@ -695,10 +695,10 @@ impl LabsPanel {
         } else {
             for piece in pieces {
                 match piece {
-                    Piece::Text(plain) => text.push_str(plain),
+                    Piece::Text(plain) => text.push_str(&tr(plain)),
                     Piece::Link(label, link) => {
                         let start = text.len();
-                        text.push_str(label);
+                        text.push_str(&tr(label));
                         ranges.push(start..text.len());
                         targets.push(*link);
                     }
@@ -1283,7 +1283,7 @@ impl Render for LabsPanel {
                 self.linked(
                     "settings-labs-linked",
                     LINKED_ENVIRONMENTS,
-                    Some("bff0033ea41eb38e"),
+                    None,
                     cx,
                 ),
                 None,
@@ -1367,12 +1367,7 @@ impl Render for LabsPanel {
         ));
         items.push(row(
             tr("MCP gateway"),
-            self.linked(
-                "settings-labs-mcp-gateway",
-                MCP_GATEWAY,
-                Some("4674823505f89562"),
-                cx,
-            ),
+            self.linked("settings-labs-mcp-gateway", MCP_GATEWAY, None, cx),
             None,
             self.server_switch("settings-mcp-gateway", ServerKey::McpGateway, window, cx),
             wide,

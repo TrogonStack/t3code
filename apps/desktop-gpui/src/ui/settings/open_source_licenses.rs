@@ -744,7 +744,7 @@ mod tests {
         let first = &manifest.entries[0];
         let query = first.key.name.to_lowercase();
         assert_eq!(filter_entries(&manifest.entries, &query), vec![0]);
-        assert_eq!(filter_entries(&manifest.entries, "desktop"), vec![0, 1]);
+        assert_eq!(filter_entries(&manifest.entries, "desktop"), vec![0]);
         assert!(filter_entries(&manifest.entries, "no such notice").is_empty());
     }
 

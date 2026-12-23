@@ -12,7 +12,7 @@ use crate::strip::Branch;
 use crate::terminal;
 use crate::thread::{Entry, ThreadDetails};
 use crate::thread_card::PrLine;
-use crate::wire::generated::{ThreadsEntryLastErrorClass, ThreadsEntryStatus};
+use crate::wire::generated::{ThreadsEntry2LastErrorClass, ThreadsEntry2Status};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -358,16 +358,16 @@ impl TopStatus {
     /// `resolveSidebarThreadStatus` without approvals, input and guest requests, which the row
     /// does not carry yet.
     pub fn of(
-        status: ThreadsEntryStatus,
+        status: ThreadsEntry2Status,
         blocked_on_thread_wait: bool,
-        last_error_class: Option<ThreadsEntryLastErrorClass>,
+        last_error_class: Option<ThreadsEntry2LastErrorClass>,
     ) -> Option<Self> {
-        use ThreadsEntryStatus as S;
+        use ThreadsEntry2Status as S;
         match status {
             S::Running if blocked_on_thread_wait => Some(Self::Waiting),
             S::Preparing | S::Queued | S::Starting | S::Running | S::Waiting => Some(Self::Working),
             S::Idle => Some(Self::Waiting),
-            S::Failed if last_error_class == Some(ThreadsEntryLastErrorClass::UsageLimit) => {
+            S::Failed if last_error_class == Some(ThreadsEntry2LastErrorClass::UsageLimit) => {
                 Some(Self::Limited)
             }
             S::Failed => Some(Self::Failed),
@@ -519,30 +519,30 @@ mod tests {
     fn the_top_status_follows_the_web() {
         let of = |status, blocked, class| TopStatus::of(status, blocked, class);
         assert_eq!(
-            of(ThreadsEntryStatus::Running, false, None),
+            of(ThreadsEntry2Status::Running, false, None),
             Some(TopStatus::Working)
         );
         assert_eq!(
-            of(ThreadsEntryStatus::Running, true, None),
+            of(ThreadsEntry2Status::Running, true, None),
             Some(TopStatus::Waiting)
         );
         assert_eq!(
-            of(ThreadsEntryStatus::Idle, false, None),
+            of(ThreadsEntry2Status::Idle, false, None),
             Some(TopStatus::Waiting)
         );
         assert_eq!(
             of(
-                ThreadsEntryStatus::Failed,
+                ThreadsEntry2Status::Failed,
                 false,
-                Some(ThreadsEntryLastErrorClass::UsageLimit)
+                Some(ThreadsEntry2LastErrorClass::UsageLimit)
             ),
             Some(TopStatus::Limited)
         );
         assert_eq!(
-            of(ThreadsEntryStatus::Failed, false, None),
+            of(ThreadsEntry2Status::Failed, false, None),
             Some(TopStatus::Failed)
         );
-        assert_eq!(of(ThreadsEntryStatus::Completed, false, None), None);
+        assert_eq!(of(ThreadsEntry2Status::Completed, false, None), None);
     }
 
     #[test]

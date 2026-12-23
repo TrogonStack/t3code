@@ -1,14 +1,16 @@
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
-import type {
-  OrchestrationV2DelegatedTaskActivityReason,
-  OrchestrationV2DelegatedTaskActivityState,
-  OrchestrationV2Subagent,
+import {
+  matchesActivityRun,
+  type OrchestrationV2DelegatedTaskActivityReason,
+  type OrchestrationV2DelegatedTaskActivityState,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
-import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
+import type { ThreadSubagentOverviewRow } from "./threadSubagents.ts";
 import { isTerminalSubagentStatus } from "./subagentRuntime.ts";
 
 type EvidenceRow = Pick<OrchestrationV2Subagent, "status" | "activity" | "lastProgressAt"> & {
@@ -17,6 +19,7 @@ type EvidenceRow = Pick<OrchestrationV2Subagent, "status" | "activity" | "lastPr
 };
 
 export interface DelegatedTaskEvidence {
+  readonly observation: NonNullable<OrchestrationV2Subagent["activity"]>["evidence"];
   readonly state: OrchestrationV2DelegatedTaskActivityState;
   readonly reason: OrchestrationV2DelegatedTaskActivityReason | undefined;
   readonly label: string | undefined;
@@ -47,12 +50,46 @@ export function delegatedTaskEvidence(row: EvidenceRow | undefined): DelegatedTa
   const { activity } = row;
   return {
     state: activity.state,
+    observation: activity.evidence,
     reason: activity.reason,
     label: activity.label?.replace(/\s+/gu, " ").trim() || undefined,
     sinceMs: DateTime.toEpochMillis(activity.since),
     lastProgressAtMs:
       row.lastProgressAt === undefined ? null : DateTime.toEpochMillis(row.lastProgressAt),
   };
+}
+
+/** A native child can reuse the same thread with no run ID. Its start time scopes the sample. */
+export function threadWorkEvidence(
+  shell: OrchestrationV2ThreadShell | null | undefined,
+): DelegatedTaskEvidence | null {
+  if (!shell?.workActivity || !matchesActivityRun(shell, shell.workActivity)) return null;
+  const activity = shell.workActivity;
+  return {
+    state: activity.state,
+    observation: activity.evidence,
+    reason: activity.reason,
+    label: undefined,
+    sinceMs: Date.parse(activity.since),
+    lastProgressAtMs: Date.parse(activity.lastProgressAt),
+  };
+}
+
+export function subagentWorkEvidence(
+  row: Pick<ThreadSubagentOverviewRow, "active" | "childShell" | "subagent">,
+): DelegatedTaskEvidence | null {
+  if (!row.active) return null;
+  return row.childShell === null
+    ? delegatedTaskEvidence(row.subagent ?? undefined)
+    : threadWorkEvidence(row.childShell);
+}
+
+export function threadWorkText(
+  evidence: DelegatedTaskEvidence,
+  nowMs: number,
+  resolve: M = mSource,
+): string {
+  return `${delegatedTaskStateText(evidence, resolve)} · ${delegatedTaskRecencyText(evidence, nowMs, resolve)}`;
 }
 
 /** The evidence a summary line should show: a quiet task first, else the most recent progress. */
@@ -67,16 +104,29 @@ export function pickDelegatedTaskEvidence(
     : evidence.reduce((a, b) => (recency(b) > recency(a) ? b : a));
 }
 
+// The server records progress at most once a minute from a once-a-minute sweep, so a
+// busy task's timestamp can trail by up to two minutes. Finer copy would read as stalling.
+const RECENT_ACTIVITY_MS = 2 * 60_000;
+
+function formatMinutes(durationMs: number, resolve: M): string {
+  const totalMinutes = Math.floor(durationMs / 60_000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) return resolve(msg`${{ minutes }}m`);
+  return minutes === 0 ? resolve(msg`${{ hours }}h`) : resolve(msg`${{ hours }}h ${{ minutes }}m`);
+}
+
 /** Ticks with the clock: pass the current time rather than caching the result. */
 export function delegatedTaskRecencyText(
   evidence: DelegatedTaskEvidence,
   nowMs: number,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
-  const ago = formatDuration(
-    Math.max(1_000, nowMs - (evidence.lastProgressAtMs ?? evidence.sinceMs)),
-    resolve,
-  );
+  const elapsedMs = Math.max(0, nowMs - (evidence.lastProgressAtMs ?? evidence.sinceMs));
+  if (evidence.state !== "quiet" && elapsedMs < RECENT_ACTIVITY_MS) {
+    return resolve(msg`Recent activity`);
+  }
+  const ago = formatMinutes(elapsedMs, resolve);
   return evidence.state === "quiet"
     ? resolve(msg`No activity for ${{ ago }}`)
     : resolve(msg`Last activity ${{ ago }} ago`);
@@ -84,10 +134,21 @@ export function delegatedTaskRecencyText(
 
 export function delegatedTaskStateText(
   evidence: DelegatedTaskEvidence,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
+  switch (evidence.observation?.kind) {
+    case "command_process":
+      return resolve(msg("Running a command"));
+    case "stop_unresponsive":
+      return resolve(msg("Not responding to Stop"));
+    case "unknown":
+      return resolve(msg("Unknown"));
+    case "command_record":
+      return resolve(msg`Waiting on a command`);
+  }
   if (evidence.state === "active") return resolve(msg({ context: "task activity" })`Active`);
-  if (evidence.state === "quiet") return resolve(msg({ context: "task activity" })`Quiet`);
+  if (evidence.state === "quiet" && evidence.observation?.kind !== "dependency")
+    return resolve(msg({ context: "task activity" })`Quiet`);
   switch (evidence.reason) {
     case "command":
       return resolve(msg`Waiting on a command`);
@@ -122,7 +183,7 @@ export function delegatedTaskStallOptions(currentMinutes: number | null): Readon
     : [...STALL_THRESHOLD_PRESET_MINUTES, currentMinutes].sort((a, b) => a - b);
 }
 
-export function delegatedTaskStallOptionLabel(minutes: number, resolve: M = mFallback): string {
+export function delegatedTaskStallOptionLabel(minutes: number, resolve: M = mSource): string {
   return minutes === 0
     ? resolve(msg({ context: "delegated task alert threshold" })`Off`)
     : resolve(msg`${{ minutes }} minutes`);

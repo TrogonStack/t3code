@@ -64,20 +64,21 @@ If you cannot tell why a divergence exists, say so in the PR body and ask rather
 ### Migration rules (apps/server/src/persistence)
 
 - Upstream migrations sync as-is, keeping their own ids. `Migrations.ts` and every file under `apps/server/src/persistence/Migrations/` must stay byte-identical to upstream. If either conflicts during a sync, take upstream's side wholesale rather than hand-merging.
-- The fork currently carries no schema of its own.
-- If fork-only schema is ever needed again, it must live on a separate ledger table, never in `Migrations.ts`, so fork and upstream migration ids can never collide.
+- Fork-only schema lives in `ForkMigrations.ts` on its own `fork_sql_migrations` ledger table, never in `Migrations.ts`, so fork and upstream migration ids can never collide. When upstream changes the migrator API, adapt `ForkMigrations.ts` to it rather than touching upstream's files.
 
 ## 4. Verify
 
-A sync's blast radius is the whole repo, so this is the one workflow where full-suite local verification is expected (matching prior sync PRs):
+Run only the static pass locally:
 
 ```
-vp run -r --concurrency-limit 2 typecheck
-vp run -r test
-vp lint --report-unused-disable-directives
+vp run check
 ```
 
-Fix fallout on the sync branch before opening the PR. If upstream bumped a dependency that has a vendored subtree, confirm `.repos/` was synced in the same change.
+`vp run check` covers format, lint, type errors, and Effect diagnostics. Per-package `typecheck` tasks no longer exist; if a fork-only package still declares one after a sync, drop it.
+
+Do not run tests locally (`vp run -r test`, per-package `vp run test`, or single files). The full suite exhausts this machine's process limit and fails on host-specific environment issues that hide real fallout. CI owns the tests: push the branch, open the PR, and treat CI failures as the source of truth. Fix them on the sync branch in separate conventional commits.
+
+If upstream bumped a dependency that has a vendored subtree, confirm `.repos/` was synced in the same change.
 
 ### Pin GitHub Actions
 
@@ -95,6 +96,6 @@ Pin each one to the SHA its tag points at, keeping the tag as a trailing comment
 2. Push the branch and open a PR against `main`:
    - Title: `chore: sync with upstream pingdotgg/t3code main`
    - Body: bullets only, each explaining the why of a nontrivial resolution decision (what was kept, dropped, or renumbered, and why). No file lists, no test plan section.
-3. Wait for CI on the PR and merge only when it is green. A CI run that ends in `startup_failure` with no jobs is a workflow file problem (usually an unpinned action), not a pass. DCO fails on every sync because upstream commits carry no sign-off; that check alone does not block.
+3. Wait for CI on the PR and merge only when it is green. CI is the test run for a sync; when a test job fails, read its log, fix the cause on the branch, push, and wait again. A CI run that ends in `startup_failure` with no jobs is a workflow file problem (usually an unpinned action), not a pass. DCO fails on every sync because upstream commits carry no sign-off; that check alone does not block.
 4. Merge the PR with a **merge commit**, never squash. Squashing would drop the `upstream/main` merge parent, so the next sync would re-conflict on everything already resolved.
 5. Share the PR link, then remove the worktree from the main checkout (`git worktree remove ../t3code-wt-sync-upstream-{YYYYMMDD}-{NUM}`) and delete the sync branch.

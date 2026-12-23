@@ -325,6 +325,8 @@ fn settings_labels() {
     source.push_str(
         "fn plural(lang:&str,category:&str,label:&str)->Option<&'static str>{match(lang,category,label){\n",
     );
+    let native_plurals: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>> =
+        serde_json::from_str(include_str!("resources/draft-plurals.json")).unwrap();
     let counted: BTreeMap<_, _> = base
         .iter()
         .filter_map(|(id, choices, value)| {
@@ -361,6 +363,15 @@ fn settings_labels() {
                 source.push_str(&format!(
                     "({lang:?},{category:?},{label:?})=>Some({text:?}),\n"
                 ));
+            }
+        }
+        for (label, translations) in &native_plurals {
+            if !counted.contains_key(label) {
+                for (category, text) in &translations[lang] {
+                    source.push_str(&format!(
+                        "({lang:?},{category:?},{label:?})=>Some({text:?}),\n"
+                    ));
+                }
             }
         }
     }
