@@ -722,7 +722,7 @@ impl App {
                     );
                 }
             }
-            Menu::Git => list = self.inspector_list(true, env, project, cx),
+            Menu::Git => list = self.inspector_list(env, project, cx),
             Menu::Files => {
                 list = list.child(
                     div()

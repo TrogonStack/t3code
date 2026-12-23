@@ -20,6 +20,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
 const PING_INTERVAL: Duration = Duration::from_secs(5);
+pub(crate) mod lookup;
 pub(crate) mod media;
 pub(crate) mod remote_image;
 #[cfg(test)]
@@ -178,6 +179,8 @@ pub enum Command {
     Visit(Visit),
     Favicon(favicons::Request),
     ContextFile(Box<context_file::Request>),
+    Fetch(Box<fetch::Request>),
+    Lookup(Box<lookup::Request>),
     ThreadCall(Box<thread_calls::Request>),
     Feed(Box<feed::Request>),
     Media(String, media::Request),
@@ -319,7 +322,7 @@ impl Link {
                 cmd = self.cmds.recv() => match cmd {
                     Err(_) => return Some(Ended::Closed),
                     Ok(Command::Connect(_) | Command::Disconnect) => return Some(Ended::Closed),
-                    Ok(Command::ContextFile(_)|Command::Feed(_)|Command::Media(..))=>{},
+                    Ok(Command::ContextFile(_)|Command::Fetch(_)|Command::Lookup(_)|Command::Feed(_)|Command::Media(..))=>{},
                     Ok(Command::ThreadPeers { .. } | Command::Queue(_) | Command::ComposerSearch(_) | Command::ThreadCall(_))=>{},
                     Ok(Command::Review(request)) => request.failed(review::OFFLINE),
                     Ok(Command::Terminal(request)) => request.failed(review::OFFLINE),
@@ -679,6 +682,7 @@ pub(crate) mod context_usage;
 pub(crate) mod draft_files;
 pub(crate) mod favicons;
 pub(crate) mod feed;
+pub(crate) mod fetch;
 pub(crate) mod git_reads;
 pub(crate) mod host_pressure;
 pub(crate) mod inspect;
@@ -1497,6 +1501,12 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         }
                         Ok(Command::ContextFile(request)) => {
                             if let Some(frame)=clipboard.start(&mut rpc,access,&shell,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
+                        }
+                        Ok(Command::Fetch(request)) => {
+                            if let Some(frame)=clipboard.media(&mut rpc,access,&shell,media::Request::Fetch(request)) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
+                        }
+                        Ok(Command::Lookup(request)) => {
+                            if let Some(frame)=clipboard.media(&mut rpc,access,&shell,media::Request::Lookup(request)) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
                         }
                         Ok(Command::ThreadCall(request)) => {
                             if let Some(frame)=thread_calls.start(&mut rpc,access,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}

@@ -76,6 +76,27 @@ impl Calls {
                 None
             }
             media::Request::File(req) => self.start(rpc, access, shell, *req),
+            media::Request::Fetch(req) => {
+                if let Some((key, frame)) = req.frame(rpc, access) {
+                    let until = Instant::now() + Duration::from_secs(20);
+                    self.pending
+                        .insert(key, (media::Request::Fetch(req), until));
+                    return Some(frame);
+                }
+                if req.allowed(access)
+                    && let Some(url) = req.url()
+                {
+                    self.active.push(Box::pin(req.run(url)));
+                }
+                None
+            }
+            media::Request::Lookup(req) => {
+                let (key, frame) = req.frame(rpc, access)?;
+                let until = Instant::now() + Duration::from_secs(20);
+                self.pending
+                    .insert(key, (media::Request::Lookup(req), until));
+                Some(frame)
+            }
             media::Request::Html {
                 epoch,
                 ref attachment,
@@ -127,6 +148,15 @@ impl Calls {
         let Some((req, _)) = self.pending.remove(id) else {
             return false;
         };
+        let req = match req {
+            media::Request::Lookup(req) => {
+                if let Event::Done { value, .. } = event {
+                    req.answer(value);
+                }
+                return true;
+            }
+            req => req,
+        };
         if let media::Request::Item { reply, .. } = req {
             let _ = reply.try_send(match event {
                 Event::Failed { message, .. } => Err(message.clone()),
@@ -143,7 +173,10 @@ impl Calls {
         {
             self.active.push(Box::pin(async move {
                 match req {
-                    media::Request::Remote { .. } | media::Request::Item { .. } => {}
+                    media::Request::Remote { .. }
+                    | media::Request::Lookup(_)
+                    | media::Request::Item { .. } => {}
+                    media::Request::Fetch(req) => req.run(url).await,
                     media::Request::File(req) => {
                         if !req.reply.is_closed()
                             && let Some(file) = download(req.record, url).await

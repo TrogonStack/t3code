@@ -1,83 +1,12 @@
 use super::*;
 use crate::net::inspect::{Action, Data, Operation, Quick, Reply, Request};
 
-#[cfg(all(target_os = "ios", not(test)))]
-fn preview(window: &Window, name: &str, failure: &str, data: &Data) -> bool {
-    use std::{
-        ffi::{CString, c_char, c_void},
-        sync::Arc,
-    };
-    enum Source {
-        Text(Arc<str>),
-        Binary(Arc<Vec<u8>>),
-    }
-    unsafe extern "C" {
-        fn t3_draft_preview(
-            host: *mut c_void,
-            name: *const c_char,
-            failure: *const c_char,
-            bytes: *const u8,
-            length: usize,
-            binary: bool,
-            context: *mut c_void,
-            release: extern "C" fn(*mut c_void),
-        ) -> bool;
-    }
-    extern "C" fn release(context: *mut c_void) {
-        drop(unsafe { Box::from_raw(context.cast::<Source>()) });
-    }
-    let (Some(host), Ok(name), Ok(failure)) = (
-        glass::native::host(window),
-        CString::new(name),
-        CString::new(failure),
-    ) else {
-        return false;
-    };
-    let source = Box::new(match data {
-        Data::Document(bytes) => Source::Binary(bytes.clone()),
-        Data::Text(text) => Source::Text(text.clone()),
-        _ => return false,
-    });
-    let (bytes, binary) = match source.as_ref() {
-        Source::Text(text) => (text.as_bytes(), false),
-        Source::Binary(bytes) => (bytes.as_slice(), true),
-    };
-    let (ptr, len) = (bytes.as_ptr(), bytes.len());
-    // Native staging retains the immutable buffer until the protected file has been written.
-    let context = Box::into_raw(source).cast();
-    let accepted = unsafe {
-        t3_draft_preview(
-            host,
-            name.as_ptr(),
-            failure.as_ptr(),
-            ptr,
-            len,
-            binary,
-            context,
-            release,
-        )
-    };
-    if !accepted {
-        release(context);
-    }
-    accepted
-}
-
-#[cfg(any(not(target_os = "ios"), test))]
-fn preview(_: &Window, _: &str, _: &str, _: &Data) -> bool {
-    false
-}
-
 #[derive(Default)]
 pub(super) struct Inspector {
-    syntax: super::syntax::Source,
-    member: Option<(String, Option<Option<Data>>)>,
     sequence: u64,
     current: Option<Request>,
     result: Option<Option<Data>>,
     confirming: Option<(Action, String)>,
-    visible: usize,
-    preview_failed: bool,
 }
 
 impl App {
@@ -142,24 +71,12 @@ impl App {
             .ok()
             .map(|()| sequence)
     }
-    pub(in crate::app) fn open_zip(&mut self, path: String) {
-        self.inspect_request(Operation::Archive(path));
-    }
-    pub(in crate::app) fn zip_view(&self, cx: &Context<Self>) -> Div {
-        match self.inspect_place() {
-            Some((env, project, _)) => self.inspector_list(false, env, project, cx),
-            None => div().child(self.local("Project unavailable")),
-        }
-    }
     fn inspect_request(&mut self, operation: Operation) {
         let Some((owner, request)) = self.inspect_at(operation) else {
             return;
         };
         let inspector = &mut self.draft.inspector;
-        inspector.member = None;
         inspector.confirming = None;
-        inspector.visible = 100;
-        inspector.preview_failed = false;
         inspector.current = Some(request.clone());
         inspector.result = self
             .commands
@@ -189,7 +106,6 @@ impl App {
 
     pub(super) fn inspector_list(
         &self,
-        git: bool,
         env: &Environment,
         project: &Project,
         cx: &Context<Self>,
@@ -201,7 +117,7 @@ impl App {
             r.project == project.id
                 && r.root == project.root
                 && self.inspects(env.id, r)
-                && r.operation.git() == git
+                && r.operation.git()
         }) else {
             return list.child(self.local("Project unavailable"));
         };
@@ -213,83 +129,18 @@ impl App {
                 .text_color(rgb(p.accent))
                 .child(title)
         };
-        if !git && !env.access.files_read {
-            return list.child(self.local("This connection cannot read host files."));
-        }
         let Some(data) = &inspector.result else {
             return list.child(self.local(match r.operation {
                 Operation::Run(..) => "Git action in progress.",
-                Operation::Status => "Loading…",
-                _ => "Loading files…",
+                _ => "Loading…",
             }));
         };
-        let mut filename = match &r.operation {
-            Operation::Archive(path) => path.as_str(),
-            _ => "",
-        };
-        let data = if let Some((member, contents)) = &inspector.member {
-            filename = member;
-            list = list
-                .child(
-                    action_button("draft-zip-back", "Back").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.draft.inspector.member = None;
-                            this.draft.inspector.preview_failed = false;
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(member.clone()),
-                );
-            let Some(contents) = contents else {
-                return list.child(self.local("Loading…"));
-            };
-            contents
-        } else {
-            data
-        };
-        let retry = if r.operation.git() {
-            Operation::Status
-        } else {
-            r.operation.clone()
-        };
         let refresh = action_button("draft-inspect-reload", "Refresh").on_click(cx.listener(
-            move |this, _, _, cx| {
-                this.inspect_request(retry.clone());
+            |this, _, _, cx| {
+                this.inspect_request(Operation::Status);
                 cx.notify();
             },
         ));
-        if inspector.member.is_some()
-            && let Some(Data::Text(_) | Data::Document(_)) = data
-        {
-            let expected = r.clone();
-            let name = filename.rsplit('/').next().unwrap_or_default().to_owned();
-            let rich = super::document::supports(filename) && matches!(data, Some(Data::Text(_)));
-            let title = if rich { "Show preview" } else { "Open file" };
-            list = list.child(action_button("draft-native-preview", title).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    let inspector = &this.draft.inspector;
-                    if inspector.current.as_ref() != Some(&expected) {
-                        return;
-                    }
-                    let Some((_, Some(Some(document)))) = &inspector.member else {
-                        return;
-                    };
-                    let shown = match document {
-                        Data::Text(text) if rich => super::document::open(window, &name, text, false, &this.local("Table limited to the first 100 rows and 30 columns. Source shows the rest.")),
-                        _ => preview(window, &name, &this.local("Preview unavailable"), document),
-                    };
-                    this.draft.inspector.preview_failed = !shown;
-                    cx.notify();
-                },
-            )));
-            if inspector.preview_failed {
-                list = list.child(self.local("Preview unavailable"));
-            }
-        }
         match data {
             None
             | Some(
@@ -301,102 +152,10 @@ impl App {
             ) => {
                 list = list.child(self.local(match r.operation {
                     Operation::Run(..) => "Git action failed",
-                    Operation::Status => "Git status is unavailable.",
-                    _ => "Could not display file preview.",
+                    _ => "Git status is unavailable.",
                 }))
             }
             Some(Data::Completed) => list = list.child(self.local("Git action completed.")),
-            Some(Data::Zip(archive)) => {
-                if archive.entries.is_empty() {
-                    list = list.child(self.local("This ZIP is empty"));
-                }
-                for (index, name) in archive.entries.iter().take(inspector.visible) {
-                    let index = *index;
-                    let name = name.clone();
-                    let request = r.clone();
-                    let archive = archive.clone();
-                    list = list.child(
-                        controls::row_button(format!("draft-zip-{index}"), name.clone().into())
-                            .rounded(px(12.))
-                            .bg(rgb(p.panel))
-                            .child(div().min_w_0().truncate().child(name.clone()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let inspector = &mut this.draft.inspector;
-                                if inspector.current.as_ref() != Some(&request)
-                                    || inspector.member.is_some()
-                                {
-                                    return;
-                                }
-                                inspector.member = Some((name.clone(), None));
-                                inspector.preview_failed = false;
-                                let archive = archive.clone();
-                                let request = request.clone();
-                                let name = name.clone();
-                                let opening = cx
-                                    .background_executor()
-                                    .spawn(async move { archive.member(index) });
-                                cx.spawn(async move |this, cx| {
-                                    let contents = opening.await;
-                                    let _ = this.update(cx, |this, cx| {
-                                        let inspector = &mut this.draft.inspector;
-                                        if inspector.current.as_ref() == Some(&request)
-                                            && let Some((entry, result)) = &mut inspector.member
-                                            && *entry == name
-                                        {
-                                            *result = Some(contents);
-                                            cx.notify();
-                                        }
-                                    });
-                                })
-                                .detach();
-                                cx.notify();
-                            })),
-                    );
-                }
-                if archive.entries.len() > inspector.visible {
-                    list = list.child(action_button("draft-zip-more", "Show more").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.draft.inspector.visible += 100;
-                            cx.notify();
-                        }),
-                    ));
-                }
-            }
-            Some(Data::Document(bytes)) => {
-                list = list.child(
-                    div()
-                        .text_color(rgb(p.muted))
-                        .child(format!("{:.1} MB", bytes.len() as f64 / 1_000_000.0)),
-                );
-            }
-            Some(Data::Text(text)) => {
-                if text.is_empty() {
-                    list = list.child(self.local("Empty file"));
-                }
-                let count = inspector.visible * 100;
-                let preview: String = text.chars().take(count).collect();
-                let more = preview.len() < text.len();
-                list = list.child(
-                    div()
-                        .font_family(self.settings.prefs.appearance.mono())
-                        .text_size(px(13.))
-                        .line_height(px(18.))
-                        .child(inspector.syntax.highlight(
-                            filename,
-                            preview,
-                            self.settings.prefs.appearance.is_light(),
-                            cx,
-                        )),
-                );
-                if more {
-                    list = list.child(action_button("draft-text-more", "Show more").on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.draft.inspector.visible += 100;
-                            cx.notify();
-                        }),
-                    ));
-                }
-            }
             Some(Data::Status(status)) => {
                 if !status.branch.is_empty() {
                     list = list.child(

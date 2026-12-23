@@ -256,7 +256,7 @@ pub(super) mod native {
                 }
                 Layer::Keyboard { light, tint } => {
                     t3_glass_surface(host, 6, x, y, w, h, light);
-                    t3_glass_icon(host, 13, tint, x, y, w, h, 0., false);
+                    t3_glass_icon(host, 14, tint, x, y, w, h, 0., false);
                 }
                 Layer::Menu { light } => t3_glass_surface(host, 2, x, y, w, h, light),
                 Layer::Heading(text) => label(-1, text, false),

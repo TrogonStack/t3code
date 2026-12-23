@@ -43,29 +43,6 @@ void T3ReportScrollEdges(WKUserContentController *controller, id<WKScriptMessage
 }
 @end
 
-bool t3_document_open(UIView *host, const uint8_t *name, size_t nameLen, const uint8_t *bytes, size_t length) {
-    UIViewController *root = host.window.rootViewController;
-    if (!root.view.window || root.presentedViewController) return false;
-    NSString *html = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
-    if (!html) return false;
-    T3Document *sheet = [T3Document new];
-    sheet.title = [[NSString alloc] initWithBytes:name length:nameLen encoding:NSUTF8StringEncoding];
-    sheet.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
-        initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:sheet action:@selector(close)];
-    WKWebViewConfiguration *config = [WKWebViewConfiguration new];
-    config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
-    config.defaultWebpagePreferences.allowsContentJavaScript = NO;
-    WKWebView *web = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
-    web.navigationDelegate = sheet;
-    sheet.view = web;
-    [NSNotificationCenter.defaultCenter addObserver:sheet selector:@selector(background:)
-        name:UIApplicationDidEnterBackgroundNotification object:nil];
-    [root presentViewController:[[UINavigationController alloc] initWithRootViewController:sheet]
-                       animated:YES completion:nil];
-    [web loadHTMLString:html baseURL:nil];
-    return true;
-}
-
 typedef void (*T3QuoteResult)(void *, size_t, size_t);
 
 @interface T3ArtifactSheet : T3Document <WKUIDelegate, WKScriptMessageHandler, UITextViewDelegate>

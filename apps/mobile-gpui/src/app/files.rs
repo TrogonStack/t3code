@@ -1,6 +1,9 @@
 //! The files of a thread's folder: the tree and the files opened from it, pushed as pages
 //! over the open thread or the new one.
+mod archive;
 mod bridge;
+mod held;
+mod locate;
 mod markdown;
 mod native;
 mod page;
@@ -12,16 +15,19 @@ mod source;
 mod table;
 mod tree;
 mod viewer;
+mod zip;
 
 use super::*;
 use crate::icons;
 use crate::net::inspect::{Data, Operation, Reply};
 use crate::net::uploads::Picked;
 use gpui::{AnyElement, Bounds, Div, Stateful};
+pub(super) use held::Attachment;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use tree::Tree;
 use viewer::Viewer;
+use zip::Zip;
 
 pub(super) use bridge::free_pictures;
 pub(super) use markdown::PICTURE;
@@ -35,6 +41,8 @@ pub(super) struct State {
     project: String,
     dropped: bool,
     pictures: Pictures,
+    /// The search for the file of a link that was tapped. A new tap replaces it.
+    locating: Option<gpui::Task<()>>,
 }
 
 /// Pictures that Markdown files embed, on their way to the phone.
@@ -47,6 +55,7 @@ struct Pictures {
 enum Page {
     Tree(Box<Tree>),
     File(Box<Viewer>),
+    Zip(Box<Zip>),
 }
 
 /// The folder that pages read from. It moves when a thread gets its own worktree.
@@ -88,7 +97,7 @@ impl State {
     fn trees(&mut self) -> impl Iterator<Item = &mut Tree> {
         self.stack.iter_mut().filter_map(|page| match page {
             Page::Tree(tree) => Some(&mut **tree),
-            Page::File(_) => None,
+            _ => None,
         })
     }
 
@@ -96,14 +105,21 @@ impl State {
     fn tree(&mut self) -> Option<&mut Tree> {
         match self.stack.last_mut()? {
             Page::Tree(tree) => Some(tree),
-            Page::File(_) => None,
+            _ => None,
         }
     }
 
     fn viewers(&mut self) -> impl Iterator<Item = &mut Viewer> {
         self.stack.iter_mut().filter_map(|page| match page {
             Page::File(viewer) => Some(&mut **viewer),
-            Page::Tree(_) => None,
+            _ => None,
+        })
+    }
+
+    fn zips(&mut self) -> impl Iterator<Item = &mut Zip> {
+        self.stack.iter_mut().filter_map(|page| match page {
+            Page::Zip(zip) => Some(&mut **zip),
+            _ => None,
         })
     }
 
@@ -111,7 +127,7 @@ impl State {
     fn viewer(&mut self) -> Option<&mut Viewer> {
         match self.stack.last_mut()? {
             Page::File(viewer) => Some(viewer),
-            Page::Tree(_) => None,
+            _ => None,
         }
     }
 }
@@ -239,6 +255,13 @@ impl App {
 
     /// Loads a picture that a Markdown file embeds by its path.
     pub(super) fn file_picture(&mut self, path: &str) -> Option<async_channel::Receiver<Picked>> {
+        if self
+            .files
+            .viewer()
+            .is_some_and(|viewer| viewer.held.is_some())
+        {
+            return None;
+        }
         let place = self.files_place()?;
         let path = viewer::within(&place.worktree.unwrap_or(place.root), path)?;
         let (reply, picture) = async_channel::bounded(1);
@@ -283,6 +306,10 @@ impl App {
                     .unwrap_or_default()),
             };
             self.receive_viewer(index, sequence, result, cx);
+            return None;
+        }
+        if self.files.zips().any(|zip| zip.waits_for(sequence)) {
+            self.receive_zip(sequence, reply.result, cx);
             return None;
         }
         let Some(tree) = self.files.trees().position(|tree| tree.waits_for(sequence)) else {
@@ -395,7 +422,10 @@ impl App {
                 }
             }
             Some(Page::File(viewer)) => {
-                (title, subtitle) = viewer.heading(&project);
+                (title, subtitle) = match &viewer.held {
+                    Some(held) => self.held_heading(held),
+                    None => viewer.heading(&project),
+                };
                 covered = viewer.scrolled();
                 if let Some(folder) = viewer.names_folder() {
                     cx.defer_in(window, move |app, window, cx| {
@@ -407,7 +437,23 @@ impl App {
                         app.hand_over_file(index, window, cx);
                     });
                 }
-                let notice = if viewer.is_empty() {
+                if viewer.is_workspace_zip() {
+                    cx.defer_in(window, move |app, window, cx| {
+                        app.show_zip(index, window, cx)
+                    });
+                }
+                if viewer.held_waits() {
+                    cx.defer_in(window, move |app, _, cx| app.read_held(index, cx));
+                }
+                if viewer.held_may_retry(self.held_epoch()) {
+                    cx.defer_in(window, move |app, _, cx| app.retry_held(index, cx));
+                }
+                if viewer.quick_waits() {
+                    cx.defer_in(window, move |app, window, cx| {
+                        app.open_quick(index, window, cx);
+                    });
+                }
+                let notice = if viewer.is_empty() && viewer.held.is_none() {
                     self.files_notice()
                 } else {
                     None
@@ -424,6 +470,12 @@ impl App {
                         self.viewer_view(index, top, window, cx)
                     }
                 }
+            }
+            Some(Page::Zip(_)) => {
+                let page = self.zip_page(index, top, window, cx);
+                (title, subtitle, covered) = page.heading;
+                actions = self.capsule(page.actions, glass, cx);
+                page.body
             }
             None => div().into_any_element(),
         };

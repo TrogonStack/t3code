@@ -1426,5 +1426,17 @@
     "pl": "{count} otwartych urządzeń",
     "ru": "Открыто устройств: {count}",
     "sv": "{count} enheter öppna"
+  },
+  "of {total}": {
+    "es": "de {total}",
+    "zh": "/ {total}",
+    "pt-BR": "de {total}",
+    "fr": "sur {total}",
+    "de": "von {total}",
+    "ja": "/ {total}",
+    "ko": "/ {total}",
+    "pl": "z {total}",
+    "ru": "из {total}",
+    "sv": "av {total}"
   }
 }

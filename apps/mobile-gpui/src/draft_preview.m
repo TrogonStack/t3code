@@ -21,6 +21,7 @@
 @property(nonatomic, copy) NSString *failure;
 @property(nonatomic, strong) UILabel *message;
 @property(nonatomic, weak) UIActivityIndicatorView *spinner;
+@property(nonatomic, copy) void (^closed)(void);
 @end
 
 @implementation T3DraftPreview
@@ -28,6 +29,7 @@
     if (_previewItemURL) {
         [NSFileManager.defaultManager removeItemAtURL:_previewItemURL.URLByDeletingLastPathComponent error:nil];
     }
+    if (_closed) dispatch_async(dispatch_get_main_queue(), _closed);
 }
 - (NSInteger)numberOfPreviewItemsInPreviewController:(QLPreviewController *)controller { return 1; }
 - (id<QLPreviewItem>)previewController:(QLPreviewController *)controller previewItemAtIndex:(NSInteger)index { return self; }
@@ -87,16 +89,20 @@ static NSURL *draftFile(NSString *ext) {
     return [[dir URLByAppendingPathComponent:@"preview"] URLByAppendingPathExtension:ext];
 }
 
-bool t3_attachment_preview(UIView *host, const char *path, const char *name, const char *failure) {
+// With `closed`, a file that Quick Look cannot show is refused, and `closed` runs once after the
+// preview is gone.
+bool t3_attachment_preview(UIView *host, const char *path, const char *name, const char *failure,
+                           void *context, void (*closed)(void *)) {
     UIViewController *root = host.window.rootViewController;
     if (!root || root.presentedViewController || !root.view.window) return false;
     NSString *title = [NSString stringWithUTF8String:name];
     NSString *ext = title.pathExtension.lowercaseString;
     // Keep the staged path opaque. User filenames never become paths and markup stays text.
-    if (![@[@"jpg", @"jpeg", @"png", @"webp", @"heic", @"gif", @"avif", @"bmp", @"tiff", @"pdf",
-            @"mp4", @"m4v", @"mov", @"mp3", @"m4a", @"wav", @"aac", @"aiff", @"caf", @"flac",
-            @"doc", @"docx", @"ppt", @"pptx", @"xls", @"xlsx", @"csv", @"pages", @"numbers", @"key"]
-            containsObject:ext]) ext = @"txt";
+    UTType *type = ext.length ? [UTType typeWithFilenameExtension:ext] : nil;
+    BOOL text = [type conformsToType:UTTypeText] && ![type conformsToType:UTTypeRTF] &&
+                ![type conformsToType:UTTypeCommaSeparatedText];
+    BOOL markup = [type conformsToType:UTTypeSVG] || [type conformsToType:UTTypeWebArchive];
+    if (!type.declared || text || markup) ext = @"txt";
     NSURL *source = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
     NSURL *file = draftFile(ext);
     if (!file) return false;
@@ -111,6 +117,10 @@ bool t3_attachment_preview(UIView *host, const char *path, const char *name, con
     sheet.previewItemTitle = title;
     sheet.title = title;
     sheet.failure = [NSString stringWithUTF8String:failure];
+    if (closed) {
+        if (!type.declared || ![QLPreviewController canPreviewItem:sheet]) return false;
+        sheet.closed = ^{ closed(context); };
+    }
     [root presentViewController:[[UINavigationController alloc] initWithRootViewController:sheet]
                        animated:YES completion:^{ [sheet ready:YES]; }];
     return true;
@@ -185,54 +195,4 @@ void t3_attachment_thumbnail(const char *path, bool video, float longest, void *
             if (source) CFRelease(source);
         }
     });
-}
-
-// Only the isolated, local document reaches Quick Look. No server ticket or host path does.
-bool t3_draft_preview(UIView *host, const char *name, const char *failure,
-                      const uint8_t *bytes, size_t length, bool binary,
-                      void *context, void (*releaseBytes)(void *)) {
-    UIViewController *root = host.window.rootViewController;
-    if (!root || root.presentedViewController || !root.view.window || !length) return false;
-    NSString *title = [NSString stringWithUTF8String:name];
-    NSString *suffix = title.pathExtension.lowercaseString;
-    UTType *type=[UTType typeWithFilenameExtension:suffix];
-    if (binary && ![type conformsToType:UTTypeImage] && ![type conformsToType:UTTypeAudiovisualContent] && ![type conformsToType:UTTypePDF]) return false;
-    T3DraftPreview *sheet = [T3DraftPreview new];
-    sheet.previewItemTitle = title;
-    sheet.title = title;
-    sheet.failure = [NSString stringWithUTF8String:failure];
-    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:sheet];
-    [root presentViewController:nav animated:YES completion:nil];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        @autoreleasepool {
-            NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:length freeWhenDone:NO];
-            NSString *ext = binary ? suffix : @"txt";
-            if (!binary && length < 1024*1024 && [@[@"md",@"markdown"] containsObject:suffix]) {
-                NSString *source = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-                NSAttributedString *parsed = source ? [[NSAttributedString alloc] initWithMarkdownString:source options:nil baseURL:nil error:nil] : nil;
-                if (parsed.length) {
-                    // Copy only text and emphasis. Discard links, embedded attachments and markup.
-                    NSMutableAttributedString *safe = [[NSMutableAttributedString alloc] initWithString:parsed.string attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:16]}];
-                    [parsed enumerateAttribute:NSInlinePresentationIntentAttributeName inRange:NSMakeRange(0,parsed.length) options:0 usingBlock:^(NSNumber *intent, NSRange range, __unused BOOL *stop){
-                        NSUInteger flags = intent.unsignedIntegerValue;
-                        UIFont *font = nil;
-                        if (flags & NSInlinePresentationIntentCode) font = [UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightRegular];
-                        else if (flags & NSInlinePresentationIntentStronglyEmphasized) font = [UIFont boldSystemFontOfSize:16];
-                        else if (flags & NSInlinePresentationIntentEmphasized) font = [UIFont italicSystemFontOfSize:16];
-                        if (font) [safe addAttribute:NSFontAttributeName value:font range:range];
-                    }];
-                    NSData *rtf = [safe dataFromRange:NSMakeRange(0,safe.length) documentAttributes:@{NSDocumentTypeDocumentAttribute:NSRTFTextDocumentType} error:nil];
-                    if (rtf) { data = rtf; ext = @"rtf"; }
-                }
-            }
-            NSURL *file=draftFile(ext);
-            BOOL ok=file && [data writeToURL:file options:NSDataWritingAtomic | NSDataWritingFileProtectionComplete error:nil];
-            releaseBytes(context);
-            dispatch_async(dispatch_get_main_queue(), ^{
-                sheet.previewItemURL = file;
-                [sheet ready:ok];
-            });
-        }
-    });
-    return true;
 }

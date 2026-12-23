@@ -124,7 +124,7 @@ fn thread_files() {
         phone.tap("file-actions");
         phone.shot("file--actions");
         phone.tap("popup-dismiss");
-        phone.with(|app, cx| app.choose_file("file-wrap", cx));
+        phone.with_window(|app, window, cx| app.choose_file("file-wrap", window, cx));
         phone.settle();
         phone.shot("file--wrapped");
         phone.pull(160.);
@@ -230,7 +230,7 @@ fn file_previews() {
         phone.short_thread();
         phone.detail(|_| {});
         phone.preview("docs/guide.md", contents(guide, false));
-        phone.with(|app, cx| app.choose_file("file-preview", cx));
+        phone.with_window(|app, window, cx| app.choose_file("file-preview", window, cx));
         phone.settle();
         phone.inspected(inspect::Data::File(picture()));
         phone.drain();

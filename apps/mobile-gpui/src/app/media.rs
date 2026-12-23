@@ -180,6 +180,11 @@ impl State {
     }
 }
 
+/// The system shows these over the message, without a page of their own.
+pub(super) fn opens_alone(mime: &str) -> bool {
+    mime.starts_with("image/") || mime.starts_with("video/") || mime == "application/pdf"
+}
+
 impl App {
     pub(super) fn media_scope(&self) -> Option<(&Environment, &str)> {
         let Screen::Thread { owner, id, .. } = &self.screen else {
@@ -193,10 +198,10 @@ impl App {
     }
 
     /// The connection that pictures load over, also for the files of a new thread.
-    fn media_epoch(&self) -> Option<u64> {
+    pub(super) fn media_epoch(&self) -> Option<(Owner, u64)> {
         let scope = self.media_scope().map(|(env, _)| env);
         let env = scope.or_else(|| self.inspect_place().map(|(env, ..)| env))?;
-        Some(env.access.epoch)
+        Some((env.id, env.access.epoch))
     }
 
     pub(super) fn fetch_file(&self, file: &File) -> Option<async_channel::Receiver<Picked>> {
@@ -805,6 +810,11 @@ impl App {
         if file.mime.starts_with("image/") && self.show_gallery(row, &file.id, window, cx) {
             return;
         }
+        if !opens_alone(&file.mime) {
+            self.clips.pause();
+            self.open_attachment(files::Attachment::Sent(file), window, cx);
+            return;
+        }
         let Some((env, _)) = self.media_scope() else {
             return;
         };
@@ -837,6 +847,7 @@ impl App {
                             window,
                             &file,
                             &app.local("Could not display file preview."),
+                            None,
                         )
                     });
                     if !shown && pictorial {
@@ -861,8 +872,14 @@ impl App {
         match source {
             Source::Sent(file) => self.open_media(file.clone(), row, window, cx),
             Source::Waiting(file) if self.show_pictures(file, window) => {}
+            Source::Waiting(file) if opens_alone(&file.mime) => {
+                let failure = self.local("Could not display file preview.");
+                native::preview(window, file, &failure, None);
+            }
             Source::Waiting(file) => {
-                native::preview(window, file, &self.local("Could not display file preview."));
+                self.clips.pause();
+                let (file, draft) = (file.clone(), false);
+                self.open_attachment(files::Attachment::Here { file, draft }, window, cx);
             }
         }
     }
@@ -1091,7 +1108,7 @@ mod tests {
                         reply.try_send("<b>Report</b>".into()).unwrap();
                         seen.1 = true;
                     }
-                    Request::Item { .. } | Request::Asset { .. } => {}
+                    _ => {}
                 }
             }
         }

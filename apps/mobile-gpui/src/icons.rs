@@ -365,6 +365,7 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "chevron.left" => glyph!("chevron-left"),
         "pencil" => glyph!("pencil"),
         "plus" => glyph!("plus"),
+        "plus.bubble" => glyph!("message-plus"),
         "arrow.up" => glyph!("arrow-up"),
         "arrow.down" => glyph!("arrow-down"),
         "pause.fill" => glyph!("player-pause"),

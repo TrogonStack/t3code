@@ -3,7 +3,7 @@ use futures_util::{future::BoxFuture, stream::FuturesUnordered};
 use std::sync::Arc;
 
 mod files;
-pub use files::{WHOLE_LIMIT, absolute, join};
+pub use files::{WHOLE_LIMIT, absolute, join, mime};
 
 struct ListEntries;
 impl rpc::Method for ListEntries {
@@ -146,6 +146,7 @@ impl Status {
 pub enum Operation {
     List(String),
     Search(String),
+    /// Where a ZIP archive downloads from.
     Archive(String),
     Read(String),
     Metadata(String),
@@ -183,7 +184,6 @@ pub struct Entry {
 }
 pub enum Data {
     Entries(Vec<Entry>, bool),
-    Text(Arc<str>),
     Contents {
         text: Arc<str>,
         truncated: bool,
@@ -192,9 +192,7 @@ pub enum Data {
     Metadata {
         directory: bool,
     },
-    Document(Arc<Vec<u8>>),
     Asset(reqwest::Url),
-    Zip(Arc<ZipBrowser>),
     Status(Status),
     File(uploads::Picked),
     Completed,
@@ -215,16 +213,6 @@ fn relative(path: &str) -> bool {
         && !path.contains(['\\', '\0', '\n', '\r'])
         && path.as_bytes().get(1) != Some(&b':')
         && !path.split('/').any(|part| matches!(part, "" | ".." | "."))
-}
-fn is_image(path: &str) -> bool {
-    matches!(
-        path.rsplit('.')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str(),
-        "png" | "jpg" | "jpeg" | "ico" | "webp" | "bmp" | "gif" | "svg"
-    )
 }
 fn document(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, ext)| {
@@ -262,102 +250,6 @@ fn document(path: &str) -> bool {
     })
 }
 
-const ARCHIVE_LIMIT: usize = 50 * 1024 * 1024;
-const MEMBER_LIMIT: u64 = 10 * 1024 * 1024;
-
-type Archive = zip::ZipArchive<std::io::Cursor<Arc<[u8]>>>;
-
-pub struct ZipBrowser {
-    archive: Archive,
-    pub entries: Vec<(usize, String)>,
-}
-
-impl ZipBrowser {
-    pub fn member(&self, index: usize) -> Option<Data> {
-        use std::io::Read;
-        let mut archive = self.archive.clone();
-        let file = archive.by_index(index).ok()?;
-        let path = file.name().to_owned();
-        let size = file.size();
-        if !relative(&path) || !file.is_file() || file.is_symlink() || size > MEMBER_LIMIT {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        file.take(MEMBER_LIMIT + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 != size {
-            return None;
-        }
-        if document(&path) || is_image(&path) {
-            return Some(Data::Document(Arc::new(bytes)));
-        }
-        let text = String::from_utf8(bytes).ok()?;
-        (!text.contains('\0')).then(|| Data::Text(text.into()))
-    }
-}
-
-// Match the mobile archive budget. The index and members stay in memory. No entry
-// name is ever used as a path on the phone or sent to the project file APIs.
-fn zip_index(bytes: Vec<u8>) -> Option<Data> {
-    if bytes.len() > ARCHIVE_LIMIT {
-        return None;
-    }
-    let first = bytes.len().saturating_sub(22 + 65535);
-    let end = (first..=bytes.len().checked_sub(22)?).rev().find(|&i| {
-        bytes[i..].starts_with(b"PK\x05\x06")
-            && usize::from(u16::from_le_bytes([bytes[i + 20], bytes[i + 21]]))
-                == bytes.len() - i - 22
-    })?;
-    if u16::from_le_bytes([bytes[end + 10], bytes[end + 11]]) > 2048 {
-        return None;
-    }
-    let budget = (bytes.len() * 200).min(ARCHIVE_LIMIT) as u64;
-    let mut archive = Archive::new(std::io::Cursor::new(Arc::from(bytes))).ok()?;
-    if archive.len() > 2048 {
-        return None;
-    }
-    let mut entries = Vec::new();
-    let mut total = 0_u64;
-    for index in 0..archive.len() {
-        let file = archive.by_index_raw(index).ok()?;
-        if file.is_dir() {
-            continue;
-        }
-        if !file.is_file()
-            || file.is_symlink()
-            || !relative(file.name())
-            || file.name().len() > 4096
-        {
-            return None;
-        }
-        total = total.checked_add(file.size())?;
-        if total > budget {
-            return None;
-        }
-        entries.push((index, file.name().to_owned()));
-    }
-    entries.sort_unstable_by(|a, b| a.1.cmp(&b.1));
-    Some(Data::Zip(Arc::new(ZipBrowser { archive, entries })))
-}
-async fn archive_bytes(client: reqwest::Client, url: reqwest::Url) -> Option<Data> {
-    let mut response = client.get(url).send().await.ok()?;
-    if response.status() != reqwest::StatusCode::OK
-        || response
-            .content_length()
-            .is_some_and(|n| n > ARCHIVE_LIMIT as u64)
-    {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if chunk.len() > ARCHIVE_LIMIT - bytes.len() {
-            return None;
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    tokio::task::spawn_blocking(move || zip_index(bytes))
-        .await
-        .ok()?
-}
 impl Request {
     pub(super) fn failed(self) -> Box<Reply> {
         self.reply(None)
@@ -491,7 +383,6 @@ impl Calls {
         let (id,frame)=match request.read(rpc) { Some(sent) => sent, None => match &request.operation {
             Operation::List(path) if path.is_empty() || relative(path) => rpc.request::<ListEntries>(&request.payload(json!({"cwd":cwd,"directoryPath":path}))),
             Operation::Search(query) if !query.trim().is_empty() && query.encode_utf16().count()<=256=>rpc.request::<rpc::ProjectsSearchEntries>(&request.payload(json!({"cwd":cwd,"query":query,"limit":200}))),
-            Operation::Archive(path) if relative(path)=>rpc.request::<rpc::AssetsCreateUrl>(&json!({"resource":{"_tag":"draft-workspace-file","cwd":cwd,"path":path,"disposition":"attachment"}})),
             Operation::Status =>rpc.request::<rpc::VcsRefreshStatus>(&json!({"cwd":cwd})),
             Operation::Run(action,branch) if access.git_write && !self.pending.values().any(|p|matches!(p.request.operation,Operation::Run(..)))=>{
                 if self.allowed.take()!=Some((request.project.clone(),cwd.into(),*action,branch.clone())){return Err(failed())}
@@ -580,10 +471,6 @@ impl Calls {
             };
             let client = self.client.clone();
             match request.operation.clone() {
-                Operation::Archive(_) => self.downloads.push(Box::pin(async move {
-                    let archive = archive_bytes(client, url).await;
-                    request.reply(archive)
-                })),
                 Operation::Whole(_) => self.downloads.push(Box::pin(async move {
                     let text = files::whole(client, url).await;
                     request.reply(text)
@@ -642,38 +529,6 @@ impl Calls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn archives_use_draft_assets_and_their_names_never_become_paths() {
-        let (mut calls, mut rpc, shell, mut access) = fixture();
-        access.files_read = true;
-        let path = "archive.ZIP";
-        let archive = request(Operation::Archive(path.into()));
-        let frame = calls.start(&mut rpc, access, &shell, archive).ok().unwrap();
-        let frame: Value = serde_json::from_str(&frame).unwrap();
-        assert_eq!(
-            frame["payload"]["resource"],
-            json!({"_tag":"draft-workspace-file","cwd":"/repo","path":path,"disposition":"attachment"})
-        );
-        assert!(!document("page.html"));
-        use std::io::{Cursor, Write};
-        let archive = |path: &str| {
-            let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-            zip.start_file(path, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(b"sample").unwrap();
-            zip.finish().unwrap().into_inner()
-        };
-        assert!(zip_index(archive("../a.txt")).is_none());
-        let mut bytes = archive("folder/note.txt");
-        let Some(Data::Zip(zip)) = zip_index(bytes.clone()) else {
-            panic!("ZIP expected");
-        };
-        assert_eq!(zip.entries[0].1, "folder/note.txt");
-        assert!(matches!(zip.member(0),Some(Data::Text(s)) if &*s=="sample"));
-        assert!(zip.member(99).is_none());
-        bytes.pop();
-        assert!(zip_index(bytes).is_none());
-    }
     fn fixture() -> (Calls, Session, Shell, Access) {
         let mut shell = Shell::default();
         shell.apply(&json!({"kind":"snapshot","snapshot":{"projects":[{"id":"p","title":"Project","workspaceRoot":"/repo"}],"threads":[]}}));

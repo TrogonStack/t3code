@@ -1,4 +1,5 @@
 //! One open file: what is read for it, and its text on screen.
+use super::held::Held;
 use super::markdown::{self, Document};
 use super::native;
 use super::preview::{File, Job, Kind, Shown, Want};
@@ -20,7 +21,7 @@ enum Ask {
 }
 
 #[derive(Clone, Copy)]
-enum Part {
+pub(super) enum Part {
     Entry,
     Text,
     Whole,
@@ -88,11 +89,23 @@ pub(super) struct Viewer {
     refreshing: bool,
     selecting: Option<Rc<native::Text>>,
     pull: pull::Pull,
+    /// Set for a file that does not come from the workspace.
+    pub(super) held: Option<Box<Held>>,
 }
 
 impl Viewer {
     pub(super) fn new(path: String, line: Option<usize>, known: bool, thread: bool) -> Self {
         let kind = Kind::of(&path);
+        Self::of_kind(path, kind, line, known, thread)
+    }
+
+    pub(super) fn of_kind(
+        path: String,
+        kind: Kind,
+        line: Option<usize>,
+        known: bool,
+        thread: bool,
+    ) -> Self {
         let ask = |needed| if needed { Ask::Needed } else { Ask::Done };
         Self {
             kind,
@@ -125,6 +138,7 @@ impl Viewer {
             refreshing: false,
             selecting: None,
             pull: Default::default(),
+            held: None,
         }
     }
 
@@ -159,6 +173,9 @@ impl Viewer {
     }
 
     pub(super) fn reload(&mut self) {
+        if self.held.is_some() {
+            return self.hold_again();
+        }
         self.lost = false;
         self.shown = None;
         self.revision += 1;
@@ -212,6 +229,9 @@ impl Viewer {
     }
 
     pub(super) fn settle(&mut self, place: Option<&Place>, reconnected: bool) {
+        if self.held.is_some() {
+            return;
+        }
         if self.place.as_ref() != place {
             let moved = self.place.is_some();
             self.place = place.cloned();
@@ -237,6 +257,9 @@ impl Viewer {
     }
 
     pub(super) fn disconnected(&mut self) {
+        if self.held.is_some() {
+            return;
+        }
         for ask in [
             &mut self.entry,
             &mut self.read,
@@ -250,7 +273,7 @@ impl Viewer {
         }
     }
 
-    fn part(&self, sequence: u64) -> Option<Part> {
+    pub(super) fn part(&self, sequence: u64) -> Option<Part> {
         let sent = Ask::Sent(sequence);
         if self.entry == sent {
             Some(Part::Entry)
@@ -269,7 +292,7 @@ impl Viewer {
         self.part(sequence).is_some()
     }
 
-    fn next(&self) -> Option<(Part, Operation)> {
+    pub(super) fn next(&self) -> Option<(Part, Operation)> {
         if self.folder {
             return None;
         }
@@ -289,7 +312,7 @@ impl Viewer {
         }
     }
 
-    fn sent(&mut self, part: Part, sequence: u64) {
+    pub(super) fn sent(&mut self, part: Part, sequence: u64) {
         *match part {
             Part::Entry => &mut self.entry,
             Part::Text => &mut self.read,
@@ -297,6 +320,20 @@ impl Viewer {
             Part::Link => &mut self.link,
             Part::File => &mut self.file,
         } = Ask::Sent(sequence);
+    }
+
+    /// The request is over without a reply to show.
+    pub(super) fn settled(&mut self, sequence: u64) {
+        for ask in [&mut self.read, &mut self.link, &mut self.file] {
+            if *ask == Ask::Sent(sequence) {
+                *ask = Ask::Done;
+            }
+        }
+    }
+
+    /// Whether the text on screen is only the start of the file. None without text.
+    pub(super) fn has_text(&self) -> Option<bool> {
+        self.text.as_ref().map(|text| text.truncated)
     }
 
     fn refresh(&mut self) -> bool {
@@ -428,21 +465,29 @@ impl Viewer {
 
     pub(super) fn heading(&self, project: &str) -> (String, String) {
         let name = self.path.rsplit(['/', '\\']).next().unwrap_or(&self.path);
-        let folder = self
-            .path
-            .rfind(['/', '\\'])
-            .map_or("", |end| &self.path[..end]);
-        let subtitle = if absolute(&self.path) {
-            folder.to_owned()
-        } else {
-            [project, folder]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ")
-        };
-        (name.to_owned(), subtitle)
+        (name.to_owned(), place(&self.path, project))
     }
+
+    /// A file of the workspace that turned out to be an archive.
+    pub(super) fn is_workspace_zip(&self) -> bool {
+        self.held.is_none()
+            && self.kind == Kind::Zip
+            && !self.opening()
+            && self.names_folder().is_none()
+    }
+}
+
+/// Where a file of the workspace is, for the line under its name.
+pub(super) fn place(path: &str, project: &str) -> String {
+    let folder = path.rfind(['/', '\\']).map_or("", |end| &path[..end]);
+    if absolute(path) {
+        return folder.to_owned();
+    }
+    [project, folder]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 impl App {
@@ -450,6 +495,7 @@ impl App {
     pub(super) fn read_viewers(&mut self) {
         for index in 0..self.files.stack.len() {
             while let Some(Page::File(viewer)) = self.files.stack.get(index)
+                && viewer.held.is_none()
                 && let Some((part, operation)) = viewer.next()
             {
                 let Some(sequence) = self.ask_workspace(operation, None) else {
@@ -537,7 +583,7 @@ impl App {
             return;
         }
         let at_top = viewer.at_top();
-        let ready = at_top && !viewer.refreshing;
+        let ready = at_top && !viewer.refreshing && viewer.held.is_none();
         if viewer.pull.follow(event, at_top, ready) {
             crate::phone::selection_tick();
             self.refresh_viewer(cx);
@@ -557,17 +603,16 @@ impl App {
         let Some(Page::File(viewer)) = self.files.stack.get_mut(index) else {
             return div().into_any_element();
         };
-        if viewer.kind == Kind::Zip {
-            return div()
-                .id("thread-file")
-                .size_full()
-                .overflow_y_scroll()
-                .pt(top)
-                .px(px(14.))
-                .pb(px(bottom))
-                .child(self.zip_view(cx))
-                .into_any_element();
+        let held = viewer.held.is_some();
+        if held
+            && let Some(Page::File(viewer)) = self.files.stack.get(index)
+            && let Some(view) = self.held_view(viewer, cx)
+        {
+            return view;
         }
+        let Some(Page::File(viewer)) = self.files.stack.get_mut(index) else {
+            return div().into_any_element();
+        };
         if !viewer.reads_text() {
             return self.preview_view(index, top, window, cx);
         }
@@ -613,7 +658,11 @@ impl App {
             .when(truncated, |d| {
                 d.child(self.file_note(
                     Some("Partial file"),
-                    "Preview limited to the first 1 MB of a truncated file.",
+                    if held {
+                        "Preview limited to the first 1 MB. Save or share the file to read it in full."
+                    } else {
+                        "Preview limited to the first 1 MB of a truncated file."
+                    },
                 ))
             })
             .when(partial, |d| {
@@ -655,8 +704,14 @@ impl App {
 
     pub(in crate::app) fn file_items(&self) -> Vec<popup::Item> {
         let Some(Page::File(viewer)) = self.files.stack.last() else {
-            return vec![];
+            return match self.files.stack.last() {
+                Some(Page::Zip(_)) => vec![self.remove_item()],
+                _ => vec![],
+            };
         };
+        if let Some(held) = &viewer.held {
+            return self.held_items(viewer, held);
+        }
         let item = |id: &str, label: &str, icon| popup::Item {
             icon: Some(icon),
             ..popup::Item::choice(id, self.local(label), false)
@@ -727,7 +782,15 @@ impl App {
         items
     }
 
-    pub(in crate::app) fn choose_file(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(in crate::app) fn choose_file(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if id == "file-remove" {
+            return self.remove_held(window, cx);
+        }
         let cwd = self
             .files_place()
             .map(|place| place.worktree.unwrap_or(place.root));
@@ -744,10 +807,11 @@ impl App {
                 self.show_preview(index, cx);
                 None
             }
-            "file-save" | "file-share" | "file-open" => {
+            "file-save" | "file-share" | "file-open" | "file-attach" => {
                 let want = match id {
                     "file-save" => Want::Save,
                     "file-share" => Want::Share,
+                    "file-attach" => Want::Attach,
                     _ => Want::Open,
                 };
                 self.start_file_job(want, cx);
@@ -800,6 +864,14 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The links of an attachment do not lead into the workspace.
+        if self
+            .files
+            .viewer()
+            .is_some_and(|viewer| viewer.held.is_some())
+        {
+            return;
+        }
         let root = self
             .files_place()
             .map(|place| place.worktree.unwrap_or(place.root));
@@ -846,11 +918,12 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let thread = matches!(self.screen, Screen::Thread { .. });
-        let viewer = Viewer::new(path.clone(), line, known, thread);
-        if viewer.kind == Kind::Zip {
-            self.open_zip(path);
-        }
-        self.push_files(Page::File(Box::new(viewer)), window, cx);
+        let page = if known && Kind::of(&path) == Kind::Zip {
+            self.new_zip(zip::Origin::Workspace(path), window, cx)
+        } else {
+            Page::File(Box::new(Viewer::new(path, line, known, thread)))
+        };
+        self.push_files(page, window, cx);
         self.sync_files();
     }
 }
