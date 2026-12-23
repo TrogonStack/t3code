@@ -298,6 +298,21 @@ impl App {
         crate::usage_data::format_clock_time(at, &swipe::zone(), crate::phone::twelve_hour())
     }
 
+    /// Time only for today's messages; older ones lead with the day and month.
+    pub(super) fn sent_label(&self, at: i64, now: i64) -> String {
+        let zone = swipe::zone();
+        let time = self.clock_time(at);
+        let (sent, today) = (zone.local_input_value(at), zone.local_input_value(now));
+        if sent[..10] == today[..10] {
+            return time;
+        }
+        let pattern = crate::phone::day_pattern(sent[..4] != today[..4]);
+        format!(
+            "{} {time}",
+            numeric_day(pattern, &sent[..4], &sent[5..7], &sent[8..10])
+        )
+    }
+
     fn transcript_item(&mut self, index: usize, width: f32, cx: &Context<Self>) -> Div {
         let row = div().px(px(FEED_EDGE));
         let Some(shown) = self.work.rows.get(index) else {
@@ -828,6 +843,25 @@ impl App {
 const FLOAT_ABOVE: f32 = 40.5;
 const HEADER: f32 = 54.;
 
+/// Fills a pattern such as `M/d` or `dd.MM.y` with the parts of an ISO day.
+fn numeric_day(pattern: &str, year: &str, month: &str, day: &str) -> String {
+    let short = |part: &str, len: usize| match len {
+        2 => part.to_owned(),
+        _ => part.trim_start_matches('0').to_owned(),
+    };
+    let letters: Vec<_> = pattern.chars().filter(|c| *c != '\'').collect();
+    letters
+        .chunk_by(|a, b| a == b)
+        .map(|run| match (run[0], run.len()) {
+            ('y', 2) => year[2..].to_owned(),
+            ('y', _) => year.to_owned(),
+            ('M', len) => short(month, len),
+            ('d', len) => short(day, len),
+            _ => run.iter().collect(),
+        })
+        .collect()
+}
+
 pub(super) fn tabular() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
 }
@@ -873,4 +907,21 @@ pub(super) fn meta_button(id: String, label: String, icon: Div) -> gpui::Statefu
         .items_center()
         .justify_center()
         .child(icon)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::numeric_day;
+
+    #[test]
+    fn a_day_reads_in_the_order_of_the_region() {
+        for (pattern, day) in [
+            ("M/d", "3/7"),
+            ("dd.MM.y", "07.03.2025"),
+            ("d/M/yy", "7/3/25"),
+            ("M. d.", "3. 7."),
+        ] {
+            assert_eq!(numeric_day(pattern, "2025", "03", "07"), day);
+        }
+    }
 }

@@ -667,7 +667,7 @@ impl App {
     }
 
     fn thread_items(&self, home: &Environment, query: &str) -> Vec<Item> {
-        use crate::search::{Query, match_threads, order};
+        use crate::search::{Query, Subject, match_threads, order};
         let query = Query::new(query);
         if query.is_empty() {
             return vec![];
@@ -689,7 +689,10 @@ impl App {
             })
             .collect();
         let hits = match_threads(
-            candidates.iter().map(|(_, _, row)| row.subject(None)),
+            candidates.iter().map(|(_, _, row)| Subject {
+                project: None,
+                ..row.subject(None)
+            }),
             &query,
             now_ms(),
         );

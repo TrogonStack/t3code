@@ -359,6 +359,14 @@ pub(super) fn row(shell: &Shell, thread: &Value, child_request: Option<Ask>) -> 
             ran: has_run,
             linked: crate::composer_pull_requests::PullRequest::linked(thread),
             folder: text(thread, "worktreePath").map(str::to_owned),
+            // Agents also post in the user role, so newer servers say what the user wrote.
+            activity_ms: if thread.get("latestUserAuthoredMessageAt").is_some() {
+                at(thread, "latestUserAuthoredMessageAt").or(created_ms)
+            } else {
+                at(thread, "latestUserMessageAt")
+                    .or_else(|| at(thread, "updatedAt"))
+                    .or(created_ms)
+            },
             opens: thread["opens"]["score"].as_f64().and_then(|score| {
                 let opens = &thread["opens"];
                 let scored_ms = at(opens, "scoredAt").or_else(|| at(opens, "openedAt"))?;

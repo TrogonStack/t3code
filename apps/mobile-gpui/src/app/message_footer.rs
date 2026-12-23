@@ -92,7 +92,7 @@ impl App {
     fn sent_at(&self, entry: &Entry, at: i64) -> Div {
         div()
             .debug_selector(|| format!("time-{}", entry.id))
-            .child(self.clock_time(at))
+            .child(self.sent_label(at, now_ms()))
     }
 
     pub(super) fn is_copied(&self, id: &str) -> bool {

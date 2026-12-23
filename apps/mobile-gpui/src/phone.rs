@@ -20,6 +20,7 @@ mod native {
         fn t3_selection_tick();
         fn t3_reduce_motion() -> bool;
         fn t3_twelve_hour() -> bool;
+        fn t3_day_pattern(year: bool) -> *const c_char;
         fn t3_language() -> *const c_char;
     }
     pub(crate) fn reduce_motion() -> bool {
@@ -27,6 +28,19 @@ mod native {
     }
     pub fn twelve_hour() -> bool {
         unsafe { t3_twelve_hour() }
+    }
+    /// The order the phone's region writes a day in, such as `M/d` or `d.M.y`.
+    pub fn day_pattern(year: bool) -> &'static str {
+        static PATTERNS: [std::sync::OnceLock<String>; 2] =
+            [const { std::sync::OnceLock::new() }; 2];
+        PATTERNS[usize::from(year)].get_or_init(|| unsafe {
+            let ptr = t3_day_pattern(year);
+            if ptr.is_null() {
+                super::day_pattern_fallback(year).into()
+            } else {
+                CStr::from_ptr(ptr).to_string_lossy().into_owned()
+            }
+        })
     }
     pub fn language() -> &'static str {
         static LANGUAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -90,6 +104,9 @@ mod native {
     pub fn twelve_hour() -> bool {
         true
     }
+    pub fn day_pattern(year: bool) -> &'static str {
+        super::day_pattern_fallback(year)
+    }
     pub fn language() -> &'static str {
         "en"
     }
@@ -100,3 +117,7 @@ mod native {
     pub fn selection_tick() {}
 }
 pub use native::*;
+
+fn day_pattern_fallback(year: bool) -> &'static str {
+    if year { "M/d/y" } else { "M/d" }
+}

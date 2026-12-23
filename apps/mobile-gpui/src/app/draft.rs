@@ -1574,6 +1574,8 @@ impl App {
             .when(!editing, |d| {
                 d.on_click(cx.listener(|app, event: &gpui::ClickEvent, window, cx| {
                     let Some(id) = app.input.read(cx).reference_at(event.position()) else {
+                        window.focus(&app.input.read(cx).focus_handle(cx), cx);
+                        window.request_virtual_keyboard();
                         return;
                     };
                     if let Some(quote) = crate::quote::Quote::parse(&id) {
