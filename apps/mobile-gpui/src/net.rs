@@ -103,6 +103,8 @@ pub struct Access {
     pub settings_write: bool,
     pub providers_manage: bool,
     pub access_write: bool,
+    pub terminal_read: bool,
+    pub terminal_operate: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -179,6 +181,7 @@ pub enum Command {
     Feed(Box<feed::Request>),
     Media(String, media::Request),
     Review(Box<review::Request>),
+    Terminal(Box<terminal::Request>),
     ThreadPeers {
         epoch: u64,
         reply: Sender<std::collections::HashSet<String>>,
@@ -245,6 +248,7 @@ pub enum Update {
     ModelSettings(model_settings::Reply),
     ThreadAction(thread_actions::Reply),
     ThreadGit(thread_git::News),
+    Terminals(terminal::News),
     GitRead(git_reads::Reply),
     Detail(String, std::sync::Arc<thread_detail::Detail>),
     Pressure(Vec<host_pressure::Culprit>),
@@ -317,6 +321,7 @@ impl Link {
                     Ok(Command::ContextFile(_)|Command::Feed(_)|Command::Media(..))=>{},
                     Ok(Command::ThreadPeers { .. } | Command::Queue(_) | Command::ComposerSearch(_) | Command::ThreadCall(_))=>{},
                     Ok(Command::Review(request)) => request.failed(review::OFFLINE),
+                    Ok(Command::Terminal(request)) => request.failed(review::OFFLINE),
                     Ok(Command::Send {..}) => self.emit(Update::Sent(Err("Connection lost. Check the thread before retrying.".into()))).await,
                     Ok(Command::DraftUploads(_) | Command::GitWatch(_) | Command::Visit(_) | Command::Favicon(_) | Command::Scheduled(_) | Command::RefreshEnvironment {..} | Command::Search {..} | Command::Usage {..} | Command::Limits {..}) => {}
                     Ok(Command::ThreadSetting{..}|Command::ProjectSetting{..}) => self.emit(Update::SettingSaved(false)).await,
@@ -607,6 +612,8 @@ async fn permissions(client: &reqwest::Client, base: &str, token: &str, epoch: u
         settings_write: compose::granted(&session, "settings:write"),
         providers_manage: may_manage_providers(&session),
         access_write: compose::granted(&session, "access:write"),
+        terminal_read: compose::granted(&session, "terminal:read"),
+        terminal_operate: compose::granted(&session, "terminal:operate"),
     }
 }
 
@@ -675,6 +682,7 @@ pub(crate) mod requests;
 pub(crate) mod review;
 pub(crate) mod subagents;
 mod t3_tools;
+pub(crate) mod terminal;
 pub(crate) mod thread_actions;
 pub(crate) mod thread_calls;
 pub(crate) mod thread_detail;
@@ -1232,6 +1240,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mut composer = composer_search::Calls::default();
     let mut inspector = inspect::Calls::new(base);
     let mut reviews = review::Calls::default();
+    let mut terminals = terminal::Calls::default();
     let mut icons = favicons::Calls::new(base);
     let mut clipboard = context_file::Calls::default();
     let mut thread_calls = thread_calls::Calls::new(base, token);
@@ -1310,7 +1319,11 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         if let Some((id, state)) = changed {
             link.emit(Update::Notices(id, state)).await;
         }
-        for frame in frames {
+        let (listing, news) = terminals.drive(&mut rpc, access, want.as_deref());
+        if let Some(news) = news {
+            link.emit(Update::Terminals(news)).await;
+        }
+        for frame in frames.into_iter().chain(listing) {
             if let Err(error) = sink.send(Message::text(frame)).await {
                 return Ended::Stop(error.to_string());
             }
@@ -1424,7 +1437,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             link.emit(Update::Inspect(reply)).await;
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
                         }
-                        for id in reviews.expire(Instant::now()) {
+                        for id in reviews.expire(Instant::now()).into_iter().chain(terminals.expire(Instant::now())) {
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
                         }
                         while let Some((id,reply))=draft_files.expire(Instant::now()) {
@@ -1480,6 +1493,9 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         }
                         Ok(Command::Feed(request)) => {
                             if let Some(frame)=feed.start(&mut rpc,access,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
+                        }
+                        Ok(Command::Terminal(request)) => {
+                            if let Some(frame)=terminals.start(&mut rpc,access,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
                         }
                         Ok(Command::Review(request)) => {
                             if let Some(frame)=reviews.start(&mut rpc,access,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
@@ -1779,7 +1795,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                 if icons.receive(&event) || thread_calls.receive(&event) || notices.receive(&event) { continue; }
                                 if clipboard.receive(&event,base) || feed.receive(&event) {continue;}
                                 if calls.upload.receive(&event,base,link,access.epoch) || calls.edit_upload.receive(&event,base,link,access.epoch){continue;}
-                                if reviews.receive(&event){continue;}
+                                if reviews.receive(&event) || terminals.receive(&event) {continue;}
                                 if let Some(reply)=inspector.receive(&event,&shell){link.emit(Update::Inspect(reply)).await;continue;}
                                 if let Some(reply)=archive.receive(&event,&shell){link.emit(Update::Archive(reply)).await;continue;}
                                 if let Some(reply)=model_settings.receive(&event){link.emit(Update::ModelSettings(reply)).await;continue;}

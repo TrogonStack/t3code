@@ -148,6 +148,12 @@ fn settings_labels() {
         "src/net/composer_search.rs",
         "src/app/mentions.rs",
         "src/app/popup.rs",
+        "src/terminal_session.rs",
+        "src/app/terminal.rs",
+        "src/app/terminal/attach.rs",
+        "src/app/terminal/menu.rs",
+        "src/app/terminal/screen.rs",
+        "src/app/terminal/surface.rs",
         "src/app/message_files.rs",
         "src/app/message_footer.rs",
         "src/app/user_message.rs",
@@ -540,6 +546,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/qr_camera.m");
     println!("cargo:rerun-if-changed=src/file_viewer.m");
     println!("cargo:rerun-if-changed=src/file_media.m");
+    println!("cargo:rerun-if-changed=src/terminal_input.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
         return;
     }
@@ -565,6 +572,7 @@ fn main() {
         .file("src/tab_bar.m")
         .file("src/file_viewer.m")
         .file("src/file_media.m")
+        .file("src/terminal_input.m")
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .compile("t3_qr_camera");

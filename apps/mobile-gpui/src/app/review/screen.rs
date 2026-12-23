@@ -12,7 +12,7 @@ const BAR: f32 = 42.;
 const MOST_RAW: usize = 100_000;
 
 /// Why the page can not ask for a comparison.
-struct Offline {
+pub(in crate::app) struct Offline {
     title: String,
     detail: String,
     connecting: bool,
@@ -108,39 +108,41 @@ impl App {
         if self.review_slot().is_some_and(|slot| slot.source.is_some()) {
             return None;
         }
+        self.offline(
+            env,
+            "The review will load as soon as the environment is ready.",
+            "Reconnect the environment to load the review.",
+        )
+    }
+
+    /// Why a page of the thread cannot load now: `waits` while it connects, `lost` after that.
+    pub(in crate::app) fn offline(
+        &self,
+        env: &Environment,
+        waits: &str,
+        lost: &str,
+    ) -> Option<Offline> {
         let known = !env.rows.is_empty();
         let (title, detail) = match &env.status {
             Status::Connected => return None,
-            Status::Connecting if known => (
-                "Reconnecting to {environment}...",
-                self.local("The review will load as soon as the environment is ready."),
-            ),
-            Status::Connecting => (
-                "Connecting to {environment}...",
-                self.local("The review will load as soon as the environment is ready."),
-            ),
+            Status::Connecting if known => ("Reconnecting to {environment}...", waits),
+            Status::Connecting => ("Connecting to {environment}...", waits),
             Status::Failed(error) if !error.is_empty() => {
-                ("{environment} is unavailable", self.local(error))
+                ("{environment} is unavailable", error.as_str())
             }
-            Status::Failed(_) => (
-                "{environment} is unavailable",
-                self.local("Reconnect the environment to load the review."),
-            ),
-            Status::Idle => (
-                "{environment} is disconnected",
-                self.local("Reconnect the environment to load the review."),
-            ),
+            Status::Failed(_) => ("{environment} is unavailable", lost),
+            Status::Idle => ("{environment} is disconnected", lost),
         };
         Some(Offline {
             title: self
                 .local(title)
                 .replace("{environment}", &draft::machine_name(env)),
-            detail,
+            detail: self.local(detail),
             connecting: matches!(env.status, Status::Connecting),
         })
     }
 
-    fn review_offline_view(&self, offline: Offline, cx: &Context<Self>) -> Div {
+    pub(in crate::app) fn offline_view(&self, offline: Offline, cx: &Context<Self>) -> Div {
         let p = self.review_look().p;
         let sign = if offline.connecting {
             self.spinner(20., p.muted, cx)
@@ -148,7 +150,7 @@ impl App {
             icons::feed("bolt.horizontal.circle", 24., p.muted)
         };
         div()
-            .debug_selector(|| "review-offline".into())
+            .debug_selector(|| "thread-offline".into())
             .size_full()
             .flex()
             .items_center()
@@ -170,7 +172,7 @@ impl App {
                     )
                     .child(text(14., 19., p.muted).child(offline.detail))
                     .child(
-                        button("review-retry", self.local("Retry now"), Tone::Secondary, p)
+                        button("thread-retry", self.local("Retry now"), Tone::Secondary, p)
                             .mt(px(3.5))
                             .on_click(cx.listener(|app, _, _, cx| app.reconnect_thread(cx))),
                     ),
@@ -492,7 +494,7 @@ impl App {
             div()
                 .size_full()
                 .pt(bar)
-                .child(self.review_offline_view(offline, cx))
+                .child(self.offline_view(offline, cx))
                 .into_any_element()
         } else if listed && bands.is_empty() {
             self.review_changes(pull, cx).into_any_element()

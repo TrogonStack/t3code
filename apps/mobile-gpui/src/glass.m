@@ -1,8 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-enum { T3Dock, T3Compose, T3Menu, T3Back, T3Scroll, T3Actions, T3SurfaceCount };
-enum { T3ComposeIcon = 4, T3BackIcon, T3ScrollIcon, T3ActionIcon, T3IconCount = T3ActionIcon + 5 };
+enum { T3Dock, T3Compose, T3Menu, T3Back, T3Scroll, T3Actions, T3Keyboard, T3SurfaceCount };
+enum { T3ComposeIcon = 4, T3BackIcon, T3ScrollIcon, T3ActionIcon, T3KeyboardIcon = T3ActionIcon + 6, T3IconCount };
 enum { T3Viewport = -3, T3Indicator, T3Heading };
 
 @interface T3Glass : NSObject {
@@ -111,15 +111,16 @@ void t3_glass_icon(void *host, int icon, uint32_t tint, float x, float y, float 
         @"text.bubble", @"arrow.triangle.branch", @"chart.bar.xaxis", @"gearshape", @"square.and.pencil",
         @"chevron.left", @"chevron.down",
         @"point.topleft.down.curvedto.point.bottomright.up", @"desktopcomputer", @"folder", @"person.2",
-        @"ellipsis"
+        @"ellipsis", @"terminal", @"keyboard"
     };
     static NSString *const fallback[] = {
         @"message", @"folder", @"chart.bar", @"gear", @"pencil", @"chevron.backward", @"chevron.down",
-        @"arrow.triangle.branch", @"display", @"folder", @"person", @"ellipsis"
+        @"arrow.triangle.branch", @"display", @"folder", @"person", @"ellipsis", @"chevron.right", @"keyboard"
     };
     T3Glass *g = glass(host);
     if (!g || icon < 0 || icon >= T3IconCount) return;
-    UIVisualEffectView *surface = g->surfaces[icon >= T3ActionIcon ? T3Actions
+    UIVisualEffectView *surface = g->surfaces[icon == T3KeyboardIcon ? T3Keyboard
+                                              : icon >= T3ActionIcon ? T3Actions
                                               : icon == T3ComposeIcon ? T3Compose
                                               : icon == T3BackIcon ? T3Back
                                               : icon == T3ScrollIcon ? T3Scroll : T3Dock];

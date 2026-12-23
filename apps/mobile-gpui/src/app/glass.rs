@@ -40,6 +40,10 @@ pub(super) enum Layer {
         index: i32,
         tint: u32,
     },
+    Keyboard {
+        light: bool,
+        tint: u32,
+    },
     Menu {
         light: bool,
     },
@@ -249,6 +253,10 @@ pub(super) mod native {
                 Layer::Actions { light } => t3_glass_surface(host, 5, x, y, w, h, light),
                 Layer::ActionIcon { index, tint } => {
                     t3_glass_icon(host, 7 + index, tint, x, y, w, h, 0., false);
+                }
+                Layer::Keyboard { light, tint } => {
+                    t3_glass_surface(host, 6, x, y, w, h, light);
+                    t3_glass_icon(host, 13, tint, x, y, w, h, 0., false);
                 }
                 Layer::Menu { light } => t3_glass_surface(host, 2, x, y, w, h, light),
                 Layer::Heading(text) => label(-1, text, false),

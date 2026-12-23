@@ -25,13 +25,14 @@ pub(super) enum Kind {
     GitBranches,
     PullRequests,
     Comment,
+    TerminalOutput,
 }
 
 impl Kind {
     /// The part of the screen under the status bar that the sheet asks for.
     fn detent(self) -> f32 {
         match self {
-            Self::Goal => 0.5,
+            Self::Goal | Self::TerminalOutput => 0.5,
             Self::GitConfirm | Self::GitBranches | Self::PullRequests | Self::Comment => 0.55,
             Self::Agents | Self::GitOverview => 0.6,
             Self::GitCommit => 0.8,
@@ -255,6 +256,7 @@ impl App {
         }
         self.open_thread.git.target = None;
         self.review.comment = None;
+        self.terminal.forget_output();
         self.follow_git();
     }
 
@@ -377,6 +379,7 @@ impl App {
                 "Linked change requests",
             ])),
             Kind::Comment => self.local("Add Comment"),
+            Kind::TerminalOutput => self.local("Terminal output"),
             Kind::GitOverview | Kind::GitCommit => String::new(),
         })
     }
@@ -413,7 +416,9 @@ impl App {
             (title.clone(), String::new())
         };
         let label = match kind {
-            Kind::Goal => self.local("Close {title}").replace("{title}", &title),
+            Kind::Goal | Kind::TerminalOutput => {
+                self.local("Close {title}").replace("{title}", &title)
+            }
             Kind::GitCommit => self.local("Cancel commit"),
             _ => self.local("Close"),
         };
@@ -431,7 +436,9 @@ impl App {
                 .inset_0(),
             )
             .child(match kind {
-                Kind::Goal | Kind::Agents | Kind::GitOverview => close.right(px(fit(19.3))),
+                Kind::Goal | Kind::Agents | Kind::GitOverview | Kind::TerminalOutput => {
+                    close.right(px(fit(19.3)))
+                }
                 _ => close.left(px(fit(19.3))),
             });
         let header = match kind {
@@ -455,10 +462,11 @@ impl App {
             Kind::GitBranches => self.branches_body(cx).into_any_element(),
             Kind::PullRequests => self.requests_body(cx).into_any_element(),
             Kind::Comment => self.comment_body(behind + 7., window, cx),
+            Kind::TerminalOutput => self.terminal_output_body(below.into(), &sheet.scroll, cx),
         };
         let body: Stateful<Div> = div().id("thread-sheet-body").flex_1().min_h_0();
         let body = body
-            .when(kind != Kind::Comment, |d| {
+            .when(!matches!(kind, Kind::Comment | Kind::TerminalOutput), |d| {
                 d.overflow_y_scroll()
                     .restrict_scroll_to_axis()
                     .track_scroll(&sheet.scroll)

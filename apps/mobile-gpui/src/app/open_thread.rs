@@ -44,6 +44,7 @@ impl App {
             let goal = detail.facts.goal.is_some();
             self.open_thread.detail = Some(detail);
             self.sync_files();
+            self.sync_terminal(cx);
             if !goal && self.shows_thread_sheet(thread_sheet::Kind::Goal) {
                 self.open_thread.sheet = None;
             }

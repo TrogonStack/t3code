@@ -35,6 +35,8 @@ pub(super) enum Kind {
     Row(Owner, String),
     /// How fast a reply is read aloud.
     Speed,
+    Terminal,
+    TerminalOptions,
 }
 
 #[derive(Default)]
@@ -119,6 +121,8 @@ impl App {
             Kind::FileMedia => return self.media_items(),
             Kind::Row(owner, id) => return self.row_items(*owner, id),
             Kind::Speed => return self.speed_items(),
+            Kind::Terminal => return self.terminal_menu(),
+            Kind::TerminalOptions => return self.terminal_options(),
             _ => {}
         }
         if !matches!(self.screen, Screen::Thread { .. }) || self.pending.is_some() {
@@ -210,7 +214,9 @@ impl App {
             | Kind::FileActions
             | Kind::FileMedia
             | Kind::Row(..)
-            | Kind::Speed => {
+            | Kind::Speed
+            | Kind::Terminal
+            | Kind::TerminalOptions => {
                 vec![]
             }
             Kind::Link(target) => self.link_items(target),
@@ -233,6 +239,8 @@ impl App {
             Kind::PullRequest(link) => self.request_title(link),
             Kind::FileActions => Some(self.local("File actions")),
             Kind::Speed => Some(self.local("Playback speed")),
+            Kind::Terminal => Some(self.local("Terminal")),
+            Kind::TerminalOptions => Some(self.local("Terminal options")),
             Kind::ModelFilters => Some(self.local("Model filters")),
             Kind::Link(target) => Some(self.link_title(target)).filter(|title| !title.is_empty()),
             Kind::Review => Some(self.local("Select diff")),
@@ -343,6 +351,7 @@ impl App {
             Kind::Speed => self.choose_speed(id, cx),
             Kind::FileActions | Kind::FileMedia => self.choose_file(id, cx),
             Kind::Row(owner, thread) => self.choose_row(owner, thread, id, window, cx),
+            Kind::Terminal | Kind::TerminalOptions => self.choose_terminal(id, window, cx),
             Kind::ModelFilters if id == "provider" => {
                 self.open_popup(Kind::ModelProviders, popup.anchor, window, cx)
             }

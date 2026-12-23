@@ -491,6 +491,27 @@ impl Preferences {
     pub(super) fn code_size(&self) -> f32 {
         Size::Code.value(self)
     }
+    pub(super) fn terminal_size(&self) -> f32 {
+        Size::Terminal.value(self)
+    }
+    /// The terminal size `steps` away, within the sizes the setting offers.
+    pub(super) fn terminal_size_after(&self, steps: f32) -> f32 {
+        let (min, max, step) = Size::Terminal.range();
+        (self.terminal_size() + steps * step).clamp(min, max)
+    }
+    pub(super) fn set_terminal_size(&mut self, size: f32) {
+        Size::Terminal.set(self, size);
+    }
+    pub(super) fn terminal_cursor(&self) -> u32 {
+        let light = self.is_light();
+        let theme = if light { self.light } else { self.dark };
+        match (theme, light) {
+            (Theme::Code, true) => 0x26384e,
+            (Theme::Code, false) => 0xb4cbff,
+            (Theme::Chat, _) => 0xdb2777,
+            _ => self.palette().orb,
+        }
+    }
     pub(super) fn wrap_code(&self) -> bool {
         self.word_break
     }

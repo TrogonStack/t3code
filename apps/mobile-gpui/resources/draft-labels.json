@@ -1342,5 +1342,41 @@
     "pl": "{name} nie mógł wygenerować mowy. Spróbuj później.",
     "ru": "{name}: не удалось создать речь. Повторите попытку позже.",
     "sv": "{name} kunde inte generera tal. Försök igen senare."
+  },
+  "Select Text": {
+    "es": "Seleccionar texto",
+    "zh": "选择文本",
+    "pt-BR": "Selecionar texto",
+    "fr": "Sélectionner le texte",
+    "de": "Text auswählen",
+    "ja": "テキストを選択",
+    "ko": "텍스트 선택",
+    "pl": "Zaznacz tekst",
+    "ru": "Выбрать текст",
+    "sv": "Markera text"
+  },
+  "Terminal text": {
+    "es": "Texto de la terminal",
+    "zh": "终端文本",
+    "pt-BR": "Texto do terminal",
+    "fr": "Texte du terminal",
+    "de": "Terminaltext",
+    "ja": "ターミナルのテキスト",
+    "ko": "터미널 텍스트",
+    "pl": "Tekst terminala",
+    "ru": "Текст терминала",
+    "sv": "Terminaltext"
+  },
+  "Copy All": {
+    "es": "Copiar todo",
+    "zh": "全部复制",
+    "pt-BR": "Copiar tudo",
+    "fr": "Tout copier",
+    "de": "Alles kopieren",
+    "ja": "すべてコピー",
+    "ko": "모두 복사",
+    "pl": "Kopiuj wszystko",
+    "ru": "Скопировать всё",
+    "sv": "Kopiera allt"
   }
 }

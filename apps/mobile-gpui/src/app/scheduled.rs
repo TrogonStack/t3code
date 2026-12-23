@@ -1192,6 +1192,7 @@ mod tests {
                     tracks_folders: false,
                     tracked_folders: 0,
                     auto_selectable: true,
+                    scripts: Vec::new(),
                     id: "p".into(),
                     title: "Application build and deployment tools for the mobile release team"
                         .into(),

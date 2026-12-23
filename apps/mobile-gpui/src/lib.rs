@@ -18,6 +18,12 @@ mod rpc;
 #[path = "../../desktop-gpui/src/slow_request_tracker.rs"]
 #[allow(dead_code)]
 mod slow_request_tracker;
+#[path = "../../desktop-gpui/src/terminal.rs"]
+#[allow(dead_code)]
+mod terminal;
+#[path = "../../desktop-gpui/src/terminal_screen.rs"]
+#[allow(dead_code)]
+mod terminal_screen;
 #[path = "../../desktop-gpui/src/thread.rs"]
 #[allow(dead_code)]
 mod thread;
@@ -60,6 +66,7 @@ mod search;
 mod shell_model;
 mod skills;
 mod snooze;
+mod terminal_session;
 mod thread_controls;
 mod thread_features;
 use shell_model as shell;
