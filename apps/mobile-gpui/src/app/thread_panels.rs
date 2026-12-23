@@ -471,7 +471,7 @@ impl App {
     }
 
     /// Keeps an elapsed time inside this element's parent moving while it is on screen.
-    fn ticking(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn ticking(&self, cx: &Context<Self>) -> Div {
         let painted = self.pulse(true, cx);
         div().absolute().inset_0().child(
             gpui::canvas(

@@ -499,6 +499,7 @@ impl App {
             .when(native_tabs, |d| d.child(self.native_tab_bar().element()))
             .child(glass::Layer::End.element())
             .child(super::artifact::end_frame())
+            .children(self.clips.end_frame())
             .map(|d| {
                 if sliding {
                     d.child(
@@ -518,6 +519,7 @@ impl App {
                     d
                 }
             })
+            .children(self.saved_toast())
             .when(covered, |d| {
                 d.child(
                     div()

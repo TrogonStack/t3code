@@ -317,6 +317,7 @@ impl App {
                 rows.push(self.guest_message(&name, message, width, cx));
             }
         }
+        rows.extend(self.pending_handoff(cx));
         let lines = self.status_lines();
         rows.extend(lines.into_iter().map(|line| self.status_line(line, cx)));
         rows.extend(self.missing_workspace(cx));

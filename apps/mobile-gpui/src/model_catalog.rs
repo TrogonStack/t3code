@@ -9,6 +9,7 @@ mod names;
 mod notice;
 pub mod options;
 
+pub use names::short as short_name;
 pub use notice::Updates;
 pub use options::Descriptor;
 

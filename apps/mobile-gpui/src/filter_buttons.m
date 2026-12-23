@@ -449,7 +449,8 @@ bool t3_present_menu(void *host, float x, float y, float w, float h, bool light,
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];
         id menu = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         if (![menu isKindOfClass:NSDictionary.class]) return false;
-        NSArray *rows = menu[@"rows"];
+        id rows = menu[@"rows"];
+        if (![rows isKindOfClass:NSArray.class]) return false;
         T3PopupButton *old = objc_getAssociatedObject(view, &popupKey);
         old.presentation++;
         [old removeFromSuperview];
@@ -458,7 +459,7 @@ bool t3_present_menu(void *host, float x, float y, float w, float h, bool light,
         button.accessibilityElementsHidden = YES;
         objc_setAssociatedObject(view, &popupKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [view addSubview:button];
-        button.menu = [UIMenu menuWithTitle:menu[@"heading"] children:[button actions:rows slot:T3PopupSlot]];
+        button.menu = [UIMenu menuWithTitle:menu[@"title"] ?: @"" children:[button actions:rows slot:T3PopupSlot]];
         button.showsMenuAsPrimaryAction = YES;
         dispatch_async(dispatch_get_main_queue(), ^{ [button performPrimaryAction]; });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{

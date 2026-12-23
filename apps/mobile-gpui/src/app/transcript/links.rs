@@ -51,11 +51,12 @@ pub(super) struct Mark {
 
 #[derive(Clone)]
 pub(super) struct File {
+    pub path: String,
     pub label: String,
     pub icon: &'static str,
 }
 
-fn decode(text: &str) -> String {
+pub(super) fn decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -161,6 +162,7 @@ pub(super) fn file(destination: &str) -> Option<File> {
         _ => name.to_owned(),
     };
     Some(File {
+        path: bare.to_owned(),
         label,
         icon: icon(name),
     })

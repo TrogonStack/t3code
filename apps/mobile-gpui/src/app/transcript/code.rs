@@ -1,5 +1,10 @@
 use super::{HAIRLINE, Look};
-use crate::app::{App, appearance::tint, draft::syntax::Source};
+use crate::app::{
+    App,
+    appearance::tint,
+    draft::syntax::Source,
+    link_menu::{Target, on_hold_first},
+};
 use gpui::{ClipboardItem, Context, Div, SharedString, Stateful, div, prelude::*, px, rgb};
 use std::{cell::Cell, rc::Rc};
 
@@ -90,9 +95,13 @@ pub(super) fn view(
                 .syntax
                 .fence(&fence.language, fence.source.clone(), look.light, cx),
         );
-    div()
+    let held = Target::Code {
+        language: fence.language.clone(),
+        source: fence.source.clone(),
+    };
+    let owner = cx.weak_entity();
+    let block = div()
         .min_w_0()
-        .relative()
         .rounded(px(8.))
         .border(px(HAIRLINE))
         .border_color(look.border)
@@ -161,7 +170,12 @@ pub(super) fn view(
                 .overflow_x_scroll()
                 .child(code.pt(px(PADDING / 2.)))
                 .into_any_element()
-        })
+        });
+    on_hold_first(block, move |bounds, window, cx| {
+        owner
+            .update(cx, |app, cx| app.hold(held.clone(), bounds, window, cx))
+            .unwrap_or(false)
+    })
 }
 
 #[cfg(test)]

@@ -86,6 +86,19 @@ impl Calls {
                     .insert(key, (request, Instant::now() + Duration::from_secs(20)));
                 Some(frame)
             }
+            media::Request::Asset {
+                epoch,
+                ref thread,
+                ref asset,
+                picture,
+                ..
+            } => {
+                let (key, frame) =
+                    media::Request::asset_frame(rpc, access, epoch, thread, asset, picture)?;
+                self.pending
+                    .insert(key, (request, Instant::now() + Duration::from_secs(20)));
+                Some(frame)
+            }
             media::Request::Item {
                 epoch,
                 ref thread,
@@ -136,6 +149,18 @@ impl Calls {
                             && let Some(file) = download(req.record, url).await
                         {
                             let _ = req.reply.try_send(file);
+                        }
+                    }
+                    media::Request::Asset {
+                        asset,
+                        picture,
+                        reply,
+                        ..
+                    } => {
+                        if !reply.is_closed()
+                            && let Some(file) = media::asset(url, &asset, picture).await
+                        {
+                            let _ = reply.try_send(file);
                         }
                     }
                     media::Request::Html { reply, .. } => {

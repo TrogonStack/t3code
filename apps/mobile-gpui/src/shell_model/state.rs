@@ -127,6 +127,54 @@ pub(super) fn child_requests(threads: &HashMap<String, Value>) -> HashMap<&str, 
     requests
 }
 
+/// Where each thread's subagents work when that is not where the thread itself works.
+pub(super) fn elsewhere(shell: &Shell) -> HashMap<&str, Vec<Elsewhere>> {
+    let mut found: HashMap<&str, Vec<Elsewhere>> = HashMap::new();
+    let agents = shell
+        .threads
+        .values()
+        .filter(|thread| thread["lineage"]["relationshipToParent"] == "subagent");
+    for thread in agents {
+        let Some((parent, agent)) = text(&thread["lineage"], "parentThreadId")
+            .and_then(|id| shell.threads.get(id))
+            .zip(text(thread, "id"))
+        else {
+            continue;
+        };
+        let project = |thread: &Value| shell.projects.get(text(thread, "projectId")?);
+        let root = |thread: &Value| {
+            text(thread, "worktreePath")
+                .map(str::to_owned)
+                .or_else(|| Some(project(thread)?.root.clone()))
+                .filter(|root| !root.is_empty())
+        };
+        let mut places = Vec::new();
+        if thread["projectId"] != parent["projectId"]
+            && let Some(project) = project(thread)
+        {
+            places.push(Place::Project(project.title.clone()));
+        }
+        if let (Some(from), Some(to)) = (root(parent), root(thread))
+            && from != to
+        {
+            let folder = || to.rsplit(['/', '\\']).find(|name| !name.is_empty());
+            let folder = || folder().unwrap_or(&to).to_owned();
+            places.push(match text(thread, "branch") {
+                Some(branch) => Place::Branch(branch.into()),
+                None if present(thread, "worktreePath") => Place::Worktree(folder()),
+                None => Place::Workspace(folder()),
+            });
+        }
+        if let Some(parent) = text(parent, "id").filter(|_| !places.is_empty()) {
+            found.entry(parent).or_default().push(Elsewhere {
+                agent: agent.into(),
+                places,
+            });
+        }
+    }
+    found
+}
+
 pub(crate) fn at(row: &Value, key: &str) -> Option<i64> {
     text(row, key).and_then(timestamp_ms)
 }
@@ -342,6 +390,7 @@ pub(super) fn row(shell: &Shell, thread: &Value, child_request: Option<Ask>) -> 
         provider_history,
         branch: text(thread, "branch").map(str::to_owned),
         is_worktree: present(thread, "worktreePath"),
+        elsewhere: Vec::new(),
         pull_request: PullRequestBadge::read(thread),
         issues: thread["issues"].as_array().map_or(0, Vec::len),
         first_issue: text(&thread["issues"][0], "displayKey").map(str::to_owned),

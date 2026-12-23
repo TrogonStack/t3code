@@ -166,13 +166,14 @@ fn hidden_items_and_question_answers() {
             {"id":"q1","question":"Which?","options":[{"label":"Yes","value":"y"}]},
             {"id":"q2","question":"Why?"}],
             "questionAnswer":{"answers":{"q1":["y","other"],"q2":{"answers":["so\nit works"]}},
-                "attachmentsByQuestionId":{"q2":[{"name":"a.png"}]}}}),
+                "attachmentsByQuestionId":{"q2":[{"id":"f1","type":"image","name":"a.png",
+                    "mimeType":"image/png","sizeBytes":9}]}}}),
         "completed",
     );
     assert_eq!(a.label, "Input requested");
     assert_eq!(a.preview, "Yes, other · so it works");
     assert_eq!(a.answers.len(), 2);
-    assert_eq!(a.answers[1].files, ["a.png"]);
+    assert_eq!(a.answers[1].files[0].name, "a.png");
 }
 
 #[test]
@@ -196,4 +197,57 @@ fn outputs_read_as_text() {
             {"fileName":"a","line":1,"preview":"x"},{"fileName":"b","line":2,"column":3,"preview":"y"},{"fileName":"a","line":4,"preview":"z"}]})),
         "a\n1: x\n4: z\n\nb\n2:3: y"
     );
+}
+
+#[test]
+fn a_thread_read_links_the_thread_it_answered_with() {
+    let item = |input: Value, output: Value| {
+        read(
+            json!({"type":"dynamic_tool","toolName":"mcp__t3-code__t3_thread_read","input":input,"output":output}),
+            "completed",
+        )
+        .link
+    };
+    let answer = json!({"thread":{"threadId":"t","title":"Fix login",
+        "link":"[Fix login](<https://app.t3.codes/threads/mini/t>)"}});
+    let link = |environment: Option<&str>, title: &str| {
+        Some(Link {
+            environment: environment.map(str::to_owned),
+            thread: "t".into(),
+            title: title.into(),
+            whole: false,
+        })
+    };
+    let written = json!({"content":[{"type":"text","text":answer.to_string()}]});
+    assert_eq!(
+        item(json!({"threadId":"t"}), written),
+        link(Some("mini"), "Fix login")
+    );
+    // The answer is about the thread of another machine, so its title does not count.
+    assert_eq!(
+        item(json!({"threadId":"t","environmentId":"studio"}), answer),
+        link(Some("studio"), "")
+    );
+    assert_eq!(item(json!({}), json!({"isError":true})), None);
+}
+
+#[test]
+fn only_paths_the_server_can_serve_are_pictures() {
+    for path in [
+        "/a/b.PNG",
+        "shots/b.webp",
+        " file:///a/b.svg ",
+        "C:\\shots\\b.jpg",
+    ] {
+        assert_eq!(picture(path), Some(path.trim()));
+    }
+    for path in [
+        "https://a.dev/b.png",
+        "/a/b.txt",
+        "data://b.png",
+        "a\nb.png",
+        "",
+    ] {
+        assert_eq!(picture(path), None);
+    }
 }

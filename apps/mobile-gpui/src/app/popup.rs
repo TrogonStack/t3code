@@ -23,6 +23,7 @@ pub(super) enum Kind {
     ModelProviders,
     Git,
     SideChat(String),
+    Link(super::link_menu::Target),
 }
 
 #[derive(Default)]
@@ -178,6 +179,7 @@ impl App {
                 items
             }
             Kind::ModelFilters | Kind::ModelProviders => vec![],
+            Kind::Link(target) => self.link_items(target),
             Kind::Git => self.git_items(),
             Kind::SideChat(_) => vec![Item {
                 id: "delete-side-chat".into(),
@@ -193,6 +195,7 @@ impl App {
         match kind {
             Kind::Git => Some(self.local("Git controls")),
             Kind::ModelFilters => Some(self.local("Model filters")),
+            Kind::Link(target) => Some(self.link_title(target)).filter(|title| !title.is_empty()),
             _ => None,
         }
     }
@@ -208,8 +211,8 @@ impl App {
         if items.is_empty() {
             return;
         }
-        let heading = self.popup_title(&kind).unwrap_or_default();
-        let native = self.present_native(&heading, &items, anchor, window);
+        let title = self.popup_title(&kind).unwrap_or_default();
+        let native = self.present_native(&title, &items, anchor, window);
         if !native {
             window.dismiss_virtual_keyboard();
             window.blur(cx);
@@ -225,7 +228,7 @@ impl App {
     #[cfg(all(target_os = "ios", not(test)))]
     fn present_native(
         &self,
-        heading: &str,
+        title: &str,
         items: &[Item],
         anchor: Bounds<Pixels>,
         window: &Window,
@@ -235,7 +238,7 @@ impl App {
             window,
             anchor,
             self.settings.prefs.appearance.is_light(),
-            serde_json::json!({ "heading": heading, "rows": rows }).to_string(),
+            serde_json::json!({ "title": title, "rows": rows }).to_string(),
         )
     }
 
@@ -279,6 +282,7 @@ impl App {
                 }
             }
             Kind::Send => self.send(id == "send-queue", window, cx),
+            Kind::Link(target) => self.choose_link(target, id, window, cx),
             Kind::Queued(run) => match id {
                 "queued-send" => self.send_queued(&run, window, cx),
                 "queued-edit" => self.edit_queued(&run, window, cx),
@@ -355,7 +359,6 @@ impl App {
             self.popup = None;
             return None;
         }
-        let title = self.popup_title(&kind);
         let popup = self.popup.as_ref().filter(|popup| !popup.native)?;
         let p = self.settings.prefs.appearance.palette();
         let view = window.viewport_size();
@@ -397,6 +400,15 @@ impl App {
                     )
                 })
         };
+        let title = self.popup_title(&kind).map(|title| {
+            div()
+                .px(px(16.))
+                .py(px(6.))
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(rgb(p.muted))
+                .child(title)
+        });
         let mut rows: Vec<_> = items.into_iter().map(row).collect();
         if up {
             rows.reverse();
@@ -449,15 +461,7 @@ impl App {
                         }])
                         .text_size(px(16.))
                         .line_height(px(21.))
-                        .children(title.map(|title| {
-                            div()
-                                .px(px(16.))
-                                .py(px(6.))
-                                .text_size(px(13.))
-                                .line_height(px(18.))
-                                .text_color(rgb(p.muted))
-                                .child(title)
-                        }))
+                        .children(title)
                         .children(rows),
                 ),
         )

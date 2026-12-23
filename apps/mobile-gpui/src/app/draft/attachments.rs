@@ -84,8 +84,9 @@ pub(in crate::app) mod media {
     pub(in crate::app) fn share(_: &Window, _: &Picked) -> bool {
         false
     }
-    pub(in crate::app) async fn thumbnail(_: &Picked, _: f32) -> Option<gpui::Image> {
-        None
+    pub(in crate::app) async fn thumbnail(file: &Picked, _: f32) -> Option<gpui::Image> {
+        let bytes = std::fs::read(&file.path).ok()?;
+        (file.mime == "image/png").then(|| gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
     }
 }
 

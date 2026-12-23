@@ -14,8 +14,22 @@ use std::{
 };
 
 pub(super) mod agents;
+mod ask_text;
+mod automation;
 mod detail;
+mod dividers;
+mod images;
+mod links;
+mod logos;
+mod opening;
+mod plan;
+mod setup;
 mod shimmer;
+mod sign_in;
+mod stream;
+mod terminal;
+
+pub(super) use sign_in::State as SignIns;
 
 pub(super) const ROW: f32 = 28.;
 const ICON: f32 = 21.;
@@ -30,10 +44,11 @@ const EDGE: f32 = 12.;
 pub(super) struct State {
     source: Option<Vec<Entry>>,
     pub(super) rows: Vec<Shown>,
-    open: HashSet<String>,
+    pub(super) open: HashSet<String>,
     /// The user messages long enough to fold, with what their height was measured for.
     pub(super) tall: HashMap<String, ((usize, u32, u32), bool)>,
     outputs: HashMap<String, Output>,
+    thoughts: HashMap<SharedString, gpui::ScrollHandle>,
     code: HashMap<String, Rc<draft::syntax::Source>>,
     latest: Option<(String, bool)>,
     since: Option<i64>,
@@ -41,6 +56,11 @@ pub(super) struct State {
     /// How much of the list's top and bottom the header and the composer cover.
     pub(super) insets: Rc<Cell<(f32, f32)>>,
     shimmer: shimmer::Ticker,
+    setup: setup::State,
+    automation: automation::State,
+    opening: opening::State,
+    plans: plan::State,
+    streams: HashMap<String, stream::Stream>,
 }
 
 impl State {
@@ -124,7 +144,7 @@ impl App {
 
     /// When the work under way started. Kept once known, so that the clock never jumps back.
     fn work_started(&self) -> Option<i64> {
-        if !self.running_turn() {
+        if !self.running_turn() || self.setup_holds_turn() {
             return None;
         }
         self.queue
@@ -150,21 +170,24 @@ impl App {
     }
 
     pub(super) fn refresh_feed(&mut self) {
+        self.follow_latest_run();
+        self.work.since = self.work_started();
         let Some(entries) = self.work.source.take() else {
             return;
         };
-        self.follow_latest_run();
-        self.work.since = self.work_started();
-        let rows = feed::present(&feed::Source {
+        let mut rows = feed::present(&feed::Source {
             entries: &entries,
             extras: &self.media.rows,
             runs: &self.media.runs,
+            agents: &self.media.agents,
+            providers: self.providers(),
             tools: self.settings.prefs.appearance.tools,
             open: &self.work.open,
             since: self.work.since,
             say: &|text| self.local(text),
             count: &|text, n| self.local_count(text, n),
         });
+        self.place_setup(&entries, &mut rows);
         self.work.source = Some(entries);
         self.set_rows(rows);
     }
@@ -211,6 +234,8 @@ impl App {
             self.work.open.insert(key.to_owned());
         }
         self.refresh_feed();
+        self.follow_outputs(cx);
+        self.fetch_thoughts(Some(row), cx);
         self.remeasure_row(row);
         if let Some(place) = place {
             self.put_row(row, place);
@@ -268,6 +293,7 @@ impl App {
             Row::Group {
                 key,
                 symbol,
+                logo,
                 label,
                 shimmer,
                 failed,
@@ -279,13 +305,12 @@ impl App {
                 } else {
                     label.clone()
                 };
+                let icon = crate::icons::feed(symbol, 14., p.tertiary);
+                let icon = self.logo_or(logo.as_ref(), icon, cx);
                 let content = if shimmer {
-                    self.shimmering(symbol, &label, cx)
+                    self.shimmering(icon, &label, cx)
                 } else {
-                    icon_and_label(
-                        crate::icons::feed(symbol, 14., p.tertiary),
-                        div().child(label),
-                    )
+                    icon_and_label(icon, div().child(label))
                 };
                 let head = self
                     .pressable(format!("work-{key}"), spoken, cx)
@@ -349,19 +374,96 @@ impl App {
                 let label = item.activity.label.clone();
                 self.step(&item, &label, false, &id, width, cx).mb(px(gap))
             }
-            Row::Divider(item) => self.divider(&item).mb(px(10.5)),
+            Row::Plan(item) => self.plan_card(&item, &id, width, cx).mb(px(10.5)),
+            Row::Images(images) => self.images_row(&id, images, width, cx).mb(px(7.)),
+            Row::Mark(mark) => self.mark(&id, mark, cx).mb(px(10.5)),
+            Row::Setup(look) => self.setup_row(&look, cx),
             Row::Agents(items) => self.agents(&id, items, cx).mb(px(3.5)),
-            Row::Thinking(label) => div()
-                .min_h(px(ROW))
-                .px(px(INSET))
-                .flex()
-                .items_center()
-                .text_size(px(LABEL.0))
-                .line_height(px(LABEL.1))
-                .text_color(rgb(p.muted))
-                .debug_selector(|| "thinking".into())
-                .child(self.shimmering("brain", &label, cx)),
+            Row::Thinking(label) => self.thinking(&label, cx),
         })
+    }
+
+    fn thinking(&self, label: &str, cx: &Context<Self>) -> Div {
+        let p = self.settings.prefs.appearance.palette();
+        div()
+            .min_h(px(ROW))
+            .px(px(INSET))
+            .flex()
+            .items_center()
+            .text_size(px(LABEL.0))
+            .line_height(px(LABEL.1))
+            .text_color(rgb(p.muted))
+            .debug_selector(|| "thinking".into())
+            .child(self.shimmering(crate::icons::feed("brain", 14., p.tertiary), label, cx))
+    }
+
+    /// The rows that a turn will fill, while the message that starts it is on its way.
+    pub(super) fn pending_turn(&self, cx: &Context<Self>) -> Option<Div> {
+        let working = self.work.rows.iter().any(|shown| {
+            matches!(
+                shown.row,
+                Row::Fold { since: Some(_), .. } | Row::Thinking(_)
+            )
+        });
+        (!working).then(|| {
+            let fold = self.fold_line().debug_selector(|| "pending-fold".into());
+            div()
+                .child(fold.mb(px(3.5)).child(self.local("Pending")))
+                .child(self.thinking(&self.local("Sending…"), cx))
+        })
+    }
+
+    fn fold_line(&self) -> Div {
+        let p = self.settings.prefs.appearance.palette();
+        div()
+            .min_h(px(39.5))
+            .w_full()
+            .px(px(7.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .border_b(px(1.))
+            .border_color(tint(p.line, 0.7))
+            .text_size(px(LABEL.0))
+            .line_height(px(LABEL.1))
+            .font_weight(crate::MEDIUM)
+            .font_features(conversation::tabular())
+            .text_color(rgb(p.muted))
+    }
+
+    /// A rounded button with a word on it, which does nothing while `busy`.
+    pub(in crate::app) fn text_button(
+        &self,
+        id: &str,
+        symbol: Option<&'static str>,
+        label: &str,
+        busy: bool,
+    ) -> gpui::Stateful<Div> {
+        let p = self.settings.prefs.appearance.palette();
+        let color = if busy { p.muted } else { p.text };
+        let label = self.local(label);
+        let id = id.to_owned();
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id)
+            .role(gpui::Role::Button)
+            .aria_label(label.clone())
+            .flex_none()
+            .min_h(px(44.))
+            .px(px(21.))
+            .rounded_full()
+            .bg(rgb(if busy { p.subtle_strong } else { p.subtle }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(7.))
+            .text_size(px(16.))
+            .line_height(px(23.))
+            .font_weight(crate::MEDIUM)
+            .text_color(rgb(color))
+            .children(symbol.map(|symbol| crate::icons::feed(symbol, 18., color)))
+            .child(label)
+            .when(!busy, |d| d.active(|d| d.opacity(0.7)))
     }
 
     fn failed_call(&self, preview: &str) -> String {
@@ -399,20 +501,7 @@ impl App {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.settings.prefs.appearance.palette();
-        let line = div()
-            .min_h(px(39.5))
-            .w_full()
-            .px(px(7.))
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .border_b(px(1.))
-            .border_color(tint(p.line, 0.7))
-            .text_size(px(LABEL.0))
-            .line_height(px(LABEL.1))
-            .font_weight(crate::MEDIUM)
-            .font_features(conversation::tabular())
-            .text_color(rgb(p.muted));
+        let line = self.fold_line();
         if let Some(since) = since {
             let seconds = (now_ms() - since) / 1000;
             let time = if seconds > 0 {
@@ -420,7 +509,7 @@ impl App {
             } else {
                 "0s".into()
             };
-            let painted = self.pulse(true, cx);
+            let chip = self.work.setup.chip(row).then(|| self.setup_chip(cx));
             return line
                 .relative()
                 .debug_selector(|| "working-fold".into())
@@ -428,20 +517,8 @@ impl App {
                     self.local("Working for {duration}")
                         .replace("{duration}", &time),
                 )
-                .child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            if window.content_mask().bounds.intersects(&bounds) {
-                                painted.set(true);
-                            }
-                        },
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                );
+                .child(self.ticking(cx))
+                .children(chip.flatten());
         }
         let id = format!("fold-{key}");
         let row = row.to_owned();
@@ -467,17 +544,11 @@ impl App {
 
     fn group_box(&mut self, row: &str, items: Vec<Item>, width: f32, cx: &Context<Self>) -> Div {
         let p = self.settings.prefs.appearance.palette();
-        if let [item] = items.as_slice()
-            && item.activity.kind == Act::Reasoning
+        if items
+            .iter()
+            .all(|item| item.activity.kind == Act::Reasoning)
         {
-            let width = width - 24.5;
-            return div().ml(px(24.5)).py(px(3.5)).child(self.reasoning(
-                item,
-                row,
-                THOUGHTS_HEIGHT,
-                width,
-                cx,
-            ));
+            return self.thoughts(&items, row, THOUGHTS_HEIGHT, width, cx);
         }
         let steps: Vec<_> = items
             .iter()
@@ -529,7 +600,9 @@ impl App {
         let p = self.settings.prefs.appearance.palette();
         let light = self.settings.prefs.appearance.is_light();
         let activity = &item.activity;
-        let open = activity.expands && self.work.open.contains(&item.id);
+        let signed_in = self.signed_in(activity);
+        let expands = activity.expands && signed_in != Some(false);
+        let open = expands && self.work.open.contains(&item.id);
         let destructive = activity.kind != Act::Notice
             && !activity.limited
             && matches!(activity.symbol, "exclamationmark.triangle" | "xmark");
@@ -543,13 +616,22 @@ impl App {
         } else {
             rgb(p.tertiary)
         };
-        let preview = activity.preview.clone();
+        let title = self.linked_title(activity);
+        let (label, preview) = match &title {
+            Some(title) => (title.as_str(), String::new()),
+            None => (label, activity.preview.clone()),
+        };
         let mut spoken = label.to_owned();
         if !preview.is_empty() {
             spoken = format!("{spoken}: {preview}");
         }
         if failed {
             spoken = self.failed_call(&spoken);
+        }
+        if signed_in == Some(true) {
+            spoken = self
+                .local("{preview}, signed in")
+                .replace("{preview}", &spoken);
         }
         let copied = self.is_copied(&item.id);
         let label = match activity.stage {
@@ -558,11 +640,17 @@ impl App {
             _ => self.local("Thought"),
         };
         let label = label.as_str();
+        let logo = activity
+            .logo
+            .as_ref()
+            .or_else(|| activity.origin.as_ref()?.logo.as_ref());
+        let symbol = crate::icons::feed(activity.symbol, 14., p.tertiary).text_color(icon);
+        let symbol = self.logo_or(logo, symbol, cx);
         let content = if shimmer && !open {
-            self.shimmering(activity.symbol, label, cx)
+            self.shimmering(symbol, label, cx)
         } else {
             icon_and_label(
-                crate::icons::feed(activity.symbol, 14., p.tertiary).text_color(icon),
+                symbol,
                 div()
                     .truncate()
                     .when(activity.limited || destructive, |d| {
@@ -596,12 +684,76 @@ impl App {
             .pressable(format!("work-{id}"), spoken, cx)
             .child(content)
             .when(copied, |d| d.child(self.copied_mark(light)))
-            .child(trailing(activity.expands.then_some(open), p))
-            .when(activity.expands, |d| {
+            .children(signed_in.filter(|_| !copied).map(|done| {
+                let (text, color) = if done {
+                    ("Signed in", emerald(light))
+                } else {
+                    ("Sign in", p.accent)
+                };
+                div()
+                    .flex_none()
+                    .pr(px(3.5))
+                    .font_weight(crate::MEDIUM)
+                    .text_color(rgb(color))
+                    .child(self.local(text))
+            }))
+            .children(
+                activity
+                    .link
+                    .as_ref()
+                    .zip(title.as_deref())
+                    .and_then(|(link, title)| {
+                        (!link.whole)
+                            .then(|| self.thread_link(&id, link, title, cx))
+                            .flatten()
+                    }),
+            )
+            .children(
+                (activity.kind == Act::Interrupt)
+                    .then(|| self.retry_preparation(&item.id, cx))
+                    .flatten(),
+            )
+            .when(failed && logo.is_some(), |d| {
+                d.child(
+                    div()
+                        .size(px(14.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            crate::icons::feed("xmark", 11., p.danger)
+                                .text_color(tint(p.danger, 0.4)),
+                        ),
+                )
+            })
+            .child(trailing(expands.then_some(open), p))
+            .when_some(
+                activity
+                    .sign_in
+                    .clone()
+                    .filter(|_| signed_in == Some(false)),
+                |d, target| {
+                    d.on_click(cx.listener(move |app, _, window, cx| {
+                        app.open_sign_in(target.clone(), window, cx)
+                    }))
+                },
+            )
+            .when_some(
+                activity.link.clone().filter(|link| link.whole),
+                |d, link| {
+                    d.role(gpui::Role::Link)
+                        .on_click(cx.listener(move |app, _, _, cx| app.open_linked(&link, cx)))
+                },
+            )
+            .when(expands, |d| {
                 let (key, row, item) = (id.clone(), row.to_owned(), activity.clone());
                 d.on_click(cx.listener(move |app, _, _, cx| {
                     app.toggle(&key, &row, cx);
-                    if item.body.omitted && app.work.open.contains(&key) {
+                    if item.body.omitted
+                        && app.work.open.contains(&key)
+                        && !app.streams_output(&item)
+                    {
                         app.fetch_output(&key, &row, cx);
                     }
                 }))
@@ -633,6 +785,16 @@ impl App {
     }
 
     /// An error that ended the turn, with what the provider said.
+    fn usage_limit(&self, resets: Option<i64>) -> String {
+        let Some(at) = resets else {
+            return self.local("Usage limit reached.");
+        };
+        let zone = iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into());
+        let time = format!("{}, {} ({zone})", day(at), self.clock_time(at));
+        self.local("Usage limit reached. Retry after {resetTime}.")
+            .replace("{resetTime}", &time)
+    }
+
     fn failure(&self, item: &Item, cx: &Context<Self>) -> Div {
         let p = self.settings.prefs.appearance.palette();
         let light = self.settings.prefs.appearance.is_light();
@@ -664,7 +826,11 @@ impl App {
                             .min_w_0()
                             .font_weight(crate::MEDIUM)
                             .text_color(rgb(text))
-                            .child(activity.label.clone()),
+                            .child(if activity.limited {
+                                self.usage_limit(activity.resets_ms)
+                            } else {
+                                activity.label.clone()
+                            }),
                     )
                     .when(self.is_copied(&item.id), |d| {
                         d.child(self.copied_mark(light))
@@ -686,6 +852,10 @@ impl App {
                         .child(activity.message.clone()),
                 )
             })
+            .children(
+                self.retry_preparation(&item.id, cx)
+                    .map(|retry| div().ml(px(24.5)).mt(px(7.)).flex().child(retry)),
+            )
             .children(activity.verify.clone().map(|url| {
                 let label = self.local("Verify Google account");
                 div().ml(px(24.5)).mt(px(5.25)).pb(px(3.5)).flex().child(
@@ -712,41 +882,6 @@ impl App {
                 .child(body),
             copy,
         )
-    }
-
-    fn divider(&self, item: &Item) -> Div {
-        let p = self.settings.prefs.appearance.palette();
-        let activity = &item.activity;
-        let failed = activity.stage == Stage::Failed;
-        let rule = || {
-            div()
-                .flex_1()
-                .h(px(1.))
-                .min_w(px(14.))
-                .bg(tint(p.line, 0.55))
-        };
-        div()
-            .px(px(3.5))
-            .py(px(3.5))
-            .flex()
-            .items_center()
-            .gap(px(10.5))
-            .text_size(px(13.))
-            .line_height(px(17.))
-            .font_weight(crate::MEDIUM)
-            .text_color(rgb(if failed { p.danger } else { p.muted }))
-            .child(rule())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.25))
-                    .when(!item.running, |d| {
-                        d.child(crate::icons::feed(activity.symbol, 12., p.tertiary))
-                    })
-                    .child(activity.label.clone()),
-            )
-            .child(rule())
     }
 }
 

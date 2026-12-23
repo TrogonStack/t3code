@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod appearance;
 mod artifact;
+mod clips;
 mod context_sheet;
 mod controls;
 mod conversation;
@@ -33,6 +34,7 @@ mod header_actions;
 mod headless_screenshots;
 mod host_pressure;
 mod inbox;
+mod link_menu;
 mod media;
 mod mentions;
 mod message_files;
@@ -234,6 +236,8 @@ pub struct App {
     queue: queue::Editor,
     popup: Option<popup::Popup>,
     thread_settings: thread_settings::State,
+    links: link_menu::State,
+    clips: clips::State,
     requests: requests::State,
     panels: thread_panels::State,
     conversation: conversation::State,
@@ -242,6 +246,7 @@ pub struct App {
     follow_up: messaging::FollowUp,
     transcript: Option<Vec<Entry>>,
     work: work::State,
+    sign_ins: work::SignIns,
     media: media::State,
     shelf: tiles::Shelf,
     markdown: transcript::Cache,
@@ -354,6 +359,8 @@ impl App {
             queue: Default::default(),
             popup: None,
             thread_settings: Default::default(),
+            links: Default::default(),
+            clips: Default::default(),
             requests: Default::default(),
             panels: Default::default(),
             conversation: Default::default(),
@@ -362,6 +369,7 @@ impl App {
             follow_up: Default::default(),
             transcript: None,
             work: Default::default(),
+            sign_ins: Default::default(),
             media: Default::default(),
             shelf: Default::default(),
             markdown: Default::default(),
@@ -548,6 +556,7 @@ impl App {
                 if matches!(self.screen, Screen::Thread { owner: id, .. } if id == owner) {
                     self.restore_reply(cx);
                     self.remember_open(owner);
+                    self.refresh_feed();
                 }
                 self.follow_moved(cx);
                 self.recover_draft(cx);
@@ -723,10 +732,14 @@ impl App {
                 if env.access.read
                     && matches!(&self.screen,Screen::Thread{owner:current,id,..} if *current==owner && id==&thread)
                 {
-                    let runs_only = media.changes.is_empty() && !media.runs.is_empty();
+                    let no_rows = media.changes.is_empty()
+                        && !(media.runs.is_empty() && media.agents.is_empty());
                     self.media.receive(media);
-                    if runs_only {
+                    if no_rows {
                         self.refresh_feed();
+                        self.follow_setup(cx);
+                        self.follow_outputs(cx);
+                        self.fetch_thoughts(None, cx);
                         cx.notify();
                     }
                 }
@@ -772,6 +785,9 @@ impl App {
         if waits {
             self.wait_for_connection(cx);
         }
+        self.follow_setup(cx);
+        self.follow_outputs(cx);
+        self.fetch_thoughts(None, cx);
         cx.notify();
     }
 
@@ -1817,6 +1833,7 @@ mod tests {
                         access_write: false,
                         epoch: id,
                         files_read: false,
+                        files_write: false,
                         git_write: false,
                         diagnostics: id == 1,
                         read: true,
@@ -2325,6 +2342,7 @@ mod tests {
                         access_write: false,
                         epoch: 5,
                         files_read: false,
+                        files_write: false,
                         git_write: false,
                         diagnostics: false,
                         read: true,
@@ -2474,6 +2492,7 @@ mod tests {
                     access_write: false,
                     epoch: 3,
                     files_read: false,
+                    files_write: false,
                     git_write: false,
                     diagnostics: false,
                     read: true,
@@ -2577,6 +2596,7 @@ mod tests {
                     access_write: false,
                     epoch: 1,
                     files_read: false,
+                    files_write: false,
                     git_write: false,
                     diagnostics: false,
                     read: false,
@@ -2654,6 +2674,7 @@ mod tests {
                     access_write: false,
                     epoch: 1,
                     files_read: false,
+                    files_write: false,
                     git_write: false,
                     diagnostics: false,
                     read: false,

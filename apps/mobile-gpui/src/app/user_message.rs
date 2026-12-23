@@ -19,7 +19,7 @@ pub(super) fn guest_color(light: bool) -> u32 {
 fn fold_key(sender: Option<&Sender>, id: &str) -> Option<String> {
     match sender? {
         Sender::Agent { .. } => Some(format!("agent:{id}")),
-        Sender::Automation => Some(format!("automation:{id}")),
+        Sender::Automation(_) => Some(format!("automation:{id}")),
         Sender::Server | Sender::Guest(_) => None,
     }
 }
@@ -31,7 +31,7 @@ impl App {
 
     pub(super) fn sender_label(&self, sender: &Sender) -> (Option<&'static str>, String) {
         match sender {
-            Sender::Automation => (Some("calendar.badge.clock"), self.local("Automation")),
+            Sender::Automation(_) => (Some("calendar.badge.clock"), self.local("Automation")),
             Sender::Server => (None, self.local("Sent by T3 Code")),
             Sender::Guest(name) => (None, name.clone()),
             Sender::Agent { title, .. } => {
@@ -137,6 +137,7 @@ impl App {
         let named = self.named_entry(entry);
         let blocks = self.markdown.blocks(&named, false);
         let id = SharedString::from(entry.id.clone());
+        let noted = transcript::has_notes(&blocks);
         let mut body = transcript::message(&blocks, self, &id, true, bubble_measure(width), cx);
         let guest = matches!(sender, Some(Sender::Guest(_)));
         let bubble = if guest {
@@ -155,7 +156,12 @@ impl App {
         let (files, body) = self.message_media(entry, body, place, cx);
         let above = body.is_some();
         let bubble = match &fold {
-            None => body.map(|body| user_bubble(body, p).bg(rgb(bubble))),
+            None => body.map(|body| {
+                let wide = (width * BUBBLE_PART).max(280.).min(width);
+                user_bubble(body, p)
+                    .bg(rgb(bubble))
+                    .when(noted, |d| d.w(px(wide)).max_w(px(wide)))
+            }),
             Some(key) => Some(
                 div()
                     .max_w(relative(BUBBLE_PART))
@@ -272,6 +278,10 @@ impl App {
         let (icon, label) = self.sender_label(sender);
         let mut lines = entry.text.lines().map(str::trim);
         let summary = lines.find(|line| !line.is_empty()).unwrap_or_default();
+        let summary = match sender {
+            Sender::Automation(task) => self.task_title(task).unwrap_or(summary),
+            _ => summary,
+        };
         let summary = summary.to_owned();
         let (key, row) = (key.to_owned(), entry.id.clone());
         div()
@@ -324,12 +334,12 @@ impl App {
                 .child(self.local(label))
         };
         match sender {
-            Sender::Automation => Some(link("Open automation").mr(px(3.5)).on_click(cx.listener(
-                |app, _, window, cx| {
+            Sender::Automation(_) => Some(link("Open automation").mr(px(3.5)).on_click(
+                cx.listener(|app, _, window, cx| {
                     app.finish_back(window, cx);
                     app.settings_page(settings::Page::Scheduled, cx);
-                },
-            ))),
+                }),
+            )),
             Sender::Agent { .. } => {
                 let (owner, id, _) = self.sender_thread(sender)?;
                 let title = self.sender_label(sender).1;

@@ -391,7 +391,11 @@ impl App {
             Some(State::Starting) => segments.push(
                 div()
                     .px(px(14.))
-                    .child(self.shimmering("arrow.triangle.branch", &self.local("Starting…"), cx))
+                    .child(self.shimmering(
+                        crate::icons::feed("arrow.triangle.branch", 14., p.tertiary),
+                        &self.local("Starting…"),
+                        cx,
+                    ))
                     .into_any_element(),
             ),
             Some(State::Input(input, title)) => {

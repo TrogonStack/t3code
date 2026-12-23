@@ -8,11 +8,14 @@ pub struct Info {
     pub hides_tags: bool,
     pub settles: bool,
     pub fresh_context: bool,
+    pub streams_output: bool,
     pub snoozes: bool,
     pub force_stops: bool,
     pub ends_threads: bool,
     pub opens_devin: bool,
     pub snooze_presets: Vec<crate::snooze::Preset>,
+    /// The servers of agents whose sign-in notices the user turned off, once the settings are known.
+    pub dismissed_sign_ins: Option<Vec<String>>,
     pub threads: crate::thread_controls::Values,
     pub catalog: crate::model_catalog::Catalog,
     pub features: crate::thread_features::Features,
@@ -41,21 +44,13 @@ pub struct Provider {
     /// Installed, signed in and able to run a turn now.
     pub ready: bool,
     pub offer: crate::provider_commands::Offer,
-    pub models: Vec<ModelNote>,
+    pub models: Vec<crate::catalog::Offer>,
     pub badge: Option<ProviderBadge>,
     /// Instances with the same one can take over each other's conversations.
     pub continuation: Option<String>,
     /// Compacts a conversation left idle before it goes on.
     pub compacts_idle: bool,
     efforts: Vec<(String, String)>,
-}
-
-/// What sets a model apart beyond its name.
-pub struct ModelNote {
-    pub slug: String,
-    pub name: String,
-    pub backend: Option<String>,
-    pub legacy: bool,
 }
 
 impl Provider {
@@ -315,17 +310,7 @@ impl Info {
                         && p["auth"]["status"] != "unauthenticated"
                         && p["availability"] != "unavailable",
                     offer: crate::provider_commands::Offer::read(p),
-                    models: models()
-                        .filter_map(|model| {
-                            let slug = text(&model["slug"])?;
-                            Some(ModelNote {
-                                slug: slug.to_owned(),
-                                name: text(&model["name"]).unwrap_or(slug).to_owned(),
-                                backend: text(&model["subProvider"]).map(str::to_owned),
-                                legacy: model["isLegacy"] == true,
-                            })
-                        })
-                        .collect(),
+                    models: crate::catalog::offers(p),
                     continuation: text(&p["continuation"]["groupKey"]).map(str::to_owned),
                     compacts_idle: idle_compaction(&config["settings"], instance) != Some("off")
                         && p["slashCommands"].as_array().is_some_and(|commands| {
@@ -346,6 +331,7 @@ impl Info {
                 .is_some(),
             settles: environment["capabilities"]["threadSettlement"] == true,
             fresh_context: environment["capabilities"]["freshContext"] == true,
+            streams_output: environment["capabilities"]["commandOutputStreaming"] == true,
             snoozes: environment["capabilities"]["threadSnooze"] == true,
             force_stops: environment["capabilities"]["threadForceStop"] == true,
             ends_threads: environment["capabilities"]["threadStop"] == true,
@@ -353,6 +339,9 @@ impl Info {
                 .as_array()
                 .is_some_and(|editors| editors.iter().any(|editor| editor == "devin")),
             snooze_presets: crate::snooze::presets(&config["settings"]),
+            dismissed_sign_ins: config["settings"]["dismissedMcpSignIns"]
+                .as_array()
+                .map(|names| names.iter().filter_map(text).map(str::to_owned).collect()),
             threads: crate::thread_controls::Values::decode(config),
             catalog: crate::model_catalog::Catalog::decode(config),
             features: crate::thread_features::Features::decode(config),

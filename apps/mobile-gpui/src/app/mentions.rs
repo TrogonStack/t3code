@@ -14,6 +14,9 @@ fn escaped(label: &str) -> String {
     out
 }
 
+/// The address of a chip for a skill, which ends with its place among those of the thread.
+const SKILL: &str = "t3-context://v1/skill/$";
+
 impl App {
     /// The text with every chip named and typed after what it refers to.
     pub(super) fn with_mentions(&self, text: &str, mentions: &[Mention]) -> Option<String> {
@@ -55,10 +58,41 @@ impl App {
         })
     }
 
+    /// The skills that the agent of the open thread offers in its folder.
+    pub(super) fn thread_skills(&self) -> &[crate::provider_commands::Skill] {
+        let known = self.media_scope().and_then(|(env, _)| {
+            let (instance, _) = self.open_row()?.model.as_ref()?;
+            let providers = &env.info.as_ref()?.providers;
+            providers.iter().find(|own| own.instance == *instance)
+        });
+        known.map_or(&[], |provider| {
+            let folder = self.workspace_folder();
+            provider.offer.at(folder.as_deref()).every_skill()
+        })
+    }
+
+    /// The skill that a chip in a message stands for.
+    pub(super) fn chip_skill(&self, url: &str) -> Option<&crate::provider_commands::Skill> {
+        let at: usize = url.strip_prefix(SKILL)?.parse().ok()?;
+        self.thread_skills().get(at)
+    }
+
     /// The entry with every link to a thread written with the current title of that thread.
     pub(super) fn linked_entry(&self, entry: &Entry) -> Entry {
         use pulldown_cmark::{Event, Parser, Tag};
         let mut entry = entry.clone();
+        if entry.text.contains('$') {
+            let skills = self.thread_skills();
+            let mut shown = entry.text.to_string();
+            for (span, skill) in crate::skills::named(&entry.text, skills).into_iter().rev() {
+                let at = skills
+                    .iter()
+                    .position(|own| own == skill)
+                    .unwrap_or_default();
+                shown.replace_range(span, &format!("[{}]({SKILL}{at})", escaped(skill.title())));
+            }
+            entry.text = shown.into();
+        }
         if !crate::composer_context::links_threads(&entry.text) {
             return entry;
         }
@@ -118,6 +152,13 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(skill) = self.chip_skill(url) {
+            if let Some(path) = skill.path.clone() {
+                crate::phone::selection_tick();
+                self.open_file(&path, row, window, cx);
+            }
+            return;
+        }
         if let Some((environment, thread)) = thread_link(url) {
             let known = self.open_known_thread(environment.as_deref(), &thread, cx);
             if !known && !url.starts_with("t3-") {
@@ -126,7 +167,10 @@ impl App {
             return;
         }
         if !url.starts_with("t3-") {
-            cx.open_url(url);
+            match transcript::file_path(url) {
+                Some(path) => self.open_file(&path, row, window, cx),
+                None => cx.open_url(url),
+            }
             return;
         }
         if let Some(quote) = crate::quote::Quote::parse(url) {
@@ -167,7 +211,7 @@ impl App {
         }
     }
 
-    fn open_known_thread(
+    pub(super) fn open_known_thread(
         &mut self,
         environment: Option<&str>,
         thread: &str,

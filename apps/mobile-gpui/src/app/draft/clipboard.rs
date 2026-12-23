@@ -78,7 +78,7 @@ fn write(text: &str, fragment: Option<&str>, generation: u64) -> bool {
     }
 }
 
-fn copy(
+pub(in crate::app) fn copy(
     text: &str,
     environment: Option<&str>,
     context_records: &[Value],

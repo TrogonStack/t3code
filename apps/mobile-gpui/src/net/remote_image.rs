@@ -4,7 +4,7 @@ use std::{net::IpAddr, time::Duration};
 use tokio::io::AsyncWriteExt;
 use url::{Host, Url};
 
-const LIMIT: usize = 10 * 1024 * 1024;
+pub(super) const LIMIT: usize = 10 * 1024 * 1024;
 
 fn public(ip: IpAddr) -> bool {
     match ip {
@@ -110,9 +110,46 @@ fn format(bytes: &[u8]) -> Option<&'static str> {
     (w > 0 && h > 0 && w.max(h) <= 16384 && w.checked_mul(h)? <= 16_777_216).then_some(kind)
 }
 
+/// Websites still serve their icon in the Windows format.
+fn icon(bytes: &[u8]) -> Option<Vec<u8>> {
+    if !bytes.starts_with(&[0, 0, 1, 0]) {
+        return None;
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::load_from_memory_with_format(bytes, image::ImageFormat::Ico)
+        .ok()?
+        .write_to(&mut png, image::ImageFormat::Png)
+        .ok()?;
+    Some(png.into_inner())
+}
+
+/// The bytes of a picture that is written out in its own address.
+fn written(url: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let (kind, data) = url.strip_prefix("data:")?.split_once(',')?;
+    let mut bytes = Vec::with_capacity(data.len());
+    let mut rest = data.bytes();
+    while let Some(byte) = rest.next() {
+        bytes.push(if byte == b'%' {
+            let pair = [rest.next()?, rest.next()?];
+            u8::from_str_radix(std::str::from_utf8(&pair).ok()?, 16).ok()?
+        } else {
+            byte
+        });
+    }
+    if kind.ends_with(";base64") {
+        base64::engine::general_purpose::STANDARD.decode(bytes).ok()
+    } else {
+        Some(bytes)
+    }
+}
+
 fn prepare(bytes: Vec<u8>) -> Option<(&'static str, Vec<u8>)> {
     if let Some(kind) = format(&bytes) {
         return Some((kind, bytes));
+    }
+    if let Some(icon) = icon(&bytes) {
+        return Some(("png", icon));
     }
     if bytes.len() > 256 * 1024 {
         return None;
@@ -143,9 +180,16 @@ fn prepare(bytes: Vec<u8>) -> Option<(&'static str, Vec<u8>)> {
 }
 
 pub(crate) async fn fetch(url: &str) -> Option<Picked> {
+    if let Some(bytes) = written(url) {
+        return save(bytes).await;
+    }
     let bytes = tokio::time::timeout(Duration::from_secs(20), download(Url::parse(url).ok()?))
         .await
         .ok()??;
+    save(bytes).await
+}
+
+pub(super) async fn save(bytes: Vec<u8>) -> Option<Picked> {
     let (kind, bytes) = tokio::task::spawn_blocking(move || prepare(bytes))
         .await
         .ok()??;
