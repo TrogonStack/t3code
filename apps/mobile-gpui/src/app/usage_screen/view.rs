@@ -13,7 +13,7 @@ const FADE: Duration = Duration::from_millis(150);
 
 /// A value on its way to a target.
 #[derive(Clone, Copy, Default)]
-struct Ease {
+pub(in crate::app) struct Ease {
     from: f32,
     to: f32,
     start: Option<Instant>,
@@ -21,14 +21,14 @@ struct Ease {
 }
 
 impl Ease {
-    fn still(value: f32) -> Self {
+    pub(in crate::app) fn still(value: f32) -> Self {
         Self {
             to: value,
             ..Self::default()
         }
     }
 
-    fn value(&self, now: Instant) -> f32 {
+    pub(in crate::app) fn value(&self, now: Instant) -> f32 {
         let Some(start) = self.start else {
             return self.to;
         };
@@ -37,7 +37,7 @@ impl Ease {
         self.from + (self.to - self.from) * (1. - (1. - t).powi(2))
     }
 
-    fn aim(&mut self, to: f32, delay: Duration, length: Duration, now: Instant) {
+    pub(in crate::app) fn aim(&mut self, to: f32, delay: Duration, length: Duration, now: Instant) {
         if self.to != to {
             *self = Self {
                 from: self.value(now),
@@ -48,7 +48,7 @@ impl Ease {
         }
     }
 
-    fn moving(&self, now: Instant) -> bool {
+    pub(in crate::app) fn moving(&self, now: Instant) -> bool {
         self.start.is_some_and(|start| now < start + self.length)
     }
 }
@@ -616,15 +616,15 @@ impl App {
 }
 
 // UIRefreshControl draws its spokes in the secondary label color.
-fn refresh_color(light: bool) -> u32 {
+pub(in crate::app) fn refresh_color(light: bool) -> u32 {
     if light { 0x3c3c43 } else { 0xebebf5 }
 }
 
-fn refresh_fade(age: i64) -> f32 {
+pub(in crate::app) fn refresh_fade(age: i64) -> f32 {
     0.36 - age as f32 * 0.035
 }
 
-fn pull_spokes(progress: f32, color: u32) -> Div {
+pub(in crate::app) fn pull_spokes(progress: f32, color: u32) -> Div {
     let shown = (progress * SPOKES as f32) as i64;
     div().size(px(30.)).flex_none().child(
         canvas(

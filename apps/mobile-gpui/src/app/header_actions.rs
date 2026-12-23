@@ -13,6 +13,7 @@ pub(super) enum Slot {
     Files,
     Agents,
     Diff,
+    FileMenu,
 }
 
 impl Slot {
@@ -24,6 +25,7 @@ impl Slot {
             Self::Files => ("folder", 2),
             Self::Agents => ("person.2", 3),
             Self::Diff => ("ellipsis", 4),
+            Self::FileMenu => ("ellipsis", 4),
         }
     }
 }
@@ -133,6 +135,7 @@ impl App {
             Slot::Files => ("thread-files", self.local("Open files")),
             Slot::Agents => ("thread-agents", self.local("Agents")),
             Slot::Diff => ("review-menu", self.local("Select diff")),
+            Slot::FileMenu => ("file-actions", self.local("File actions")),
         };
         let enabled = slot != Slot::Devin || self.operates_thread();
         let tint = if enabled { p.label() } else { p.tertiary };
@@ -158,6 +161,7 @@ impl App {
         match slot {
             Slot::Git => self.opens_popup(button, popup::Kind::Git, false, cx),
             Slot::Diff => self.opens_popup(button, popup::Kind::Review, false, cx),
+            Slot::FileMenu => self.opens_popup(button, popup::Kind::FileActions, false, cx),
             Slot::Devin if !enabled => button,
             Slot::Devin => button.on_click(cx.listener(|app, _, _, cx| {
                 if let Some(cwd) = app.devin_folder().map(str::to_owned) {
@@ -165,7 +169,7 @@ impl App {
                 }
             })),
             Slot::Files => button.on_click(cx.listener(|app, _, window, cx| {
-                app.open_thread_files(window, cx);
+                app.open_files(window, cx);
             })),
             Slot::Agents => button.on_click(cx.listener(|app, _, window, cx| {
                 app.open_thread_sheet(thread_sheet::Kind::Agents, window, cx);

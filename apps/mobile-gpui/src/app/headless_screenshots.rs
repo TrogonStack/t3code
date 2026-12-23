@@ -1,5 +1,6 @@
 mod composer;
 mod feed;
+mod files;
 mod open_thread;
 mod panels;
 mod review;
@@ -577,6 +578,7 @@ impl Phone {
             Update::Inspect(Box::new(inspect::Reply {
                 request,
                 result: Some(data),
+                problem: None,
             })),
         );
     }
@@ -1225,13 +1227,21 @@ fn new_thread() {
             false,
         ));
         phone.shot("new-thread--files");
-        phone.tap("draft-browser-file-2");
-        phone.inspected(inspect::Data::Text(
-            "# Weather app\n\nHourly and daily forecasts.\n\n## Run it\n\n    pnpm dev\n".into(),
-            false,
-        ));
+        phone.tap("thread-file-README.md");
+        phone.settle();
+        let text = "# Weather app\n\nHourly and daily forecasts.\n\n## Run it\n\n    pnpm dev\n";
+        phone.inspected(inspect::Data::Contents {
+            text: text.into(),
+            truncated: false,
+            size: text.len() as u64,
+        });
+        phone.drain();
+        phone.settle();
         phone.shot("new-thread--file-text");
-        phone.tap("close-draft-menu");
+        phone.tap("back");
+        phone.settle();
+        phone.tap("back");
+        phone.settle();
 
         phone.tap("draft-workspace");
         phone.shot("new-thread--current-checkout");

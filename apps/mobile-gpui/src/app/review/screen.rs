@@ -80,7 +80,7 @@ fn button(id: &'static str, label: String, tone: Tone, p: appearance::Palette) -
 
 impl App {
     pub(super) fn review_is_on_top(&self) -> bool {
-        self.reviewing()
+        self.face() == Screen::Review
             && !self.covers_thread()
             && self.popup.is_none()
             && self.transition.is_none()

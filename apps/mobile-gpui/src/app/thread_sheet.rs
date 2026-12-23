@@ -24,7 +24,6 @@ pub(super) enum Kind {
     GitCommit,
     GitBranches,
     PullRequests,
-    Files,
     Comment,
 }
 
@@ -39,7 +38,6 @@ impl Kind {
             | Self::PullRequests
             | Self::Comment => 0.548,
             Self::GitCommit => 0.798,
-            Self::Files => 0.602,
         }
     }
 
@@ -364,7 +362,7 @@ impl App {
                     self.refresh_git(cx);
                 }
             }
-            Some(Claim::Scroll) if sheet.kind != Kind::Files => {
+            Some(Claim::Scroll) => {
                 return window.dismiss_virtual_keyboard();
             }
             _ => return,
@@ -388,7 +386,7 @@ impl App {
                 "Linked change requests",
             ])),
             Kind::Comment => self.local("Add Comment"),
-            Kind::GitOverview | Kind::GitCommit | Kind::Files => String::new(),
+            Kind::GitOverview | Kind::GitCommit => String::new(),
         })
     }
 
@@ -404,11 +402,7 @@ impl App {
         let p = self.settings.prefs.appearance.palette();
         let view = window.viewport_size();
         let safe = motion::safe_area(window, cx);
-        let keyboard = if kind == Kind::Files {
-            0.
-        } else {
-            f32::from(window.insets().ime.bottom)
-        };
+        let keyboard = f32::from(window.insets().ime.bottom);
         // The comment sheet grows behind the keyboard, the others move above it.
         let (behind, keyboard) = match kind {
             Kind::Comment => ((keyboard - INSET).max(0.), 0.),
@@ -423,7 +417,6 @@ impl App {
         places.borrow_mut().height = height;
         let title = self.sheet_title(kind)?;
         let label = match kind {
-            Kind::Files => self.local("Close files"),
             Kind::Goal => self.local("Close {title}").replace("{title}", &title),
             Kind::GitCommit => self.local("Cancel commit"),
             _ => self.local("Close"),
@@ -442,11 +435,10 @@ impl App {
                 .inset_0(),
             )
             .child(match kind {
-                Kind::Goal | Kind::Files => close.right(px(18.4)),
+                Kind::Goal => close.right(px(18.4)),
                 _ => close.left(px(18.4)),
             });
         let header = match kind {
-            Kind::Files => header.child(self.files_heading(cx)),
             Kind::GitOverview => header
                 .child(heading(self.git_heading(), p))
                 .child(self.git_refresh_button(p, cx)),
@@ -467,13 +459,12 @@ impl App {
             Kind::GitCommit => self.commit_body(cx).into_any_element(),
             Kind::GitBranches => self.branches_body(cx).into_any_element(),
             Kind::PullRequests => self.requests_body(cx).into_any_element(),
-            Kind::Files => self.files_body(below, cx),
             Kind::Comment if behind > 0. => self.comment_body(behind + 7., window, cx),
             Kind::Comment => self.comment_body(below.into(), window, cx),
         };
         let body: Stateful<Div> = div().id("thread-sheet-body").flex_1().min_h_0();
         let body = body
-            .when(!matches!(kind, Kind::Files | Kind::Comment), |d| {
+            .when(kind != Kind::Comment, |d| {
                 d.overflow_y_scroll()
                     .restrict_scroll_to_axis()
                     .track_scroll(&sheet.scroll)
@@ -513,10 +504,7 @@ impl App {
                         .child(self.spinner(20., p.muted, cx)),
                 )
             })
-            .child(body)
-            .when(kind == Kind::Files, |d| {
-                d.children(self.files_search(window))
-            });
+            .child(body);
         let shown = 1. - (drop / (height + INSET + keyboard)).clamp(0., 1.);
         Some((card, shown))
     }

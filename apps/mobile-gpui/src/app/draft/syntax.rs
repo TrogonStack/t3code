@@ -129,17 +129,6 @@ pub(in crate::app) fn tokens(path: &str, text: &str) -> Vec<Span> {
     }
 }
 
-pub(in crate::app) fn token_style(token: usize, light: bool) -> Option<HighlightStyle> {
-    let theme = if light { LIGHT } else { DARK };
-    let &(color, flags) = theme.get(token)?;
-    Some(HighlightStyle {
-        color: Some(rgb(color).into()),
-        font_style: (flags & 1 != 0).then_some(FontStyle::Italic),
-        font_weight: (flags & 2 != 0).then_some(FontWeight::BOLD),
-        ..Default::default()
-    })
-}
-
 #[derive(Default)]
 pub(in crate::app) struct Source(RefCell<Option<Cache>>);
 
@@ -148,6 +137,22 @@ struct Cache {
     text: String,
     spans: Rc<RefCell<Vec<Span>>>,
     _worker: gpui::Task<()>,
+}
+
+/// The color of a token, and flags for italic (1) and bold (2).
+pub(in crate::app) fn paint(token: usize, light: bool) -> Option<(u32, u8)> {
+    let theme = if light { LIGHT } else { DARK };
+    theme.get(token).copied()
+}
+
+pub(in crate::app) fn token_style(token: usize, light: bool) -> Option<HighlightStyle> {
+    let (color, flags) = paint(token, light)?;
+    Some(HighlightStyle {
+        color: Some(rgb(color).into()),
+        font_style: (flags & 1 != 0).then_some(FontStyle::Italic),
+        font_weight: (flags & 2 != 0).then_some(FontWeight::BOLD),
+        ..Default::default()
+    })
 }
 
 impl Source {

@@ -2,6 +2,9 @@ use super::*;
 use futures_util::{future::BoxFuture, stream::FuturesUnordered};
 use std::sync::Arc;
 
+mod files;
+pub use files::{WHOLE_LIMIT, absolute, join};
+
 struct ListEntries;
 impl rpc::Method for ListEntries {
     const TAG: &'static str = "projects.listEntries";
@@ -143,16 +146,17 @@ impl Status {
 pub enum Operation {
     List(String),
     Search(String),
-    File(String),
-    Web(String),
+    Archive(String),
+    Read(String),
+    Metadata(String),
+    Whole(String),
+    /// Where a view of the phone can load the file from.
+    Asset(String),
+    Download(String),
     Status,
     Run(Action, String),
 }
 impl Operation {
-    pub fn web_preview(&self) -> Option<Self> {
-        let Self::File(path) = self else { return None };
-        web_entry(path).then(|| Self::Web(path.clone()))
-    }
     pub fn git(&self) -> bool {
         matches!(self, Self::Status | Self::Run(..))
     }
@@ -162,6 +166,10 @@ pub struct Request {
     pub project: String,
     pub root: String,
     pub worktree: Option<String>,
+    /// The open thread, whose calls may look outside its folder.
+    pub thread: Option<String>,
+    /// Another folder than the project's, for a thread.
+    pub folder: Option<String>,
     pub epoch: u64,
     pub generation: u64,
     pub sequence: u64,
@@ -175,29 +183,38 @@ pub struct Entry {
 }
 pub enum Data {
     Entries(Vec<Entry>, bool),
-    Text(Arc<str>, bool),
+    Text(Arc<str>),
+    Contents {
+        text: Arc<str>,
+        truncated: bool,
+        size: u64,
+    },
+    Metadata {
+        directory: bool,
+    },
     Document(Arc<Vec<u8>>),
     Asset(reqwest::Url),
     Zip(Arc<ZipBrowser>),
-    Image(Arc<gpui::Image>),
     Status(Status),
+    File(uploads::Picked),
     Completed,
+}
+/// Why the server refused a call, in its own words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Problem {
+    pub message: String,
+    pub failure: Option<String>,
 }
 pub struct Reply {
     pub request: Request,
     pub result: Option<Data>,
+    pub problem: Option<Problem>,
 }
 fn relative(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', '\0', '\n', '\r'])
         && path.as_bytes().get(1) != Some(&b':')
         && !path.split('/').any(|part| matches!(part, "" | ".." | "."))
-}
-pub(crate) fn web_entry(path: &str) -> bool {
-    relative(path)
-        && path.rsplit_once('.').is_some_and(|(_, ext)| {
-            ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm")
-        })
 }
 fn is_image(path: &str) -> bool {
     matches!(
@@ -274,7 +291,7 @@ impl ZipBrowser {
             return Some(Data::Document(Arc::new(bytes)));
         }
         let text = String::from_utf8(bytes).ok()?;
-        (!text.contains('\0')).then(|| Data::Text(text.into(), false))
+        (!text.contains('\0')).then(|| Data::Text(text.into()))
     }
 }
 
@@ -343,9 +360,13 @@ async fn archive_bytes(client: reqwest::Client, url: reqwest::Url) -> Option<Dat
 }
 impl Request {
     pub(super) fn failed(self) -> Box<Reply> {
+        self.reply(None)
+    }
+    fn reply(self, result: Option<Data>) -> Box<Reply> {
         Box::new(Reply {
             request: self,
-            result: None,
+            result,
+            problem: None,
         })
     }
     /// Files of a thread's folder, which a draft may not know about.
@@ -385,9 +406,10 @@ impl Request {
                 }
                 Data::Entries(entries, v["truncated"] == true)
             }
-            Operation::File(path) if v["relativePath"] == *path => {
-                Data::Text(v["contents"].as_str()?.into(), v["truncated"] == true)
-            }
+            Operation::Read(_) => files::contents(v)?,
+            Operation::Metadata(_) => Data::Metadata {
+                directory: v["entries"][0]["kind"] == "directory",
+            },
             Operation::Status => Data::Status(Status::parse(v)?),
             Operation::Run(Action::Pull, _) => Data::Completed,
             _ => return None,
@@ -463,16 +485,13 @@ impl Calls {
         {
             return Err(failed());
         }
-        let cwd = request.worktree.as_deref().unwrap_or(&request.root);
+        let cwd = request.cwd();
         let mut action_id = None;
         let write = matches!(request.operation, Operation::Run(..));
-        let (id,frame)=match &request.operation {
-            Operation::List(path) if path.is_empty() || relative(path) => rpc.request::<ListEntries>(&json!({"cwd":cwd,"directoryPath":path})),
-            Operation::Search(query) if !query.trim().is_empty() && query.encode_utf16().count()<=256=>rpc.request::<rpc::ProjectsSearchEntries>(&json!({"cwd":cwd,"query":query,"limit":200})),
-            Operation::Web(path) if web_entry(path)=>rpc.request::<rpc::AssetsCreateUrl>(&json!({"resource":{"_tag":"draft-workspace-file","cwd":cwd,"path":path}})),
-            Operation::File(path) if relative(path) && (is_image(path) || path.to_ascii_lowercase().ends_with(".epub"))=>rpc.request::<rpc::AssetsCreateUrl>(&json!({"resource":{"_tag":"draft-workspace-file","cwd":cwd,"path":path}})),
-            Operation::File(path) if relative(path) && document(path)=>rpc.request::<rpc::AssetsCreateUrl>(&json!({"resource":{"_tag":"draft-workspace-file","cwd":cwd,"path":path,"disposition":"attachment"}})),
-            Operation::File(path) if relative(path)=>rpc.request::<rpc::ProjectsReadFile>(&json!({"cwd":cwd,"relativePath":path})),
+        let (id,frame)=match request.read(rpc) { Some(sent) => sent, None => match &request.operation {
+            Operation::List(path) if path.is_empty() || relative(path) => rpc.request::<ListEntries>(&request.payload(json!({"cwd":cwd,"directoryPath":path}))),
+            Operation::Search(query) if !query.trim().is_empty() && query.encode_utf16().count()<=256=>rpc.request::<rpc::ProjectsSearchEntries>(&request.payload(json!({"cwd":cwd,"query":query,"limit":200}))),
+            Operation::Archive(path) if relative(path)=>rpc.request::<rpc::AssetsCreateUrl>(&json!({"resource":{"_tag":"draft-workspace-file","cwd":cwd,"path":path,"disposition":"attachment"}})),
             Operation::Status =>rpc.request::<rpc::VcsRefreshStatus>(&json!({"cwd":cwd})),
             Operation::Run(action,branch) if access.git_write && !self.pending.values().any(|p|matches!(p.request.operation,Operation::Run(..)))=>{
                 if self.allowed.take()!=Some((request.project.clone(),cwd.into(),*action,branch.clone())){return Err(failed())}
@@ -483,7 +502,7 @@ impl Calls {
                 }
             }
             _=>return Err(failed()),
-        }.map_err(|_|failed())?;
+        }}.map_err(|_|failed())?;
         self.pending.insert(
             id,
             Pending {
@@ -497,6 +516,7 @@ impl Calls {
     }
 
     pub(super) fn receive(&mut self, event: &Event, shell: &Shell) -> Option<Box<Reply>> {
+        let mut problem = None;
         let (id, value) = match event {
             Event::Item { request_id, value } => {
                 let pending = self.pending.get_mut(request_id)?;
@@ -514,7 +534,20 @@ impl Calls {
                 return None;
             }
             Event::Done { request_id, value } => (request_id, Some(value)),
-            Event::Failed { request_id, .. } => (request_id, None),
+            Event::Failed {
+                request_id,
+                message,
+                error,
+            } => {
+                problem = Some(Problem {
+                    message: message.clone(),
+                    failure: error
+                        .as_ref()
+                        .and_then(|error| error["failure"].as_str())
+                        .map(str::to_owned),
+                });
+                (request_id, None)
+            }
             _ => return None,
         };
         let Pending {
@@ -527,47 +560,40 @@ impl Calls {
             shell.draft_project_root(&request.project) == Some(request.root.as_str())
                 || request.of_thread(shell)
         }) else {
-            return Some(request.failed());
+            let mut reply = request.failed();
+            reply.problem = problem;
+            return Some(reply);
         };
-        if matches!(request.operation, Operation::Web(_)) {
-            let result = self
-                .base
-                .as_ref()
-                .and_then(|base| favicons::resolve(base, value["relativeUrl"].as_str()?))
-                .map(Data::Asset);
-            return Some(Box::new(Reply { request, result }));
-        }
-        if let Operation::File(path) = &request.operation
-            && (is_image(path) || document(path))
-        {
-            let archive = path.to_ascii_lowercase().ends_with(".zip");
+        if matches!(
+            request.operation,
+            Operation::Archive(_)
+                | Operation::Whole(_)
+                | Operation::Asset(_)
+                | Operation::Download(_)
+        ) {
             let url = self
                 .base
                 .as_ref()
                 .and_then(|base| favicons::resolve(base, value["relativeUrl"].as_str()?));
-            if document(path) && !archive {
-                return Some(Box::new(Reply {
-                    request,
-                    result: url.map(Data::Asset),
-                }));
-            }
+            let Some(url) = url else {
+                return Some(request.failed());
+            };
             let client = self.client.clone();
-            self.downloads.push(Box::pin(async move {
-                let result = if let Some(url) = url {
-                    if archive {
-                        archive_bytes(client, url).await
-                    } else {
-                        let fallback = url.clone();
-                        favicons::download::<1200>(client, url)
-                            .await
-                            .map(|i| Data::Image(Arc::new(i)))
-                            .or(Some(Data::Asset(fallback)))
-                    }
-                } else {
-                    None
-                };
-                Box::new(Reply { request, result })
-            }));
+            match request.operation.clone() {
+                Operation::Archive(_) => self.downloads.push(Box::pin(async move {
+                    let archive = archive_bytes(client, url).await;
+                    request.reply(archive)
+                })),
+                Operation::Whole(_) => self.downloads.push(Box::pin(async move {
+                    let text = files::whole(client, url).await;
+                    request.reply(text)
+                })),
+                Operation::Download(path) => self.downloads.push(Box::pin(async move {
+                    let file = files::download(client, url, &path).await;
+                    request.reply(file.map(Data::File))
+                })),
+                _ => return Some(request.reply(Some(Data::Asset(url)))),
+            }
             return None;
         }
         let result = if action_id.is_some() {
@@ -593,7 +619,7 @@ impl Calls {
                 _ => None,
             };
         }
-        Some(Box::new(Reply { request, result }))
+        Some(request.reply(result))
     }
 
     pub(super) async fn next(&mut self) -> Box<Reply> {
@@ -617,71 +643,17 @@ impl Calls {
 mod tests {
     use super::*;
     #[test]
-    fn interactive_preview_requests_only_scoped_inline_html_and_keeps_source() {
+    fn archives_use_draft_assets_and_their_names_never_become_paths() {
         let (mut calls, mut rpc, shell, mut access) = fixture();
-        let source = Operation::File("docs/Guide.HTML".into());
-        let web = source.web_preview().unwrap();
-        for path in ["../bad.html", "file.txt", "outside.html/../page.htm"] {
-            assert!(Operation::File(path.into()).web_preview().is_none());
-        }
-        access.files_read = false;
-        assert!(
-            calls
-                .start(&mut rpc, access, &shell, request(web.clone()))
-                .is_err()
-        );
         access.files_read = true;
-        let frame = calls
-            .start(&mut rpc, access, &shell, request(source))
-            .ok()
-            .unwrap();
+        let path = "archive.ZIP";
+        let archive = request(Operation::Archive(path.into()));
+        let frame = calls.start(&mut rpc, access, &shell, archive).ok().unwrap();
         let frame: Value = serde_json::from_str(&frame).unwrap();
-        assert_eq!(frame["payload"]["relativePath"], "docs/Guide.HTML");
-        for (path, valid) in [
-            ("/api/assets/signed/Guide.HTML", true),
-            ("https://elsewhere.test/Guide.HTML", false),
-        ] {
-            let frame = calls
-                .start(&mut rpc, access, &shell, request(web.clone()))
-                .ok()
-                .unwrap();
-            let frame: Value = serde_json::from_str(&frame).unwrap();
-            assert_eq!(
-                frame["payload"]["resource"],
-                json!({"_tag":"draft-workspace-file","cwd":"/repo","path":"docs/Guide.HTML"})
-            );
-            let response = calls
-                .receive(
-                    &Event::Done {
-                        request_id: frame["id"].as_str().unwrap().into(),
-                        value: json!({"relativeUrl":path}),
-                    },
-                    &shell,
-                )
-                .unwrap();
-            assert_eq!(matches!(response.result, Some(Data::Asset(_))), valid);
-        }
-    }
-    #[test]
-    fn previews_use_draft_assets_and_archive_names_never_become_paths() {
-        let (mut calls, mut rpc, shell, mut access) = fixture();
-        access.files_read = true;
-        for path in ["report.pdf", "sound.mp3", "video.mov", "archive.ZIP"] {
-            let frame = calls
-                .start(
-                    &mut rpc,
-                    access,
-                    &shell,
-                    request(Operation::File(path.into())),
-                )
-                .ok()
-                .unwrap();
-            let frame: Value = serde_json::from_str(&frame).unwrap();
-            assert_eq!(
-                frame["payload"]["resource"],
-                json!({"_tag":"draft-workspace-file","cwd":"/repo","path":path,"disposition":"attachment"})
-            );
-        }
+        assert_eq!(
+            frame["payload"]["resource"],
+            json!({"_tag":"draft-workspace-file","cwd":"/repo","path":path,"disposition":"attachment"})
+        );
         assert!(!document("page.html"));
         use std::io::{Cursor, Write};
         let archive = |path: &str| {
@@ -697,48 +669,10 @@ mod tests {
             panic!("ZIP expected");
         };
         assert_eq!(zip.entries[0].1, "folder/note.txt");
-        assert!(matches!(zip.member(0),Some(Data::Text(s,false)) if &*s=="sample"));
+        assert!(matches!(zip.member(0),Some(Data::Text(s)) if &*s=="sample"));
         assert!(zip.member(99).is_none());
         bytes.pop();
         assert!(zip_index(bytes).is_none());
-    }
-    #[test]
-    fn media_keeps_only_the_scoped_asset_route_for_range_playback() {
-        let (mut calls, mut rpc, shell, mut access) = fixture();
-        access.files_read = true;
-        for (path, asset, valid) in [
-            ("clip.mov", "/api/assets/signed/clip.mov", true),
-            ("book.epub", "/api/assets/signed/book.epub", true),
-            ("clip.mov", "https://other.test/clip.mov", false),
-        ] {
-            let frame = calls
-                .start(
-                    &mut rpc,
-                    access,
-                    &shell,
-                    request(Operation::File(path.into())),
-                )
-                .ok()
-                .unwrap();
-            let id = serde_json::from_str::<Value>(&frame).unwrap()["id"]
-                .as_str()
-                .unwrap()
-                .to_owned();
-            let result = calls
-                .receive(
-                    &Event::Done {
-                        request_id: id,
-                        value: json!({"relativeUrl":asset}),
-                    },
-                    &shell,
-                )
-                .unwrap()
-                .result;
-            assert_eq!(
-                matches!(result,Some(Data::Asset(ref url)) if url.host_str()==Some("example.test")),
-                valid
-            );
-        }
     }
     fn fixture() -> (Calls, Session, Shell, Access) {
         let mut shell = Shell::default();
@@ -760,6 +694,8 @@ mod tests {
             epoch: 2,
             root: "/repo".into(),
             worktree: None,
+            thread: None,
+            folder: None,
             sequence: 1,
             generation: 2,
             operation,
@@ -844,7 +780,7 @@ mod tests {
                         &mut rpc,
                         access,
                         &shell,
-                        request(Operation::File(path.into()))
+                        request(Operation::Read(path.into()))
                     )
                     .is_err()
             );
@@ -880,14 +816,5 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].path, "src/net");
         assert!(entries[0].directory);
-        let file = request(Operation::File("src/lib.rs".into()));
-        assert!(
-            file.decode(&json!({"relativePath":"other","contents":"x"}))
-                .is_none()
-        );
-        assert!(matches!(
-            file.decode(&json!({"relativePath":"src/lib.rs","contents":"x","truncated":true})),
-            Some(Data::Text(_, true))
-        ));
     }
 }

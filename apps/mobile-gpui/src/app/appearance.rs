@@ -421,7 +421,7 @@ pub(super) struct Preferences {
     dm_sans: bool,
     meslo: bool,
     pub(super) math: bool,
-    word_break: bool,
+    pub(super) word_break: bool,
     terminal: Option<f32>,
     code: Option<u8>,
     pub(super) tools: Tools,
@@ -487,6 +487,9 @@ impl Preferences {
     pub(super) fn transcript_code_size(&self) -> f32 {
         self.code
             .map_or_else(|| (0.9 * self.text_size()).max(10.), f32::from)
+    }
+    pub(super) fn code_size(&self) -> f32 {
+        Size::Code.value(self)
     }
     pub(super) fn wrap_code(&self) -> bool {
         self.word_break
@@ -788,7 +791,11 @@ impl Size {
     }
 }
 impl App {
-    fn appearance_change(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Preferences)) {
+    pub(super) fn appearance_change(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Preferences),
+    ) {
         edit(&mut self.settings.prefs.appearance);
         self.scroll.remeasure();
         self.save_preferences(cx);

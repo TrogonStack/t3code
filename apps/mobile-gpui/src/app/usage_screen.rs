@@ -15,6 +15,7 @@ pub(super) mod parts;
 mod progress;
 pub(super) mod view;
 pub(super) use account::Selection;
+pub(super) use view::{Ease, pull_spokes, refresh_color, refresh_fade};
 
 const PULL_TO_REFRESH: gpui::Pixels = px(72.);
 const RECENT: Duration = Duration::from_secs(120);

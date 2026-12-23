@@ -766,5 +766,17 @@
     "pl": "Utracono połączenie. Spróbuj ponownie.",
     "ru": "Соединение потеряно. Повторите попытку.",
     "sv": "Anslutningen bröts. Försök igen."
+  },
+  "The file could not be loaded.": {
+    "es": "No se pudo cargar el archivo.",
+    "zh": "无法加载文件。",
+    "pt-BR": "Não foi possível carregar o arquivo.",
+    "fr": "Le fichier n’a pas pu être chargé.",
+    "de": "Die Datei konnte nicht geladen werden.",
+    "ja": "ファイルを読み込めませんでした。",
+    "ko": "파일을 불러올 수 없습니다.",
+    "pl": "Nie udało się wczytać pliku.",
+    "ru": "Не удалось загрузить файл.",
+    "sv": "Filen kunde inte läsas in."
   }
 }

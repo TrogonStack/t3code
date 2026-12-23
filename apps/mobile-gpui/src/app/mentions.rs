@@ -155,7 +155,7 @@ impl App {
         if let Some(skill) = self.chip_skill(url) {
             if let Some(path) = skill.path.clone() {
                 crate::phone::selection_tick();
-                self.open_file(&path, row, window, cx);
+                self.open_file(&path, None, window, cx);
             }
             return;
         }
@@ -166,11 +166,13 @@ impl App {
             }
             return;
         }
+        if let Some((path, line)) = transcript::linked_file(url) {
+            crate::phone::selection_tick();
+            self.open_linked_file(&path, line, row, window, cx);
+            return;
+        }
         if !url.starts_with("t3-") {
-            match transcript::file_path(url) {
-                Some(path) => self.open_file(&path, row, window, cx),
-                None => cx.open_url(url),
-            }
+            cx.open_url(url);
             return;
         }
         if let Some(quote) = crate::quote::Quote::parse(url) {

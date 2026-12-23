@@ -57,6 +57,7 @@ impl Screen {
             Self::New { .. } => "new-page",
             Self::Thread { .. } => "thread-page",
             Self::Review => "review-page",
+            Self::Files(_) => "files-page",
         }
     }
 
@@ -103,6 +104,7 @@ impl App {
         self.swipe.clear();
         self.thread_settings.sheet = None;
         self.review.closed();
+        self.files.close();
         let old = std::mem::replace(&mut self.screen, screen);
         self.transition = None;
         if reduce_motion(cx)
@@ -134,11 +136,11 @@ impl App {
         });
     }
 
-    /// Slides the review in over the thread it belongs to.
-    pub(super) fn push_review(&mut self, cx: &Context<Self>) {
+    /// Slides the page on top in over the one it now covers.
+    pub(super) fn slide_in(&mut self, behind: Screen, cx: &Context<Self>) {
         self.transition = (!reduce_motion(cx)).then(|| Transition {
-            front: Screen::Review,
-            behind: self.screen.clone(),
+            front: self.face(),
+            behind,
             direction: 1.,
             phase: Phase::Slide {
                 start: cx.background_executor().now(),
@@ -149,6 +151,9 @@ impl App {
     }
 
     fn back_target(&self) -> Option<Screen> {
+        if let Some(under) = self.under_files() {
+            return Some(under);
+        }
         if self.pending.is_some() || self.environments.is_empty() {
             return None;
         }
@@ -168,7 +173,8 @@ impl App {
     }
 
     fn commit_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reviewing() {
+        if self.pop_files(window, cx) {
+        } else if self.reviewing() {
             self.review.closed();
             cx.notify();
         } else if matches!(self.screen, Screen::New { .. } | Screen::Thread { .. })
@@ -208,7 +214,7 @@ impl App {
             && from != if pop { 1. } else { 0. }
         {
             self.transition = Some(Transition {
-                front: self.top_screen(),
+                front: self.face(),
                 behind,
                 direction,
                 phase: Phase::Slide {
@@ -256,7 +262,7 @@ impl App {
                     && !reduce_motion(cx)
                 {
                     self.transition = Some(Transition {
-                        front: self.top_screen(),
+                        front: self.face(),
                         behind,
                         direction,
                         phase: Phase::Drag(progress),
@@ -295,7 +301,7 @@ impl App {
         };
         if motion.phase.done(cx.background_executor().now()) || reduce_motion(cx) {
             let pop = matches!(motion.phase, Phase::Slide { pop: true, .. })
-                && motion.front.same_page(&self.top_screen())
+                && motion.front.same_page(&self.face())
                 && self.back_target().as_ref() == Some(&motion.behind);
             self.transition = None;
             if pop {
@@ -353,6 +359,7 @@ impl App {
             }
             Screen::Review => content.child(self.review_screen(glass, window, cx)),
             Screen::New { .. } => content.child(self.new_thread_screen(window, cx)),
+            Screen::Files(index) => content.child(self.files_screen(*index, glass, window, cx)),
             _ => content.child(self.navigation_screen(screen, cx)),
         };
         let bg = self.settings.prefs.appearance.palette().bg;
@@ -364,11 +371,15 @@ impl App {
         // These scroll under the status bar and the home indicator. Usage keeps its dock and menus inside.
         let full_bleed = matches!(
             screen,
-            Screen::Usage | Screen::UsageAccount(_) | Screen::Thread { .. } | Screen::Review
+            Screen::Usage
+                | Screen::UsageAccount(_)
+                | Screen::Thread { .. }
+                | Screen::Review
+                | Screen::Files(_)
         );
         let safe = safe_area(window, cx);
         let below = match screen {
-            Screen::Thread { .. } => bottom_inset(window, cx),
+            Screen::Thread { .. } | Screen::Files(_) => bottom_inset(window, cx),
             _ => safe.bottom,
         };
         let over = |d: gpui::Stateful<Div>, child: gpui::AnyElement| {
@@ -430,7 +441,7 @@ impl App {
         if self
             .transition
             .as_ref()
-            .is_some_and(|motion| !motion.front.same_page(&self.top_screen()))
+            .is_some_and(|motion| !motion.front.same_page(&self.face()))
         {
             self.transition = None;
         }
@@ -497,14 +508,7 @@ impl App {
             glass::native::hide_tabs(window);
         }
         let front = self
-            .page(
-                &self.top_screen(),
-                tab_offset,
-                glass,
-                native_tabs,
-                window,
-                cx,
-            )
+            .page(&self.face(), tab_offset, glass, native_tabs, window, cx)
             .left(offset);
         let overlays = [
             self.queue_sheet(window, cx),
@@ -533,7 +537,7 @@ impl App {
                             .on_back_gesture(cx.listener(Self::back_gesture)),
                     )
                 } else if (self.screen != Screen::List || self.search.is_some())
-                    && self.pending.is_none()
+                    && (self.pending.is_none() || self.files.is_open())
                     && !covered
                     && !(self.screen == Screen::Connect && self.environments.is_empty())
                 {

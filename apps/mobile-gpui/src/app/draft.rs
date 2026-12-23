@@ -9,7 +9,7 @@ use gpui::{Div, Stateful};
 pub(super) mod attachments;
 pub(super) mod clipboard;
 mod command_menu;
-mod document;
+pub(super) mod document;
 mod edit_menu;
 mod history;
 mod inspector;
@@ -25,7 +25,6 @@ enum Menu {
     Branches,
     Repositories,
     Files,
-    Browser,
     Git,
     Options,
 }
@@ -528,8 +527,8 @@ impl App {
         if self.draft.menu == Some(Menu::Repositories) {
             self.load_workspace_context(false);
         }
-        if self.draft.menu == Some(menu) && matches!(menu, Menu::Git | Menu::Browser) {
-            self.open_inspector(menu, cx);
+        if self.draft.menu == Some(menu) && menu == Menu::Git {
+            self.inspect_git();
         }
         if self.draft.menu == Some(Menu::Files)
             && let Some((env, p)) = self.composer_env()
@@ -574,7 +573,7 @@ impl App {
             Menu::Projects => "Choose project",
             Menu::Branches => "Branch",
             Menu::Repositories => "Repositories",
-            Menu::Files | Menu::Browser => "Files",
+            Menu::Files => "Files",
             Menu::Git => "Git controls",
             Menu::Options => "Options",
         };
@@ -716,7 +715,7 @@ impl App {
                     );
                 }
             }
-            Menu::Git | Menu::Browser => list = self.inspector_list(menu, env, project, cx),
+            Menu::Git => list = self.inspector_list(true, env, project, cx),
             Menu::Files => {
                 list = list.child(
                     div()
@@ -1744,10 +1743,19 @@ impl App {
                     ),
             )
             .child(
-                self.menu_button("draft-files", self.local("Files"), Menu::Browser, cx)
+                button("draft-files", self.local("Files"))
                     .w(px(44.))
                     .child(Icon::Projects.settings("folder", p.text))
-                    .when(!env.access.files_read, |d| d.opacity(0.42)),
+                    .map(|d| {
+                        if env.access.files_read {
+                            d.on_click(cx.listener(|app, _, window, cx| {
+                                app.draft.menu = None;
+                                app.open_files(window, cx);
+                            }))
+                        } else {
+                            d.opacity(0.42)
+                        }
+                    }),
             );
         header = header.child(controls);
         let mut screen = column().flex_1().min_h_0().child(header);

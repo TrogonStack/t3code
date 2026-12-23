@@ -20,7 +20,8 @@ pub(super) enum Target {
         environment: Option<String>,
         id: String,
     },
-    File(String),
+    /// A path and the line it names.
+    File(String, Option<usize>),
     /// A file that belongs to a message.
     Sent(File),
     Picture {
@@ -122,13 +123,13 @@ impl App {
                 .map(|(_, title)| title)
                 .filter(|title| !title.trim().is_empty())
                 .unwrap_or_else(|| self.local("Thread")),
-            Target::File(path) => self
+            Target::File(path, _) => self
                 .placed(path)
                 .map_or_else(|| path.clone(), |place| place.shown().to_owned()),
             Target::Sent(_) | Target::Code { .. } | Target::Prompt(_) => String::new(),
             Target::Skill { label, .. } => label.clone(),
             Target::Picture { key, .. } => match Asset::read(key) {
-                Some(Asset::File(path)) => self.link_title(&Target::File(path)),
+                Some(Asset::File(path)) => self.link_title(&Target::File(path, None)),
                 Some(Asset::Output { .. } | Asset::App { .. }) => String::new(),
                 None => key.clone(),
             },
@@ -188,7 +189,7 @@ impl App {
                     ..item("copy-context", "Copy context")
                 },
             ],
-            Target::File(path) => {
+            Target::File(path, _) => {
                 let Some(place) = self.placed(path) else {
                     return vec![];
                 };
@@ -292,8 +293,8 @@ impl App {
                 row: row.clone(),
                 url: url.to_owned(),
             }
-        } else if let Some(path) = transcript::file_path(url) {
-            Target::File(path)
+        } else if let Some((path, line)) = transcript::linked_file(url) {
+            Target::File(path, line)
         } else {
             return false;
         };
@@ -328,12 +329,12 @@ impl App {
             _ => Default::default(),
         };
         let key = match &target {
-            Target::File(path) => self.asset_key(path),
+            Target::File(path, _) => self.asset_key(path),
             Target::Picture { key, .. } => key.clone(),
             _ => String::new(),
         };
         let place = match (&target, Asset::read(&key)) {
-            (Target::File(path), _) => self.placed(path),
+            (Target::File(path, _), _) => self.placed(path),
             (_, Some(Asset::File(path))) => self.placed(&path),
             _ => None,
         };
@@ -359,7 +360,7 @@ impl App {
                     path: Some(path), ..
                 },
             ) => {
-                self.open_file(&path, &row, window, cx);
+                self.open_file(&path, None, window, cx);
             }
             ("copy-skill", Target::Skill { name, .. }) => copy(Some(format!("${name}")), cx),
             ("copy-block", Target::Code { source, .. }) => copy(Some(source), cx),
@@ -384,7 +385,14 @@ impl App {
             ("copy-full-path", _) => copy(place.and_then(|place| place.copied()), cx),
             ("copy-relative-path", _) => copy(place.and_then(|place| place.relative), cx),
             ("copy-url", _) => copy(Some(key), cx),
-            ("open-file", _) => self.open_asset(&key, &row, window, cx),
+            ("open-file", Target::File(path, line)) => {
+                self.open_linked_file(&path, line, &row, window, cx);
+            }
+            ("open-file", _) => {
+                if let Some(Asset::File(path)) = Asset::read(&key) {
+                    self.open_file(&path, None, window, cx);
+                }
+            }
             ("save", _) => self.take(kept, Task::Share, window, cx),
             ("save-to-library", Target::Sent(file)) => {
                 let kind = if file.mime.starts_with("video/") {
@@ -438,15 +446,21 @@ impl App {
         Asset::File(path.to_owned()).key()
     }
 
-    pub(super) fn open_file(
+    /// Shows a picture or video on its own and any other file in the file viewer.
+    pub(super) fn open_linked_file(
         &mut self,
         path: &str,
+        line: Option<usize>,
         row: &SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = self.asset_key(path);
-        self.open_asset(&key, row, window, cx);
+        if path::library(path).is_some() {
+            let key = self.asset_key(path);
+            self.open_asset(&key, row, window, cx);
+        } else {
+            self.open_file(path, line, window, cx);
+        }
     }
 
     pub(super) fn open_asset(
@@ -483,7 +497,7 @@ impl App {
         }
         let rx = match &target {
             Target::Sent(file) => self.fetch_file(file),
-            Target::File(path) => self.remote_file(&self.asset_key(path), false),
+            Target::File(path, _) => self.remote_file(&self.asset_key(path), false),
             Target::Picture { key, .. } => self.remote_file(key, false),
             Target::Thread { .. }
             | Target::Context { .. }

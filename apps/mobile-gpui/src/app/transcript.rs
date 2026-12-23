@@ -591,6 +591,12 @@ fn web_link(destination: &str) -> bool {
         .is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.has_host())
 }
 
+/// The path and line that the destination of a link to a file names.
+pub(super) fn linked_file(destination: &str) -> Option<(String, Option<usize>)> {
+    let file = links::file(destination)?;
+    Some((file.path, file.line.map(|line| line as usize)))
+}
+
 pub(super) fn file_icon(name: &str) -> Option<Arc<gpui::Image>> {
     links::file_mark(links::icon(name)).map(|mark| mark.image)
 }
@@ -636,7 +642,7 @@ fn clip(source: &str, alt: &str) -> Option<Clip> {
 
 /// How the app loads the image that a message shows, or None when it cannot.
 fn image_source(source: &str) -> Option<String> {
-    if url::Url::parse(source).is_ok_and(|url| crate::net::remote_image::allowed(&url)) {
+    if web_image(source) {
         return Some(source.to_owned());
     }
     let path = source.split(['?', '#']).next()?;
@@ -645,7 +651,11 @@ fn image_source(source: &str) -> Option<String> {
         .map(|path| Asset::File(path.to_owned()).key())
 }
 
-fn html_image(tag: &str) -> Option<Content> {
+pub(super) fn web_image(source: &str) -> bool {
+    url::Url::parse(source).is_ok_and(|url| crate::net::remote_image::allowed(&url))
+}
+
+fn html_image(tag: &str, embed: Embeds) -> Option<Content> {
     use std::sync::LazyLock;
     static ATTR: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r#"(?i)\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#).unwrap()
@@ -672,11 +682,7 @@ fn html_image(tag: &str) -> Option<Content> {
             alt = value;
         }
     }
-    if let Some(clip) = clip(&url, &alt) {
-        return Some(Content::Clip(clip));
-    }
-    let url = image_source(&url)?;
-    Some(Content::Image { url, alt })
+    embed(&url, &alt)
 }
 
 #[cfg(test)]
@@ -709,7 +715,21 @@ fn closed_fence(raw: &str) -> bool {
     })
 }
 
+/// What to show for an image with this source and description. None keeps it a link.
+type Embeds<'a> = &'a dyn Fn(&str, &str) -> Option<Content>;
+
 fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
+    parse_with(markdown, enabled, &|source, alt| {
+        clip(source, alt).map(Content::Clip).or_else(|| {
+            image_source(source).map(|url| Content::Image {
+                url,
+                alt: alt.to_owned(),
+            })
+        })
+    })
+}
+
+fn parse_with(markdown: &str, enabled: bool, embed: Embeds) -> Vec<Block> {
     let mut doc = Document::default();
     let mut style = Style::default();
     let mut links = Vec::new();
@@ -726,7 +746,7 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
             Event::Html(ref text) | Event::InlineHtml(ref text)
                 if !in_table
                     && links.is_empty()
-                    && let Some(image) = html_image(text) =>
+                    && let Some(image) = html_image(text, embed) =>
             {
                 doc.flush();
                 doc.add(image);
@@ -762,9 +782,7 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
             Event::Start(Tag::Strikethrough) => style.strike = true,
             Event::End(TagEnd::Strikethrough) => style.strike = false,
             Event::Start(Tag::Image { dest_url, .. })
-                if !in_table
-                    && links.is_empty()
-                    && (image_source(&dest_url).is_some() || clip(&dest_url, "").is_some()) =>
+                if !in_table && links.is_empty() && embed(&dest_url, "").is_some() =>
             {
                 let mut alt = String::new();
                 let mut depth = 0usize;
@@ -782,10 +800,8 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
                     doc.text = Text::default();
                 }
                 doc.flush();
-                if let Some(clip) = clip(&dest_url, &alt) {
-                    doc.add(Content::Clip(clip));
-                } else if let Some(url) = image_source(&dest_url) {
-                    doc.add(Content::Image { url, alt });
+                if let Some(content) = embed(&dest_url, &alt) {
+                    doc.add(content);
                 }
             }
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
@@ -947,6 +963,21 @@ pub(super) fn has_notes(blocks: &[Block]) -> bool {
 
 pub(super) fn blocks(markdown: &str) -> Rc<[Block]> {
     parse_with_math(markdown, false).into()
+}
+
+/// The text of a file, whose pictures can be files beside it.
+pub(super) fn file_blocks(
+    markdown: &str,
+    math: bool,
+    picture: &dyn Fn(&str) -> Option<String>,
+) -> Rc<[Block]> {
+    parse_with(markdown, math, &|source, alt| {
+        picture(source).map(|url| Content::Image {
+            url,
+            alt: alt.to_owned(),
+        })
+    })
+    .into()
 }
 
 // `width` is the space the text itself has.
@@ -1147,6 +1178,10 @@ mod tests {
         };
         assert_eq!(text.links.len(), 2);
         assert_eq!(&text.body[text.links[0].0.clone()], "café");
+        assert_eq!(
+            linked_file(&text.links[1].1),
+            Some(("/tmp/test".into(), None))
+        );
         assert!(
             text.spans
                 .iter()

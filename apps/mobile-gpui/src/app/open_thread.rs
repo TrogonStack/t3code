@@ -13,7 +13,6 @@ pub(super) struct State {
     pub(super) waited: bool,
     pub(super) settle: Option<gpui::Task<()>>,
     pub(super) git: thread_git::State,
-    pub(super) files: thread_files::State,
 }
 
 impl State {
@@ -24,18 +23,10 @@ impl State {
         self.waited = false;
         self.settle = None;
         self.git.reopened();
-        self.files = Default::default();
     }
 
     pub(super) fn disconnected(&mut self, owner: Owner) {
         self.calls.retain(|(known, _)| *known != owner);
-        if self
-            .thread
-            .as_ref()
-            .is_some_and(|(known, _)| *known == owner)
-        {
-            self.files.disconnected();
-        }
     }
 }
 
@@ -52,6 +43,7 @@ impl App {
             self.open_thread.thread = Some((owner, id));
             let goal = detail.facts.goal.is_some();
             self.open_thread.detail = Some(detail);
+            self.sync_files();
             if !goal && self.shows_thread_sheet(thread_sheet::Kind::Goal) {
                 self.open_thread.sheet = None;
             }
