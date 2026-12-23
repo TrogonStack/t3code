@@ -2,6 +2,9 @@
 #import <AVKit/AVKit.h>
 #import <UIKit/UIKit.h>
 
+void T3TakeSound(void);
+void T3LeaveSound(void);
+
 @interface T3Clip : NSObject <AVPlayerViewControllerDelegate, UIGestureRecognizerDelegate>
 @property(nonatomic, strong) AVPlayer *player;
 @property(nonatomic, strong) NSURL *alias;
@@ -22,9 +25,7 @@
     [self pause];
 }
 - (void)play {
-    AVAudioSession *session = AVAudioSession.sharedInstance;
-    [session setCategory:AVAudioSessionCategoryPlayback error:nil];
-    [session setActive:YES error:nil];
+    T3TakeSound();
     if (self.ended) {
         self.ended = NO;
         [self.player seekToTime:kCMTimeZero toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
@@ -33,11 +34,7 @@
 }
 - (void)pause {
     [self.player pause];
-    // Handing the session back can wait for the audio hardware, so it stays off the main thread.
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        [AVAudioSession.sharedInstance setActive:NO
-            withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
-    });
+    T3LeaveSound();
 }
 - (void)close {
     [NSNotificationCenter.defaultCenter removeObserver:self];

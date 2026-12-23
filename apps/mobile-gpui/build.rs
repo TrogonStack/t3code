@@ -139,6 +139,7 @@ fn settings_labels() {
         "src/app/queue_sheet.rs",
         "src/app/context_sheet.rs",
         "src/app/artifact.rs",
+        "src/app/away_voice.rs",
         "src/app/notice.rs",
         "src/app/quotes.rs",
         "src/app/tiles.rs",
@@ -187,9 +188,12 @@ fn settings_labels() {
         "src/net/uploads.rs",
         "src/compose.rs",
         "src/app/draft_voice.rs",
+        "src/app/read_aloud.rs",
+        "src/app/settings/read_aloud.rs",
         "src/dictation.rs",
         "src/app/appearance.rs",
         "src/app/settings/panels.rs",
+        "src/app/mcp_apps.rs",
         "src/app/settings/threads.rs",
         "src/app/settings/about.rs",
         "src/app/settings/worktrees.rs",
@@ -522,6 +526,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/glass.m");
     println!("cargo:rerun-if-changed=src/phone.m");
     println!("cargo:rerun-if-changed=src/clip_player.m");
+    println!("cargo:rerun-if-changed=src/speech_player.m");
+    println!("cargo:rerun-if-changed=src/mcp_app.m");
     println!("cargo:rerun-if-changed=src/feed_dialog.m");
     println!("cargo:rerun-if-changed=src/attachment_picker.m");
     println!("cargo:rerun-if-changed=src/clipboard.m");
@@ -543,6 +549,8 @@ fn main() {
         .file("src/qr_camera.m")
         .file("src/phone.m")
         .file("src/clip_player.m")
+        .file("src/speech_player.m")
+        .file("src/mcp_app.m")
         .file("src/feed_dialog.m")
         .file("src/attachment_picker.m")
         .file("src/clipboard.m")
@@ -564,6 +572,7 @@ fn main() {
         "AVFoundation",
         "CoreMedia",
         "AVKit",
+        "MediaPlayer",
         "WebKit",
         "PDFKit",
         "UniformTypeIdentifiers",

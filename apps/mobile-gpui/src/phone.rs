@@ -16,6 +16,11 @@ mod native {
             context: *mut c_void,
             finish: extern "C" fn(*mut c_void, bool),
         );
+        fn t3_open_link(
+            url: *const c_char,
+            context: *mut c_void,
+            finish: extern "C" fn(*mut c_void, bool),
+        );
         fn t3_share(host: *mut c_void, text: *const c_char);
         fn t3_activity_alert();
         fn t3_selection_tick();
@@ -91,6 +96,23 @@ mod native {
             unsafe { t3_share(host, text.as_ptr()) }
         }
     }
+    /// Opens a link in the app it belongs to. The answer says whether iOS could.
+    pub fn open_link(url: &str) -> async_channel::Receiver<bool> {
+        let (tx, rx) = async_channel::bounded(1);
+        match CString::new(url) {
+            Ok(url) => unsafe {
+                t3_open_link(url.as_ptr(), Box::into_raw(Box::new(tx)).cast(), finish);
+            },
+            Err(_) => {
+                let _ = tx.try_send(false);
+            }
+        }
+        rx
+    }
+    /// Opens this app's page in the Settings app, where its microphone access is.
+    pub fn open_settings() -> async_channel::Receiver<bool> {
+        open_link("app-settings:")
+    }
     pub fn authorize() -> async_channel::Receiver<bool> {
         let (tx, rx) = async_channel::bounded(1);
         unsafe {
@@ -123,6 +145,12 @@ mod native {
     }
     pub fn language() -> &'static str {
         "en"
+    }
+    pub fn open_link(_: &str) -> async_channel::Receiver<bool> {
+        async_channel::bounded(1).1
+    }
+    pub fn open_settings() -> async_channel::Receiver<bool> {
+        async_channel::bounded(1).1
     }
     pub fn authorize() -> async_channel::Receiver<bool> {
         async_channel::bounded(1).1

@@ -137,6 +137,7 @@ fn rows(case: Case) -> Vec<String> {
             Row::Sent => "sent".into(),
             Row::Setup(_) => "setup".into(),
             Row::Render => "render".into(),
+            Row::App(ref app) => format!("app {}", app.server),
             Row::Images(images) => images
                 .iter()
                 .map(|(path, pending)| format!("{path}{}", if *pending { "…" } else { "" }))

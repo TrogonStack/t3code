@@ -9,23 +9,37 @@ impl App {
         let Some(draft) = self.scheduled.draft.as_mut() else {
             return;
         };
-        if draft.dictation.is_some() || self.scheduled.saving.is_some() || draft.picker.is_some() {
+        if draft.dictation.is_some()
+            || self
+                .away_voice
+                .as_ref()
+                .is_some_and(|away| away.capture.is_some())
+            || self.scheduled.saving.is_some()
+            || draft.picker.is_some()
+        {
             return;
         }
         draft.dictation_error = None;
         let prompt = draft.prompt.entity_id();
         draft.dictation = Some(Capture::start(
-            draft.prompt.clone(),
-            move |app| {
+            std::time::Duration::from_secs(1),
+            move |app, _| {
                 app.scheduled
                     .draft
                     .as_mut()
                     .filter(|draft| draft.prompt.entity_id() == prompt)
                     .map(|draft| &mut draft.dictation)
             },
-            |app, error| {
-                if let Some(draft) = &mut app.scheduled.draft {
-                    draft.dictation_error = Some(error);
+            |app, result, window, cx| {
+                let Some(draft) = &mut app.scheduled.draft else {
+                    return;
+                };
+                match result {
+                    Ok(text) => draft
+                        .prompt
+                        .clone()
+                        .update(cx, |field, cx| field.insert_dictation(&text, window, cx)),
+                    Err(error) => draft.dictation_error = Some(error),
                 }
             },
             window,

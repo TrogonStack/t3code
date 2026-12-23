@@ -381,6 +381,70 @@ impl Flow {
             laid: Rc::default(),
         }
     }
+
+    pub fn shape(&self) -> Shape {
+        Shape(self.laid.clone())
+    }
+}
+
+/// Where the words of a left aligned flow are, once it is laid out.
+pub(super) struct Shape(Rc<RefCell<Option<Laid>>>);
+
+impl Shape {
+    pub fn rects(&self, range: &Range<usize>, bounds: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+        let laid = self.0.borrow();
+        let mut rects = Vec::new();
+        let mut top = bounds.top();
+        for line in laid.iter().flat_map(|laid| &laid.lines) {
+            let edges = line.parts.iter().filter_map(|part| {
+                let start = range.start.max(part.range.start);
+                let end = range.end.min(part.range.end);
+                (start < end).then(|| (part.edge(start), part.edge(end)))
+            });
+            if let Some((left, right)) =
+                edges.reduce(|(left, right), (from, to)| (left.min(from), right.max(to)))
+            {
+                rects.push(Bounds::new(
+                    point(bounds.left() + left, top),
+                    size(right - left, line.height),
+                ));
+            }
+            top += line.height;
+        }
+        rects
+    }
+
+    pub fn index(&self, at: Point<Pixels>, bounds: Bounds<Pixels>) -> usize {
+        let laid = self.0.borrow();
+        let mut bottom = bounds.top();
+        let mut found = 0;
+        for line in laid.iter().flat_map(|laid| &laid.lines) {
+            bottom += line.height;
+            let x = at.x - bounds.left();
+            let part = line.parts.iter().find(|part| x < part.x + part.width);
+            if let Some(part) = part.or(line.parts.last()) {
+                let own = part.text.index_for_x(x - part.x - part.text_x).unwrap_or(0);
+                found = (part.range.start + own).min(part.range.end);
+            }
+            if at.y < bottom {
+                break;
+            }
+        }
+        found
+    }
+}
+
+impl Part {
+    /// The left edge of a byte, where the ends of the part include its icon and padding.
+    fn edge(&self, at: usize) -> Pixels {
+        if at <= self.range.start {
+            self.x
+        } else if at >= self.range.end {
+            self.x + self.width
+        } else {
+            self.x + self.text_x + self.text.x_for_index(at - self.range.start)
+        }
+    }
 }
 
 impl Element for Flow {

@@ -7,6 +7,8 @@ mod list;
 mod math;
 mod review;
 mod sections;
+pub(super) mod spoken;
+pub(super) mod spotlight;
 mod table;
 use super::{
     App, Entry,
@@ -19,6 +21,7 @@ use gpui::{
     StyledText, Window, div, prelude::*, px, rgb,
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use spotlight::Shown;
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -59,7 +62,9 @@ impl Cache {
         let blocks: Rc<[Block]> = if entry.kind == crate::thread::Kind::User {
             user(&entry.text, math)
         } else {
-            fold::reply(&entry.text, math, 0)
+            let mut blocks = fold::reply(&entry.text, math, 0);
+            spoken::seat(&mut blocks, &mut 0);
+            blocks
         }
         .into();
         self.0.truncate(47);
@@ -89,6 +94,9 @@ struct Text {
     spans: Vec<(Range<usize>, Style)>,
     links: Vec<(Range<usize>, String)>,
     marks: Vec<(Range<usize>, Badge)>,
+    /// Its number in the reply, and where this part of it starts.
+    seat: u32,
+    from: usize,
 }
 
 #[derive(Clone)]
@@ -98,6 +106,7 @@ enum Badge {
     Chip { look: String, boxed: bool },
 }
 
+#[derive(Clone, Copy)]
 struct Look {
     ink: Ink,
     fence: Rgba,
@@ -151,6 +160,7 @@ struct Ink {
     user: bool,
     code: gpui::Rgba,
     mono: &'static str,
+    reading: Option<spotlight::Reading>,
 }
 
 impl Ink {
@@ -163,6 +173,7 @@ impl Ink {
                 user,
                 code: tint(p.bubble_text, 0.78),
                 mono,
+                reading: None,
             }
         } else {
             Self {
@@ -172,6 +183,7 @@ impl Ink {
                 user,
                 code: rgb(p.muted),
                 mono,
+                reading: None,
             }
         }
     }
@@ -286,6 +298,15 @@ impl Text {
         let mut line = div().flex().flex_wrap().items_center().min_w_0();
         let mut start = 0;
         for (i, (range, eq)) in self.equations.iter().enumerate() {
+            let formula = eq.view(row, size, ink.text, cx);
+            let formula = match ink.reading {
+                Some(reading) => {
+                    let part = self.part(range.clone());
+                    let formula = formula.into_any_element();
+                    spotlight::over(&part, Shown::Whole, reading, formula, row, cx)
+                }
+                None => formula.into_any_element(),
+            };
             if start < range.start {
                 line = line.child(
                     div()
@@ -294,13 +315,7 @@ impl Text {
                         .child(self.part(start..range.start).view(ink, row, cx)),
                 );
             }
-            line = line.child(
-                div()
-                    .id(("math", i))
-                    .min_w_0()
-                    .max_w_full()
-                    .child(eq.view(row, size, ink.text, cx)),
-            );
+            line = line.child(div().id(("math", i)).min_w_0().max_w_full().child(formula));
             start = range.end;
         }
         if start < self.body.len() {
@@ -314,6 +329,7 @@ impl Text {
     }
 
     fn part(&self, part: Range<usize>) -> Self {
+        let from = self.from + part.start;
         let within = |r: &Range<usize>| {
             let a = r.start.max(part.start);
             let b = r.end.min(part.end);
@@ -336,6 +352,8 @@ impl Text {
                 .iter()
                 .filter_map(|(r, badge)| Some((within(r)?, badge.clone())))
                 .collect(),
+            seat: self.seat,
+            from,
             ..Default::default()
         }
     }
@@ -346,19 +364,23 @@ impl Text {
             let follow = Rc::new(move |url: &str, window: &mut Window, cx: &mut gpui::App| {
                 let _ = app.update(cx, |app, cx| app.follow_link(url, &own, window, cx));
             });
-            let (app, row) = (cx.weak_entity(), row.clone());
+            let (app, own) = (cx.weak_entity(), row.clone());
             let hold = Rc::new(
                 move |url: &str, area, window: &mut Window, cx: &mut gpui::App| {
-                    app.update(cx, |app, cx| app.hold_link(url, &row, area, window, cx))
+                    app.update(cx, |app, cx| app.hold_link(url, &own, area, window, cx))
                         .unwrap_or_default()
                 },
             );
             let links = self.links.clone();
-            return inline::Flow::new(self.body.clone(), runs, links, ink.mono, follow, hold)
-                .into_any_element();
+            let flow = inline::Flow::new(self.body.clone(), runs, links, ink.mono, follow, hold);
+            let Some(reading) = ink.reading else {
+                return flow.into_any_element();
+            };
+            let shown = Shown::Mixed(flow.shape());
+            return spotlight::over(self, shown, reading, flow.into_any_element(), row, cx);
         }
-        StyledText::new(self.body.clone())
-            .with_highlights(self.spans.iter().map(|(range, style)| {
+        let text = StyledText::new(self.body.clone()).with_highlights(self.spans.iter().map(
+            |(range, style)| {
                 (
                     range.clone(),
                     HighlightStyle {
@@ -371,8 +393,13 @@ impl Text {
                         ..Default::default()
                     },
                 )
-            }))
-            .into_any_element()
+            },
+        ));
+        let Some(reading) = ink.reading else {
+            return text.into_any_element();
+        };
+        let shown = Shown::Plain(text.layout().clone());
+        spotlight::over(self, shown, reading, text.into_any_element(), row, cx)
     }
 }
 
@@ -923,6 +950,7 @@ fn parse_with(markdown: &str, enabled: bool, embed: Embeds) -> Vec<Block> {
                     source,
                     syntax: Source::default(),
                     wrap: Rc::default(),
+                    seat: 0,
                 }));
             }
             Event::Rule => {
@@ -999,8 +1027,14 @@ pub(super) fn message(
     } else {
         (rgb(p.code_bg), rgb(p.line))
     };
+    let mut ink = Ink::new(p, user, mono);
+    let reading = if user { None } else { app.reading(row) };
+    ink.reading = reading.map(|lit| spotlight::Reading {
+        lit,
+        light: prefs.is_light(),
+    });
     let look = Look {
-        ink: Ink::new(p, user, mono),
+        ink,
         fence,
         border,
         code_text: if user { p.bubble_text } else { p.code_text },
@@ -1022,45 +1056,62 @@ pub(super) fn message(
                 .map_or(0., |place| place.indent(&font, size, cx));
             let inner = width - indent - if block.quote { 14. } else { 0. };
             let mut lead = look.line_height;
-            let body = match &block.content {
-                Content::Image { url, alt } => {
-                    app.remote_picture(row, ("markdown-image", i), url, alt, inner, cx)
-                }
-                Content::Clip(clip) => {
-                    app.linked_clip(row, clip, if user { 20. } else { 10. }, inner, cx)
-                }
-                Content::Prose(text, heading) => {
-                    let heading = heading.map(|level| {
-                        let (base, minimum) = match level {
-                            1 => (21., 16.),
-                            2 => (19., 14.),
-                            3 => (17., 13.),
-                            _ => (15., 12.),
-                        };
-                        (base * scale).round().max(minimum)
-                    });
-                    if let Some(size) = heading {
-                        lead = size * 1.35;
+            let body =
+                match &block.content {
+                    Content::Image { url, alt } => {
+                        app.remote_picture(row, ("markdown-image", i), url, alt, inner, cx)
                     }
-                    div()
-                        .min_h(px(lead))
-                        .when_some(heading, |d, size| {
-                            d.font_weight(FontWeight::BOLD)
-                                .text_size(px(size))
-                                .line_height(px(lead))
-                        })
-                        .child(text.rich(look.ink, row, size, cx))
-                }
-                Content::Code(fence) => code::view(fence, &look, app, row, cx),
-                Content::Table(rows, align) => table::view(rows, align, &look, row, cx),
-                Content::Divider => div().h(px(1.)).bg(border),
-                Content::Fold(fold) => fold::view(fold, app, row, user, inner, cx),
-                Content::Template(template) => fold::template(template, app, row, cx),
-                Content::Review(note) => {
-                    let id = format!("{row}-{i}");
-                    app.comment_card(&note.comment, &id, row, note.own, (1., inner), cx)
-                }
-            };
+                    Content::Clip(clip) => {
+                        app.linked_clip(row, clip, if user { 20. } else { 10. }, inner, cx)
+                    }
+                    Content::Prose(text, heading) => {
+                        let heading = heading.map(|level| {
+                            let (base, minimum) = match level {
+                                1 => (21., 16.),
+                                2 => (19., 14.),
+                                3 => (17., 13.),
+                                _ => (15., 12.),
+                            };
+                            (base * scale).round().max(minimum)
+                        });
+                        if let Some(size) = heading {
+                            lead = size * 1.35;
+                        }
+                        div()
+                            .min_h(px(lead))
+                            .when_some(heading, |d, size| {
+                                d.font_weight(FontWeight::BOLD)
+                                    .text_size(px(size))
+                                    .line_height(px(lead))
+                            })
+                            .child(text.rich(look.ink, row, size, cx))
+                    }
+                    Content::Code(fence) => {
+                        code::view(fence, &look, app, row, cx).relative().children(
+                            spotlight::over_box(fence.seat..fence.seat + 1, ink.reading, cx),
+                        )
+                    }
+                    Content::Table(rows, align) => {
+                        let mut cells = rows.iter().flatten().map(|cell| cell.seat);
+                        let first = cells.next().unwrap_or_default();
+                        let seats = first..cells.next_back().unwrap_or(first) + 1;
+                        // A cell only answers to taps; the table is tinted whole.
+                        let mut look = look;
+                        look.ink.reading = ink
+                            .reading
+                            .map(|own| spotlight::Reading { lit: None, ..own });
+                        table::view(rows, align, &look, row, cx)
+                            .relative()
+                            .children(spotlight::over_box(seats, ink.reading, cx))
+                    }
+                    Content::Divider => div().h(px(1.)).bg(border),
+                    Content::Fold(fold) => fold::view(fold, app, row, user, inner, cx),
+                    Content::Template(template) => fold::template(template, app, row, cx),
+                    Content::Review(note) => {
+                        let id = format!("{row}-{i}");
+                        app.comment_card(&note.comment, &id, row, note.own, (1., inner), cx)
+                    }
+                };
             let previous = i.checked_sub(1).and_then(|i| blocks.get(i));
             let gap = px(block.gap(previous));
             let joined = block.quote && previous.is_some_and(|previous| previous.quote);

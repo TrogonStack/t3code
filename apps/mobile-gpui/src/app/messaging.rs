@@ -82,6 +82,7 @@ impl App {
         });
         self.send_error = None;
         self.draft_voice = None;
+        self.voice_error = None;
         self.draft.clear();
         cx.subscribe(
             &self.input,
@@ -99,6 +100,7 @@ impl App {
             this.prune_attachment_refs(cx);
             this.defer_save_draft(cx);
             this.send_error = None;
+            this.voice_error = None;
             cx.notify();
         })
         .detach();
@@ -166,6 +168,7 @@ impl App {
             self.close_usage();
         }
         self.save_draft(cx);
+        self.leave_voice(cx);
         self.discard_draft_uploads();
         self.model = selected_model;
         self.show_screen(Screen::New { owner, project }, cx);
@@ -173,6 +176,7 @@ impl App {
         self.load_draft(cx);
         self.select_slot(slot);
         self.recover_draft(cx);
+        self.return_voice();
         self.remember_focused_project(cx);
         cx.notify();
     }

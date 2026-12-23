@@ -156,6 +156,7 @@ pub struct Activity {
     pub expands: bool,
     pub answers: Vec<Answer>,
     pub sign_in: Option<SignIn>,
+    pub app: Option<std::sync::Arc<super::mcp_app::Reference>>,
     pub preview: String,
     pub tool: String,
     pub message: String,
@@ -299,6 +300,7 @@ impl Activity {
             body: body(item, kind, action, &files),
             answers: answers(item),
             sign_in: SignIn::read(item),
+            app: super::mcp_app::Reference::read(item).map(std::sync::Arc::new),
             preview: String::new(),
             message: match kind {
                 Kind::Error => clip(&string(&item["failure"]["message"]), BODY),

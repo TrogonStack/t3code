@@ -225,6 +225,48 @@ impl App {
         cx.notify();
     }
 
+    /// Queues a message that was not written in the composer, whose draft stays as it is.
+    pub(super) fn queue_text(
+        &mut self,
+        owner: Owner,
+        thread: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let env = self
+            .environments
+            .iter()
+            .find(|e| e.id == owner && e.session_saved);
+        let opened = self.opened().filter(|o| o.owner == owner && o.id == thread);
+        let environment = opened.and_then(|o| o.environment.clone());
+        let slot = env.map(|env| Slot::for_queued_reply(&env.base));
+        let (Some(environment), Some(Ok(Some(slot)))) = (environment, slot) else {
+            return false;
+        };
+        let reply = Reply {
+            environment,
+            thread,
+            queue: true,
+            fresh: false,
+            compact: false,
+            created_ms: now_ms(),
+            runtime: None,
+        };
+        let snapshot = Snapshot {
+            text,
+            options: Default::default(),
+            model: None,
+            files: Default::default(),
+        };
+        if !self.keep_reply(owner, &slot, reply, snapshot) {
+            return false;
+        }
+        self.remeasure_tail();
+        self.resume_outbox(owner, cx);
+        cx.notify();
+        true
+    }
+
     /// Saves a reply on this device, where it waits for its turn to go out.
     pub(super) fn keep_reply(
         &mut self,

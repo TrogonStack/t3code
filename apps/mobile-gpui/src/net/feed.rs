@@ -47,6 +47,10 @@ pub enum Ask {
     DismissSignIns {
         servers: Vec<String>,
     },
+    /// The agents' own servers that T3's sessions skip.
+    TurnOffServers {
+        servers: Vec<String>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -155,7 +159,7 @@ impl Calls {
                 Ask::CancelSetup { .. } | Ask::Prepare { .. } => access.operate,
                 Ask::Save { .. } => access.files_write,
                 Ask::SignIn { .. } => access.providers_manage,
-                Ask::DismissSignIns { .. } => access.settings_write,
+                Ask::DismissSignIns { .. } | Ask::TurnOffServers { .. } => access.settings_write,
             };
         let streaming = matches!(
             ask,
@@ -212,6 +216,9 @@ impl Calls {
                 }
                 Ask::DismissSignIns { servers } => rpc.request::<rpc::ServerUpdateSettings>(
                     &json!({"patch": {"dismissedMcpSignIns": servers}}),
+                ),
+                Ask::TurnOffServers { servers } => rpc.request::<rpc::ServerUpdateSettings>(
+                    &json!({"patch": {"disabledAgentMcpServers": servers}}),
                 ),
             }
         };

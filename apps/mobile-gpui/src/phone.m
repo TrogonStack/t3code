@@ -73,6 +73,18 @@ void t3_confirm(UIView *host, const char *title, const char *message,
     [parent presentViewController:alert animated:YES completion:nil];
 }
 
+void t3_open_link(const char *text, void *context, void (*finish)(void *, bool)) {
+    NSString *string = [NSString stringWithUTF8String:text];
+    NSURL *url = string ? [NSURL URLWithString:string] : nil;
+    if (!url) {
+        finish(context, false);
+        return;
+    }
+    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL opened) {
+        dispatch_async(dispatch_get_main_queue(), ^{ finish(context, opened); });
+    }];
+}
+
 void t3_share(UIView *host, const char *text) {
     UIViewController *parent = host.window.rootViewController;
     NSString *message = [NSString stringWithUTF8String:text];

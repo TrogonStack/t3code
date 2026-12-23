@@ -61,6 +61,29 @@ impl App {
         async move { answer.recv().await.ok() }
     }
 
+    pub(super) fn ask_anywhere(
+        &self,
+        title: String,
+        message: String,
+        accept: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<bool> {
+        let cancel = self.local("Cancel");
+        cx.spawn(async move |_, cx| {
+            let answer = cx.update(|cx| {
+                let window = *cx.windows().first()?;
+                let labels = [&*title, &message, &cancel, &accept];
+                window
+                    .update(cx, |_, window, cx| present(labels, false, window, cx))
+                    .ok()
+            });
+            match answer {
+                Some(answer) => answer.await,
+                None => false,
+            }
+        })
+    }
+
     pub(super) fn report(&self, title: String, message: String, cx: &mut Context<Self>) {
         let ok = self.local("OK");
         cx.spawn(async move |_, cx| {

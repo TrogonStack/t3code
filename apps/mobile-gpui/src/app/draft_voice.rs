@@ -22,6 +22,7 @@ enum Phase {
 
 // Dropping the draft's capture detaches native callbacks and cancels its event listener.
 pub(super) struct Capture {
+    pub(super) id: u64,
     session: Session,
     levels: [f32; 64],
     phase: Phase,
@@ -29,13 +30,16 @@ pub(super) struct Capture {
 }
 
 impl Capture {
+    /// `slot` finds where the capture with this id is kept, and `land` takes its result.
     pub(super) fn start(
-        input: Entity<TextInput>,
-        slot: impl Fn(&mut App) -> Option<&mut Option<Self>> + 'static,
-        on_error: fn(&mut App, &'static str),
+        interval: Duration,
+        slot: impl Fn(&mut App, u64) -> Option<&mut Option<Self>> + 'static,
+        land: fn(&mut App, Result<String, &'static str>, &mut Window, &mut Context<App>),
         window: &mut Window,
         cx: &mut Context<App>,
     ) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         window.dismiss_virtual_keyboard();
         window.blur(cx);
         let (session, events) = Session::start();
@@ -44,8 +48,7 @@ impl Capture {
             while let Ok(event) = events.recv().await {
                 let done = matches!(event, Event::Finished(_));
                 let result = this.update_in(cx, |app, window, cx| {
-                    let metered = matches!(app.screen, Screen::New { .. } | Screen::Thread { .. });
-                    let Some(capture) = slot(app) else {
+                    let Some(capture) = slot(app, id) else {
                         return;
                     };
                     let Some(voice) = capture.as_mut() else {
@@ -54,17 +57,14 @@ impl Capture {
                     match event {
                         Event::Recording => {
                             let slot = slot.clone();
-                            let interval = if metered { 80 } else { 1000 };
                             voice.phase = Phase::Recording {
                                 started: cx.background_executor().now(),
                                 _clock: cx.spawn(async move |this, cx| {
                                     loop {
-                                        cx.background_executor()
-                                            .timer(Duration::from_millis(interval))
-                                            .await;
+                                        cx.background_executor().timer(interval).await;
                                         if this
                                             .update(cx, |app, cx| {
-                                                if let Some(Some(voice)) = slot(app) {
+                                                if let Some(Some(voice)) = slot(app, id) {
                                                     voice.levels.rotate_left(1);
                                                     voice.levels[63] =
                                                         level(voice.session.amplitude());
@@ -81,12 +81,7 @@ impl Capture {
                         }
                         Event::Finished(result) => {
                             *capture = None;
-                            match result {
-                                Ok(text) => input.update(cx, |input, cx| {
-                                    input.insert_dictation(&text, window, cx)
-                                }),
-                                Err(error) => on_error(app, error),
-                            }
+                            land(app, result, window, cx);
                         }
                     }
                     cx.notify();
@@ -97,6 +92,7 @@ impl Capture {
             }
         });
         Self {
+            id,
             session,
             levels: [0.; 64],
             phase: Phase::Preparing,
@@ -106,6 +102,11 @@ impl Capture {
 
     pub(super) fn recording(&self) -> bool {
         matches!(self.phase, Phase::Recording { .. })
+    }
+
+    /// The loudness of the last moments, newest last.
+    pub(super) fn levels(&self) -> &[f32] {
+        &self.levels
     }
 
     pub(super) fn finish(&mut self) {
@@ -148,23 +149,16 @@ fn button(id: &'static str, label: String) -> gpui::Stateful<Div> {
 impl App {
     fn start_draft_voice(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some()
-            || self.draft_voice.is_some()
+            || self.dictating()
             || self.draft.picking
             || self.composer_blocked()
             || !matches!(self.screen, Screen::New { .. } | Screen::Thread { .. })
         {
             return;
         }
-        self.send_error = None;
-
-        let input_id = self.input.entity_id();
-        self.draft_voice = Some(Capture::start(
-            self.input.clone(),
-            move |app| (app.input.entity_id() == input_id).then_some(&mut app.draft_voice),
-            |app, error| app.send_error = Some(app.local(error)),
-            window,
-            cx,
-        ));
+        self.away_voice = None;
+        self.voice_error = None;
+        self.draft_voice = Some(self.record_draft(window, cx));
         cx.notify();
     }
 
@@ -177,13 +171,28 @@ impl App {
             color,
             include_bytes!("../../resources/icons/microphone.svg"),
         );
+        let settings = self.voice_error.is_some_and(away_voice::needs_settings);
+        let label = self.local(if settings {
+            "Open microphone settings"
+        } else {
+            "Start dictation"
+        });
+        let busy = self.pending.is_some() || self.dictating();
         div().flex_none().child(
-            button("draft-dictate", self.local("Start dictation"))
+            button("draft-dictate", label)
                 .child(mic)
-                .when(self.pending.is_none(), |d| {
-                    d.on_click(cx.listener(Self::start_draft_voice))
+                .when(!busy, |d| {
+                    d.on_click(cx.listener(move |app, event, window, cx| {
+                        if settings {
+                            app.voice_error = None;
+                            crate::phone::open_settings();
+                            cx.notify();
+                        } else {
+                            app.start_draft_voice(event, window, cx);
+                        }
+                    }))
                 })
-                .when(self.pending.is_some(), |d| d.opacity(0.4)),
+                .when(busy, |d| d.opacity(0.4)),
         )
     }
 

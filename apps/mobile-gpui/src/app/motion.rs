@@ -105,6 +105,7 @@ impl App {
         self.thread_settings.sheet = None;
         self.review.closed();
         self.files.close();
+        self.stop_preview();
         let old = std::mem::replace(&mut self.screen, screen);
         self.transition = None;
         if reduce_motion(cx)
@@ -516,6 +517,7 @@ impl App {
             self.thread_settings_sheet(window, cx),
             self.thread_sheet(window, cx),
             self.panel_sheet(window, cx),
+            self.app_screen(window, cx),
             self.popup_view(window, cx),
         ];
         let covered = overlays.iter().any(Option::is_some);

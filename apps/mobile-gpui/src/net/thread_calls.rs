@@ -40,6 +40,8 @@ macro_rules! methods {
             PairingCode,
             /// Finds the address in `urls` at which this device gets an answer from a machine.
             Reach,
+            /// Asks the environment itself, over HTTP, for speech or what it can speak with.
+            Voice,
             $($name,)+
         }
 
@@ -47,7 +49,7 @@ macro_rules! methods {
             fn request(self, rpc: &mut Session, payload: &Value) -> Result<(String, String), String> {
                 match self {
                     Self::Dispatch => rpc.request::<rpc::OrchestrationDispatchCommand>(payload),
-                    Self::PairingCode | Self::Reach => Err(String::new()),
+                    Self::PairingCode | Self::Reach | Self::Voice => Err(String::new()),
                     $(Self::$name => {
                         struct Call;
                         impl rpc::Method for Call {
@@ -63,7 +65,7 @@ macro_rules! methods {
 
             fn seconds(self) -> Option<u64> {
                 match self {
-                    Self::Dispatch | Self::PairingCode | Self::Reach => Some(30),
+                    Self::Dispatch | Self::PairingCode | Self::Reach | Self::Voice => Some(30),
                     $(Self::$name => (!$streaming).then_some($seconds),)+
                 }
             }
@@ -94,6 +96,12 @@ methods! {
     LinkedItem "peerLinks.threadItem" false 60,
     LinkNames "peerLinks.names" false 5,
     PairClient "peerLinks.pairClient" false 60,
+    TurnItem "orchestration.getTurnItem" false 60,
+    AssetAddress "assets.createUrl" false 20,
+    AppToolInfo "mcpApps.toolInfo" false 60,
+    AppCallTool "mcpApps.callTool" false 600,
+    AppReadResource "mcpApps.readResource" false 120,
+    AppUpdateContext "mcpApps.updateModelContext" false 60,
     CommandOutput "orchestration.subscribeCommandOutput" true 0,
 }
 
@@ -194,6 +202,24 @@ impl Calls {
         if request.method == Method::Reach {
             tokio::spawn(async move {
                 let _ = request.reply.try_send(reach(payload).await);
+            });
+            return None;
+        }
+        if request.method == Method::Voice {
+            let answer = super::voice::call(self.base.clone(), self.token.clone(), payload);
+            tokio::spawn(async move {
+                let answer = tokio::select! {
+                    answer = answer => answer,
+                    () = request.reply.closed() => return,
+                };
+                let saved = answer
+                    .as_ref()
+                    .ok()
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let (Err(_), Some(path)) = (request.reply.try_send(answer), saved) {
+                    let _ = tokio::fs::remove_file(path).await;
+                }
             });
             return None;
         }

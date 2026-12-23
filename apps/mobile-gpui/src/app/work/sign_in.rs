@@ -31,6 +31,7 @@ struct Sheet {
 enum Step {
     Start,
     Finish,
+    TurnOff,
     Dismiss,
 }
 
@@ -53,6 +54,13 @@ impl App {
             let signed = self.sign_ins.signed.get(&key);
             signed.is_some_and(|at| target.noticed_ms <= *at)
         })
+    }
+
+    pub(super) fn server_off(&self, activity: &Activity) -> bool {
+        let info = self.media_scope().and_then(|(env, _)| env.info.as_ref());
+        let target = activity.sign_in.as_ref();
+        info.zip(target)
+            .is_some_and(|(info, target)| info.agent_servers.is_off(&target.server))
     }
 
     pub(super) fn open_sign_in(
@@ -83,6 +91,12 @@ impl App {
         self.show_sign_in(title, window, cx);
     }
 
+    fn servers_off(&self, server: &str) -> Option<Vec<String>> {
+        let (env, _) = self.media_scope()?;
+        let info = env.info.as_ref().filter(|_| env.access.settings_write)?;
+        info.agent_servers.with_off(server)
+    }
+
     /// The settings with this server added to those that never ask again.
     fn dismissed(&self, server: &str) -> Option<Vec<String>> {
         let (env, _) = self.media_scope()?;
@@ -99,7 +113,8 @@ impl App {
             return;
         }
         if let (Step::Start, Some(page)) = (step, &sheet.page) {
-            cx.open_url(page);
+            let page = page.clone();
+            self.open_sign_in_page(&page, window, cx);
             return;
         }
         let Some((env, thread)) = self.media_scope() else {
@@ -118,6 +133,10 @@ impl App {
                 thread: thread.to_owned(),
                 target: sheet.target.clone(),
                 callback: Some(callback),
+            },
+            Step::TurnOff => match self.servers_off(&sheet.target.server) {
+                Some(servers) => Ask::TurnOffServers { servers },
+                None => return,
             },
             Step::Dismiss => match self.dismissed(&sheet.target.server) {
                 Some(servers) => Ask::DismissSignIns { servers },
@@ -162,6 +181,31 @@ impl App {
         .detach();
     }
 
+    fn open_sign_in_page(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.sign_ins.sheet else {
+            return;
+        };
+        sheet.error = None;
+        let shown = Rc::downgrade(&sheet.shown);
+        let opened = crate::phone::open_link(page);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            if opened.recv().await != Ok(false) {
+                return;
+            }
+            let _ = this.update(cx, |app, cx| {
+                let error = app.local("Could not open the sign-in page.");
+                if let Some(sheet) = &mut app.sign_ins.sheet
+                    && shown.upgrade().is_some()
+                {
+                    sheet.error = Some(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn settle_sign_in(
         &mut self,
         step: Step,
@@ -184,10 +228,10 @@ impl App {
         match (step, page) {
             (Step::Start, Some(page)) => {
                 sheet.page = Some(page.clone());
-                cx.open_url(&page);
+                self.open_sign_in_page(&page, window, cx);
                 self.raise_context(window, cx);
             }
-            (Step::Dismiss, _) => {
+            (Step::Dismiss | Step::TurnOff, _) => {
                 self.close_context(window, cx);
             }
             _ => {
@@ -269,11 +313,23 @@ impl App {
                         .on_click(step(Step::Finish)),
                 )
             })
-            .when(self.dismissed(&sheet.target.server).is_some(), |d| {
-                d.child(
-                    self.text_button("dismiss-sign-in", None, "Don't ask again", busy)
-                        .on_click(step(Step::Dismiss)),
-                )
+            .map(|d| {
+                let server = &sheet.target.server;
+                if self.servers_off(server).is_some() {
+                    let spoken = self.local("Turn off {server} for agents in T3 Code");
+                    d.child(
+                        self.text_button("turn-off-server", None, "Turn off", busy)
+                            .aria_label(spoken.replace("{server}", server))
+                            .on_click(step(Step::TurnOff)),
+                    )
+                } else if self.dismissed(server).is_some() {
+                    d.child(
+                        self.text_button("dismiss-sign-in", None, "Don't ask again", busy)
+                            .on_click(step(Step::Dismiss)),
+                    )
+                } else {
+                    d
+                }
             })
             .child(
                 self.text_button("cancel-sign-in", None, "Cancel", false)

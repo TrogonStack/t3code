@@ -2,6 +2,29 @@
 #import <objc/runtime.h>
 #import <WebKit/WebKit.h>
 
+// A web view in the feed that tells whether it still scrolls up (1) or down (2) by itself.
+@protocol T3ScrollsInside
+- (NSUInteger)scrollEdges;
+@end
+
+// The viewport is a fixed iframe. Its scrolling dimensions are invisible
+// to the outer UIScrollView. Keep the edge channel out of the page world.
+void T3ReportScrollEdges(WKUserContentController *controller, id<WKScriptMessageHandler> handler, NSString *page) {
+    WKContentWorld *world = [WKContentWorld worldWithName:@"T3ArtifactScroll"];
+    NSString *script = [NSString stringWithFormat:
+        @"(()=>{if(window===top||parent!==top||!(%@))return;"
+         "let last;function report(){const y=window.scrollY;"
+         "const max=Math.max(document.documentElement.scrollHeight,document.body?.scrollHeight||0)-innerHeight;"
+         "const edges=(y>1?1:0)|(max-y>1?2:0);"
+         "if(edges!==last){last=edges;window.webkit.messageHandlers.edges.postMessage(edges)}}"
+         "addEventListener('scroll',report,{passive:true});addEventListener('resize',report);"
+         "const observer=new ResizeObserver(report);observer.observe(document.documentElement);"
+         "if(document.body)observer.observe(document.body);report()})()", page];
+    [controller addScriptMessageHandler:handler contentWorld:world name:@"edges"];
+    [controller addUserScript:[[WKUserScript alloc] initWithSource:script
+        injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:NO inContentWorld:world]];
+}
+
 @interface T3Document : UIViewController <WKNavigationDelegate>
 @end
 
@@ -83,22 +106,7 @@ typedef void (*T3QuoteResult)(void *, size_t, size_t);
     config.dataDetectorTypes = WKDataDetectorTypeNone;
     config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
     if (embedded) {
-        // The viewport is a fixed iframe. Its scrolling dimensions are invisible
-        // to the outer UIScrollView. Keep the edge channel out of the page world.
-        WKContentWorld *world = [WKContentWorld worldWithName:@"T3ArtifactScroll"];
-        NSString *script =
-            @"(()=>{if(window===top||parent!==top||location.href!=='about:srcdoc')return;"
-             "let last;function report(){const y=window.scrollY;"
-             "const max=Math.max(document.documentElement.scrollHeight,document.body?.scrollHeight||0)-innerHeight;"
-             "const edges=(y>1?1:0)|(max-y>1?2:0);"
-             "if(edges!==last){last=edges;window.webkit.messageHandlers.edges.postMessage(edges)}}"
-             "addEventListener('scroll',report,{passive:true});addEventListener('resize',report);"
-             "const observer=new ResizeObserver(report);observer.observe(document.documentElement);"
-             "if(document.body)observer.observe(document.body);report()})()";
-        WKUserContentController *controller = config.userContentController;
-        [controller addScriptMessageHandler:self contentWorld:world name:@"edges"];
-        [controller addUserScript:[[WKUserScript alloc] initWithSource:script
-            injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:NO inContentWorld:world]];
+        T3ReportScrollEdges(config.userContentController, self, @"location.href==='about:srcdoc'");
     }
     WKWebView *browser = [[WKWebView alloc] initWithFrame:CGRectZero configuration:config];
     browser.navigationDelegate = self;
@@ -173,17 +181,18 @@ bool t3_artifact(UIView *host, const uint8_t *title, size_t titleLen,
 }
 
 // The wrapper clips at scroll boundaries while WebKit keeps its original viewport.
-@interface T3ArtifactClip : UIView
+@interface T3ArtifactClip : UIView <T3ScrollsInside>
 @property(nonatomic, strong) WKWebView *browser;
 @property(nonatomic, strong) T3ArtifactSheet *policy;
 @property(nonatomic) BOOL painted;
 @end
 @implementation T3ArtifactClip
+- (NSUInteger)scrollEdges { return self.policy.scrollEdges; }
 @end
 
 @interface T3ArtifactViews : NSObject <UIGestureRecognizerDelegate>
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, T3ArtifactClip *> *clips;
-@property(nonatomic, weak) T3ArtifactClip *drag;
+@property(nonatomic, weak) UIView<T3ScrollsInside> *drag;
 @end
 
 @protocol T3ArtifactScrollHost
@@ -193,8 +202,8 @@ bool t3_artifact(UIView *host, const uint8_t *title, size_t titleLen,
 @implementation T3ArtifactViews
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gesture shouldReceiveTouch:(UITouch *)touch {
     for (UIView *v = touch.view; v; v = v.superview) {
-        if ([v isKindOfClass:T3ArtifactClip.class]) {
-            self.drag = (T3ArtifactClip *)v;
+        if ([v conformsToProtocol:@protocol(T3ScrollsInside)]) {
+            self.drag = (UIView<T3ScrollsInside> *)v;
             return YES;
         }
     }
@@ -212,7 +221,7 @@ bool t3_artifact(UIView *host, const uint8_t *title, size_t titleLen,
     CGFloat dy = [pan translationInView:pan.view].y;
     // GPUI resets translation after each dispatched step. Discard movement
     // consumed by WebKit so reaching an edge cannot jump the transcript.
-    BOOL consumed = (self.drag.policy.scrollEdges & (dy > 0 ? 1 : 2)) != 0;
+    BOOL consumed = (self.drag.scrollEdges & (dy > 0 ? 1 : 2)) != 0;
     [pan setTranslation:CGPointMake(0, consumed ? 0 : dy) inView:pan.view];
     if (!consumed || pan.state != UIGestureRecognizerStateChanged) {
         [(id<T3ArtifactScrollHost>)pan.view handleScroll:pan];
@@ -222,8 +231,7 @@ bool t3_artifact(UIView *host, const uint8_t *title, size_t titleLen,
 
 static char artifactViewsKey;
 
-void t3_inline_artifact(UIView *host, uint64_t identifier, const float *r,
-                        const uint8_t *body, size_t length) {
+static T3ArtifactViews *artifactViews(UIView *host) {
     T3ArtifactViews *views = objc_getAssociatedObject(host, &artifactViewsKey);
     if (!views) {
         views = [T3ArtifactViews new];
@@ -239,6 +247,16 @@ void t3_inline_artifact(UIView *host, uint64_t identifier, const float *r,
             [host addGestureRecognizer:pan];
         }
     }
+    return views;
+}
+
+void T3ScrollThrough(UIView *host) {
+    artifactViews(host);
+}
+
+void t3_inline_artifact(UIView *host, uint64_t identifier, const float *r,
+                        const uint8_t *body, size_t length) {
+    T3ArtifactViews *views = artifactViews(host);
     T3ArtifactClip *clip = views.clips[@(identifier)];
     if (!clip) {
         NSString *source = [[NSString alloc] initWithBytes:body length:length encoding:NSUTF8StringEncoding];
