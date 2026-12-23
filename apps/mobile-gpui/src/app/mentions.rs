@@ -186,6 +186,10 @@ impl App {
             self.open_linked_file(&path, line, row, window, cx);
             return;
         }
+        if let Some(url) = self.local_address(url) {
+            self.open_local(url, window, cx);
+            return;
+        }
         if !url.starts_with("t3-") {
             cx.open_url(url);
             return;

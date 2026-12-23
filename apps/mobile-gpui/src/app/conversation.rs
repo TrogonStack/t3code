@@ -445,6 +445,7 @@ impl App {
         let clear = self.media.clear.clone();
         let hidden = self.covers_thread();
         let header = self.conversation_header(owner, title, top, under, glass, cx);
+        let float = self.float_view(top);
         let progress = self.git_progress_view(top, cx);
         page.children(notice.map(|d| d.absolute().inset_0()))
             .child(
@@ -534,6 +535,7 @@ impl App {
                 .inset_0(),
             )
             .child(header)
+            .children(float)
             .children(progress)
     }
 

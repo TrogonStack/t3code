@@ -1378,5 +1378,53 @@
     "pl": "Kopiuj wszystko",
     "ru": "Скопировать всё",
     "sv": "Kopiera allt"
+  },
+  "One tab open": {
+    "es": "Una pestaña abierta",
+    "zh": "已打开 1 个标签页",
+    "pt-BR": "Uma aba aberta",
+    "fr": "Un onglet ouvert",
+    "de": "Ein Tab geöffnet",
+    "ja": "1 個のタブを開いています",
+    "ko": "탭 1개 열림",
+    "pl": "Jedna karta otwarta",
+    "ru": "Открыта одна вкладка",
+    "sv": "En flik öppen"
+  },
+  "{count} tabs open": {
+    "es": "{count} pestañas abiertas",
+    "zh": "已打开 {count} 个标签页",
+    "pt-BR": "{count} abas abertas",
+    "fr": "{count} onglets ouverts",
+    "de": "{count} Tabs geöffnet",
+    "ja": "{count} 個のタブを開いています",
+    "ko": "탭 {count}개 열림",
+    "pl": "{count} otwartych kart",
+    "ru": "Открыто вкладок: {count}",
+    "sv": "{count} flikar öppna"
+  },
+  "One device open": {
+    "es": "Un dispositivo abierto",
+    "zh": "已打开 1 台设备",
+    "pt-BR": "Um dispositivo aberto",
+    "fr": "Un appareil ouvert",
+    "de": "Ein Gerät geöffnet",
+    "ja": "1 台のデバイスを開いています",
+    "ko": "기기 1개 열림",
+    "pl": "Jedno urządzenie otwarte",
+    "ru": "Открыто одно устройство",
+    "sv": "En enhet öppen"
+  },
+  "{count} devices open": {
+    "es": "{count} dispositivos abiertos",
+    "zh": "已打开 {count} 台设备",
+    "pt-BR": "{count} dispositivos abertos",
+    "fr": "{count} appareils ouverts",
+    "de": "{count} Geräte geöffnet",
+    "ja": "{count} 台のデバイスを開いています",
+    "ko": "기기 {count}개 열림",
+    "pl": "{count} otwartych urządzeń",
+    "ru": "Открыто устройств: {count}",
+    "sv": "{count} enheter öppna"
   }
 }

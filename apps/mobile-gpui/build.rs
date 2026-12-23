@@ -282,6 +282,15 @@ fn settings_labels() {
         "src/net/asks.rs",
         "src/net/notices.rs",
         "src/net/thread_calls.rs",
+        "src/app/previews.rs",
+        "src/app/previews/browser.rs",
+        "src/app/previews/tab_menu.rs",
+        "src/app/previews/stream.rs",
+        "src/app/previews/local.rs",
+        "src/app/previews/device.rs",
+        "src/app/previews/float.rs",
+        "../../packages/client-runtime/src/device/stream.ts",
+        "src/previews/tabs.rs",
     ]
     .map(|path| {
         println!("cargo:rerun-if-changed={path}");
@@ -522,6 +531,16 @@ fn file_icons() {
     .unwrap();
 }
 
+const PREVIEWS: [&str; 7] = [
+    "src/previews/bar.m",
+    "src/previews/commands.m",
+    "src/previews/controller.m",
+    "src/previews/files.m",
+    "src/previews/float.m",
+    "src/previews/page.m",
+    "src/previews/parts.m",
+];
+
 fn main() {
     file_icons();
     source_highlights();
@@ -547,6 +566,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/file_viewer.m");
     println!("cargo:rerun-if-changed=src/file_media.m");
     println!("cargo:rerun-if-changed=src/terminal_input.m");
+    println!("cargo:rerun-if-changed=src/previews");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("ios") {
         return;
     }
@@ -573,6 +593,7 @@ fn main() {
         .file("src/file_viewer.m")
         .file("src/file_media.m")
         .file("src/terminal_input.m")
+        .files(PREVIEWS)
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .compile("t3_qr_camera");
@@ -593,6 +614,9 @@ fn main() {
         "Foundation",
         "QuartzCore",
         "UserNotifications",
+        "CoreMotion",
+        "CoreText",
+        "Network",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

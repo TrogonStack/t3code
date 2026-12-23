@@ -59,6 +59,10 @@ pub struct Info {
     pub ends_threads: bool,
     pub watches_requests: bool,
     pub opens_devin: bool,
+    /// The environment runs browser tabs of its own, which can be streamed here.
+    pub server_browser: bool,
+    pub device_support: bool,
+    pub preview_tunnel_off: bool,
     pub snooze_presets: Vec<crate::snooze::Preset>,
     /// The servers of agents whose sign-in notices the user turned off, once the settings are known.
     pub dismissed_sign_ins: Option<Vec<String>>,
@@ -386,6 +390,10 @@ impl Info {
             opens_devin: config["availableEditors"]
                 .as_array()
                 .is_some_and(|editors| editors.iter().any(|editor| editor == "devin")),
+            server_browser: environment["capabilities"]["serverBrowser"] == true,
+            device_support: config["settings"]["enableDeviceSupport"] == true,
+            preview_tunnel_off: config["settings"]["enablePreviewTunnel"] != true
+                || config["managedPolicy"]["limits"]["previewTunnel"] == false,
             snooze_presets: crate::snooze::presets(&config["settings"]),
             dismissed_sign_ins: config["settings"]["dismissedMcpSignIns"]
                 .as_array()

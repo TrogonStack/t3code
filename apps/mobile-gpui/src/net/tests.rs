@@ -57,6 +57,7 @@ async fn scoped_socket_confirms_writes_and_ignores_old_connection_commands() {
         access_write: false,
         terminal_read: false,
         terminal_operate: false,
+        preview_operate: false,
         files_read: false,
         files_write: false,
         git_write: false,

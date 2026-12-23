@@ -58,6 +58,11 @@
       // The `t3` npm package's files: copied into the package, never imported.
       "ignore": ["npm-launcher/**"],
     },
+    "apps/mobile-gpui": {
+      // Run by hand; it writes the stream scripts, which the Rust app embeds by path.
+      "entry": ["scripts/generate-stream-scripts.mts"],
+      "ignore": ["resources/*-stream.js"],
+    },
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.
       "entry": [
