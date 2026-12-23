@@ -8,8 +8,9 @@ use crate::app::draft::syntax::{Span, token_style};
 use crate::app::*;
 use crate::icons;
 use gpui::{
-    AnyElement, Bounds, ContentMask, Div, FontStyle, Hsla, Pixels, TextAlign, TextRun, canvas,
-    fill, point, size,
+    AnyElement, Bounds, ContentMask, Div, Hsla, LineCap, LineJoin, PathBuilder, PathStyle, Pixels,
+    StrokeOptions, TextAlign, TextRun, canvas, fill, linear_color_stop, linear_gradient, point,
+    size,
 };
 use std::ops::Range;
 
@@ -32,6 +33,7 @@ pub(super) const DELETED: u32 = 0xff2e3f;
 #[derive(Clone, Copy)]
 pub(in crate::app) struct Look {
     pub mono: &'static str,
+    pub ui: &'static str,
     pub p: appearance::Palette,
 }
 
@@ -60,6 +62,17 @@ impl Look {
 
     pub fn width(self, text: &str, size: f32, weight: FontWeight, window: &Window) -> f32 {
         let run = self.run(text.len(), weight, 0);
+        Self::measure(text, size, run, window)
+    }
+
+    /// The width of text in the header of a file.
+    pub fn head_width(self, text: &str, size: f32, window: &Window) -> f32 {
+        let mut run = self.run(text.len(), FontWeight::SEMIBOLD, 0);
+        run.font.family = self.ui.into();
+        Self::measure(text, size, run, window)
+    }
+
+    fn measure(text: &str, size: f32, run: TextRun, window: &Window) -> f32 {
         let line = window
             .text_system()
             .layout_line(text, px(size), &[run], None);
@@ -90,8 +103,6 @@ impl Look {
             let mut run = self.run(to - *at, FontWeight::NORMAL, self.p.code_text);
             if let Some(style) = token.and_then(|token| token_style(token, self.p.light)) {
                 run.color = style.color.unwrap_or(run.color);
-                run.font.style = style.font_style.unwrap_or(FontStyle::Normal);
-                run.font.weight = style.font_weight.unwrap_or(run.font.weight);
             }
             runs.push(run);
             *at = to;
@@ -224,6 +235,72 @@ fn hairline(color: impl Into<Hsla>) -> Div {
         .bg(color.into())
 }
 
+/// The arrow that folds a file.
+fn disclosure(folded: bool, color: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |area, _, window, _| {
+            let stroke = StrokeOptions {
+                line_width: 2.,
+                line_cap: LineCap::Round,
+                line_join: LineJoin::Round,
+                ..StrokeOptions::default()
+            };
+            let mut path = PathBuilder::stroke(px(2.)).with_style(PathStyle::Stroke(stroke));
+            let at = |x: f32, y: f32| {
+                point(
+                    area.left() + area.size.width * x,
+                    area.top() + area.size.height * y,
+                )
+            };
+            let points = if folded {
+                [(0.4, 0.28), (0.6, 0.5), (0.4, 0.72)]
+            } else {
+                [(0.28, 0.42), (0.5, 0.62), (0.72, 0.42)]
+            };
+            path.move_to(at(points[0].0, points[0].1));
+            path.line_to(at(points[1].0, points[1].1));
+            path.line_to(at(points[2].0, points[2].1));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .flex_none()
+    .size(px(20.))
+}
+
+/// Fades the ends of a file name that is longer than its place.
+fn name_fades(name: String, moved: f32, look: Look) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |area, _, window, _| {
+            let room = f32::from(area.size.width);
+            let most = look.head_width(&name, SMALL, window) - room;
+            let wide = px((room / 3.).min(28.));
+            let mut fade = |left: Pixels, from: f32, to: f32| {
+                let back = |alpha| rgb(look.p.code_bg).alpha(alpha);
+                window.paint_quad(fill(
+                    Bounds::new(point(left, area.top()), size(wide, area.size.height)),
+                    linear_gradient(
+                        90.,
+                        linear_color_stop(back(from), 0.),
+                        linear_color_stop(back(to), 1.),
+                    ),
+                ));
+            };
+            if most > 0. && moved > 0.5 {
+                fade(area.left(), 1., 0.);
+            }
+            if moved < most - 0.5 {
+                fade(area.right() - wide, 0., 1.);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 fn centered(side: f32) -> Div {
     div()
         .flex_none()
@@ -238,6 +315,7 @@ impl App {
         let prefs = &self.settings.prefs.appearance;
         Look {
             mono: prefs.mono(),
+            ui: prefs.font(),
             p: prefs.palette(),
         }
     }
@@ -479,11 +557,6 @@ impl App {
             let copy = if held { "held-" } else { "" };
             format!("review-{copy}{part}-{block_at}")
         };
-        let chevron = if block.folded {
-            "chevron.right"
-        } else {
-            "chevron.down"
-        };
         let color = match file.kind {
             Kind::New => look.added(),
             Kind::Deleted => look.deleted(),
@@ -516,7 +589,7 @@ impl App {
                 .bg(rgb(p.code_bg))
                 .flex()
                 .items_center()
-                .font_family(look.mono)
+                .font_family(look.ui)
                 .text_size(px(SMALL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(
@@ -534,10 +607,11 @@ impl App {
                         .pl(px(10.))
                         .flex()
                         .items_center()
-                        .child(centered(20.).child(icons::feed(chevron, 13., p.muted)))
+                        .child(disclosure(block.folded, p.muted))
                         .child(icon.ml(px(8.)))
                         .child(
                             div()
+                                .relative()
                                 .ml(px(10.))
                                 .mr(px(12.))
                                 .flex_1()
@@ -549,8 +623,9 @@ impl App {
                                         .left(px(-block.name_x))
                                         .whitespace_nowrap()
                                         .text_color(rgb(p.code_text))
-                                        .child(name),
-                                ),
+                                        .child(name.clone()),
+                                )
+                                .child(name_fades(name, block.name_x, look)),
                         )
                         .child(
                             div()

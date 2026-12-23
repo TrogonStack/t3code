@@ -55,7 +55,8 @@ impl App {
         let p = self.settings.prefs.appearance.palette();
         let button = self.back_button(id, label, cx);
         if !glass {
-            return button;
+            // What the system's glass looks like once a sheet dims it.
+            return button.when(p.light, |d| d.bg(rgb(0xefefef)));
         }
         button
             .bg(gpui::transparent_black())

@@ -403,7 +403,7 @@ impl App {
                 },
                 cx,
             );
-            self.leave_thread_sheets(cx);
+            self.close_thread_sheet(cx);
         }
     }
 
@@ -779,7 +779,7 @@ impl App {
                     },
                     cx,
                 );
-                app.leave_thread_sheets(cx);
+                app.close_thread_sheet(cx);
             }))
         };
         let stay = self.git_writes();

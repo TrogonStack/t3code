@@ -149,6 +149,7 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     mode: InputMode,
     inline: bool,
+    size: f32,
     prose: bool,
     masked: bool,
     last_layout: Option<InputLayout>,
@@ -317,6 +318,7 @@ impl TextInput {
             looks: HashMap::new(),
             mode: InputMode::SingleLine,
             inline: false,
+            size: 16.,
             prose: false,
             masked: false,
         }
@@ -355,6 +357,10 @@ impl TextInput {
 
     pub fn inline(mut self) -> Self {
         self.inline = true;
+        self
+    }
+    pub fn sized(mut self, size: f32) -> Self {
+        self.size = size;
         self
     }
     pub fn search(mut self) -> Self {
@@ -848,7 +854,10 @@ impl Element for TextElement {
         let input = self.input.read(cx);
         let style = window.text_style();
         let (text, color) = if input.content.is_empty() {
-            let color = if input.inline || matches!(input.mode, InputMode::Search) {
+            let hint = cx.try_global().map(|Hint(color)| rgb(*color).into());
+            let color = if let Some(hint) = hint.filter(|_| input.inline) {
+                hint
+            } else if input.inline || matches!(input.mode, InputMode::Search) {
                 style.color.opacity(0.48)
             } else {
                 hsla(0., 0., 1., 0.35)
@@ -991,7 +1000,7 @@ impl Render for TextInput {
                 .child(TextElement { input: cx.entity() });
         }
         let field = if self.inline {
-            field.text_size(px(16.))
+            field.text_size(px(self.size))
         } else {
             field
                 .when(matches!(self.mode, InputMode::SingleLine), |f| {

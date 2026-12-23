@@ -4,7 +4,10 @@ use crate::icons;
 use crate::net::thread_actions::Action;
 use gpui::{Div, Stateful};
 
-const SLOT: f32 = 56.;
+const SIDE: f32 = 44.;
+/// Between a symbol and the end of the capsule, and between two symbols.
+const EDGE: f32 = 11.;
+const GAP: f32 = 29.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Slot {
@@ -26,6 +29,17 @@ impl Slot {
             Self::Agents => ("person.2", 3),
             Self::Diff => ("ellipsis", 4),
             Self::FileMenu => ("ellipsis", 4),
+        }
+    }
+
+    /// The width of the symbol.
+    fn symbol_width(self) -> f32 {
+        match self {
+            Self::Git => 26.,
+            Self::Devin => 32.,
+            Self::Files => 31.,
+            Self::Agents => 36.,
+            Self::Diff | Self::FileMenu => 24.,
         }
     }
 }
@@ -98,33 +112,50 @@ impl App {
         if slots.is_empty() {
             return None;
         }
-        let width = SLOT * slots.len() as f32;
+        let width = match slots.as_slice() {
+            [_] => SIDE,
+            slots => {
+                let symbols: f32 = slots.iter().map(|slot| slot.symbol_width()).sum();
+                symbols + 2. * EDGE + GAP * (slots.len() - 1) as f32
+            }
+        };
+        let last = slots.len() - 1;
         let ink = rgb(p.text);
         let view = div()
             .debug_selector(|| "thread-actions".into())
             .relative()
             .flex_none()
-            .h(px(44.))
+            .h(px(SIDE))
+            .w(px(width))
             .flex()
             .rounded_full()
             .map(|d| {
                 if glass {
                     d.child(glass::Layer::Actions { light: p.light }.element())
                 } else {
-                    d.bg(ink.opacity(0.125))
+                    d.bg(ink.opacity(if p.light { 0.06 } else { 0.125 }))
                         .border_1()
                         .border_color(ink.opacity(0.08))
                 }
             })
-            .children(
-                slots
-                    .into_iter()
-                    .map(|slot| self.header_slot(slot, glass, cx)),
-            );
+            .children(slots.into_iter().enumerate().map(|(at, slot)| {
+                let edge = |outer: bool| match (last, outer) {
+                    (0, _) => (SIDE - slot.symbol_width()) / 2.,
+                    (_, true) => EDGE,
+                    (_, false) => GAP / 2.,
+                };
+                self.header_slot(slot, (edge(at == 0), edge(at == last)), glass, cx)
+            }));
         Some(Capsule { view, width })
     }
 
-    fn header_slot(&self, slot: Slot, glass: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn header_slot(
+        &self,
+        slot: Slot,
+        (before, after): (f32, f32),
+        glass: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let p = self.settings.prefs.appearance.palette();
         let (id, label) = match slot {
             Slot::Git => ("thread-git", self.local("Git controls")),
@@ -145,19 +176,27 @@ impl App {
             .debug_selector(move || id.into())
             .role(gpui::Role::Button)
             .aria_label(label)
-            .relative()
-            .flex_1()
+            .flex_none()
+            .w(px(before + slot.symbol_width() + after))
             .h_full()
+            .pl(px(before))
+            .pr(px(after))
             .flex()
-            .items_center()
-            .justify_center()
-            .map(|d| {
-                if glass {
-                    d.child(glass::Layer::ActionIcon { index, tint }.element())
-                } else {
-                    d.child(icons::feed(symbol, 23., tint))
-                }
-            });
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .map(|d| {
+                        if glass {
+                            d.child(glass::Layer::ActionIcon { index, tint }.element())
+                        } else {
+                            d.child(icons::feed(symbol, 23., tint))
+                        }
+                    }),
+            );
         match slot {
             Slot::Git => self.opens_popup(button, popup::Kind::Git, false, cx),
             Slot::Diff => self.opens_popup(button, popup::Kind::Review, false, cx),

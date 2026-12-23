@@ -82,6 +82,7 @@ impl App {
                 .prose()
                 .multiline(px(fit(100.)), px(fit(230.)))
                 .inline()
+                .sized(fit(16.))
         });
         let edits = cx.subscribe(&field, |_, _, _: &Edited, cx| cx.notify());
         window.focus(&field.read(cx).focus_handle(cx), cx);

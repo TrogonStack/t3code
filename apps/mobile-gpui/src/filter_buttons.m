@@ -391,14 +391,14 @@ void t3_thread_header(void *host, float w, float h, float top, bool light, bool 
     if (!header.superview) {
         header.title.font = [UIFont systemFontOfSize:18 weight:UIFontWeightHeavy];
         header.subtitle = [UILabel new];
-        header.subtitle.font = [UIFont systemFontOfSize:13];
+        header.subtitle.font = [UIFont systemFontOfSize:12];
         [header addSubview:header.subtitle];
         // The glass back button is a sibling and stays above the blur.
         [view insertSubview:header atIndex:0];
     }
     CGFloat left = 20 + 44 + 12.5, width = MAX(w - left - 20 - trailing, 0);
-    header.title.frame = CGRectMake(left, top + 2, width, 23);
-    header.subtitle.frame = CGRectMake(left, top + 25, width, 17);
+    header.title.frame = CGRectMake(left, top + 3.3, width, 23);
+    header.subtitle.frame = CGRectMake(left, top + 24.3, width, 17);
     header.title.textColor = T3Color(ink);
     header.subtitle.textColor = T3Color(tint);
     T3SetText(header.title, title);

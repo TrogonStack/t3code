@@ -328,7 +328,14 @@ impl Paint {
     fn code(&self, text: SharedString, spans: Vec<Span>) -> StyledText {
         let styles: Vec<(Range<usize>, HighlightStyle)> = spans
             .into_iter()
-            .filter_map(|(range, token)| Some((range, syntax::token_style(token, self.light)?)))
+            .filter_map(|(range, token)| {
+                let color = syntax::token_style(token, self.light)?.color;
+                let style = HighlightStyle {
+                    color,
+                    ..HighlightStyle::default()
+                };
+                Some((range, style))
+            })
             .collect();
         StyledText::new(text).with_highlights(styles)
     }

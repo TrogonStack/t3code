@@ -187,17 +187,16 @@ impl App {
                 let Some(file) = file else {
                     return Held::Other;
                 };
-                let bold = FontWeight::SEMIBOLD;
                 let counts = [("+", file.added), ("−", file.deleted)];
                 let counts = counts.into_iter().filter(|(_, count)| *count > 0);
                 let counts: f32 = counts
                     .map(|(sign, count)| {
                         let text = format!("{sign}{}", self.local_number(count));
-                        look.width(&text, 10., bold, window) + 5.
+                        look.head_width(&text, 10., window) + 5.
                     })
                     .sum();
                 let room = wide - 68. - 12. - (counts - 5.).max(0.) - 40.;
-                let long = look.width(&file.shown_name(), SMALL, bold, window);
+                let long = look.head_width(&file.shown_name(), SMALL, window);
                 Held::Name(block, (long - room).max(0.))
             }
             _ => Held::Other,
