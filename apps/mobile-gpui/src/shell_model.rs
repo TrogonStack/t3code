@@ -8,6 +8,7 @@ use std::sync::Arc;
 mod inbox;
 mod state;
 pub use inbox::{Delegations, Section, partition};
+pub(crate) use state::at;
 pub use state::search_pull_requests;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,6 +54,11 @@ pub struct ThreadRow {
 pub(crate) struct SearchData {
     scratch: bool,
     pull_requests: Vec<PullRequest>,
+    /// The same links as the composer offers them.
+    pub(crate) linked: Vec<crate::composer_pull_requests::PullRequest>,
+    /// The thread's own checkout, when it does not run in the project's folder.
+    pub(crate) folder: Option<String>,
+    pub(crate) ran: bool,
     opens: Option<Opens>,
     untouched_automated: bool,
 }
@@ -183,6 +189,7 @@ pub struct Project {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repository {
     pub key: String,
+    pub name: Option<String>,
     pub relative: Option<String>,
 }
 
@@ -204,6 +211,7 @@ impl Repository {
             });
         Some(Self {
             key: key.into(),
+            name: text(identity, "displayName").map(str::to_owned),
             relative,
         })
     }

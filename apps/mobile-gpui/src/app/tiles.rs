@@ -78,7 +78,7 @@ impl App {
             let edit = self.queue.edit.iter().flat_map(|edit| &edit.files);
             self.draft.attachments.iter().chain(edit)
         };
-        crate::composer_context::refs(text)
+        crate::quote::chips(text)
             .into_iter()
             .filter_map(|item| {
                 let file = files().find(|file| file.reference.as_deref() == Some(item.id));
@@ -89,7 +89,7 @@ impl App {
                 };
                 let icon = match icons::reference(kind) {
                     Some((name, data)) => ChipIcon::Glyph(name, data),
-                    None => ChipIcon::Picture(transcript::file_icon(item.label)?),
+                    None => ChipIcon::Picture(transcript::file_icon(&item.label)?),
                 };
                 Some((
                     item.id.to_owned(),
@@ -179,7 +179,7 @@ impl App {
         let online = self
             .composer_env()
             .is_some_and(|(env, _)| env.status == Status::Connected);
-        let tiles: Vec<_> = self
+        let mut tiles: Vec<_> = self
             .shelf_files()
             .into_iter()
             .map(|(i, file)| {
@@ -200,6 +200,24 @@ impl App {
                 .children(badge.map(|status| self.upload_badge(i, file, status, cx)))
             })
             .collect();
+        let p = self.settings.prefs.appearance.palette();
+        tiles.extend((0..self.draft.pasting).map(|_| {
+            div().flex_none().child(
+                div()
+                    .id("preparing-image")
+                    .debug_selector(|| "preparing-image".into())
+                    .role(gpui::Role::ProgressIndicator)
+                    .aria_label(self.local("Preparing pasted image"))
+                    .size(px(72.))
+                    .flex_none()
+                    .rounded(px(16.))
+                    .bg(rgb(p.subtle))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(self.spinner(20., p.muted, cx)),
+            )
+        }));
         (!tiles.is_empty()).then(|| strip("draft-attachments".into(), tiles))
     }
 

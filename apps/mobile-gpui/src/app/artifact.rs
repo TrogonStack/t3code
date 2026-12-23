@@ -37,7 +37,7 @@ impl Inline {
 
     pub(super) fn open(&self, window: &Window) -> bool {
         #[cfg(target_os = "ios")]
-        return present(window, &self.0.title, &self.0.source, true);
+        return present(window, &self.0.title, &self.0.source, true, None);
         #[cfg(not(target_os = "ios"))]
         {
             let _ = (window, &self.0.title, &self.0.source);
@@ -128,7 +128,7 @@ pub(super) fn end_frame() -> impl IntoElement {
 
 pub(super) fn select_text(window: &Window, text: &str) -> bool {
     #[cfg(target_os = "ios")]
-    return present(window, "", text, false);
+    return present(window, "", text, false, None);
     #[cfg(not(target_os = "ios"))]
     {
         let _ = (window, text);
@@ -136,22 +136,59 @@ pub(super) fn select_text(window: &Window, text: &str) -> bool {
     }
 }
 
+type Selected = async_channel::Sender<std::ops::Range<usize>>;
+
+/// Shows the text with an action for the selected part of it, whose UTF-16 range it sends.
+pub(super) fn select_quote(
+    window: &Window,
+    text: &str,
+    label: &str,
+) -> async_channel::Receiver<std::ops::Range<usize>> {
+    let (tx, rx) = async_channel::bounded(1);
+    #[cfg(target_os = "ios")]
+    present(window, "", text, false, Some((label, tx)));
+    #[cfg(not(target_os = "ios"))]
+    let _: (_, _, _, Selected) = (window, text, label, tx);
+    rx
+}
+
 #[cfg(target_os = "ios")]
-fn present(window: &Window, title: &str, body: &str, web: bool) -> bool {
+fn present(
+    window: &Window,
+    title: &str,
+    body: &str,
+    web: bool,
+    quote: Option<(&str, Selected)>,
+) -> bool {
+    use std::ffi::{CString, c_char, c_void};
+    type Quoted = extern "C" fn(*mut c_void, usize, usize);
     unsafe extern "C" {
         fn t3_artifact(
-            host: *mut std::ffi::c_void,
+            host: *mut c_void,
             title: *const u8,
             title_len: usize,
             body: *const u8,
             len: usize,
             web: bool,
+            quote_label: *const c_char,
+            quote_context: *mut c_void,
+            quoted: Quoted,
         ) -> bool;
+    }
+    extern "C" fn quoted(context: *mut c_void, start: usize, length: usize) {
+        let selected = unsafe { Box::from_raw(context.cast::<Selected>()) };
+        if length > 0 {
+            let _ = selected.try_send(start..start.saturating_add(length));
+        }
     }
     let Some(host) = super::glass::native::host(window) else {
         return false;
     };
-    unsafe {
+    let quote = quote.and_then(|(label, tx)| Some((CString::new(label).ok()?, tx)));
+    let (label, context) = quote.map_or((None, std::ptr::null_mut()), |(label, tx)| {
+        (Some(label), Box::into_raw(Box::new(tx)).cast::<c_void>())
+    });
+    let shown = unsafe {
         t3_artifact(
             host,
             title.as_ptr(),
@@ -159,8 +196,17 @@ fn present(window: &Window, title: &str, body: &str, web: bool) -> bool {
             body.as_ptr(),
             body.len(),
             web,
+            label
+                .as_ref()
+                .map_or(std::ptr::null(), |label| label.as_ptr()),
+            context,
+            quoted,
         )
+    };
+    if !shown && !context.is_null() {
+        quoted(context, 0, 0);
     }
+    shown
 }
 
 #[cfg(test)]

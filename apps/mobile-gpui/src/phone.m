@@ -51,8 +51,10 @@ void t3_confirm(UIView *host, const char *title, const char *message,
         alertControllerWithTitle:[NSString stringWithUTF8String:title]
         message:[NSString stringWithUTF8String:message]
         preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithUTF8String:cancel]
-        style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) { [reply answer:false]; }]];
+    if (*cancel) {
+        [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithUTF8String:cancel]
+            style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) { [reply answer:false]; }]];
+    }
     [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithUTF8String:accept]
         style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { [reply answer:true]; }]];
     [parent presentViewController:alert animated:YES completion:nil];

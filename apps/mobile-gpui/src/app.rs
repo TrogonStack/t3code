@@ -19,6 +19,7 @@ mod artifact;
 mod context_sheet;
 mod controls;
 mod conversation;
+mod dialog;
 mod draft;
 mod draft_uploads;
 mod draft_voice;
@@ -39,10 +40,12 @@ mod motion;
 #[cfg(all(target_os = "ios", not(test)))]
 mod native_controls;
 mod navigation;
+mod notice;
 mod outgoing;
 mod popup;
 mod queue;
 mod queue_sheet;
+mod quotes;
 mod requests;
 mod scheduled;
 mod servers;
@@ -503,6 +506,7 @@ impl App {
                 self.recover_draft(cx);
                 self.resume_outbox(owner, cx);
                 self.remember_focused_project(cx);
+                self.refresh_command_menu(owner, cx);
             }
             Update::Upload(change) => {
                 if env.access.epoch != change.epoch
@@ -516,6 +520,7 @@ impl App {
             Update::DraftDefaults(reply) => self.draft_defaults(owner, reply),
             Update::DraftFolders(reply) => self.draft_folders(owner, reply),
             Update::DraftFiles(reply) => self.draft_files(owner, reply),
+            Update::ComposerSearch(reply) => self.command_menu_reply(owner, reply, cx),
             Update::Inspect(reply) => self.receive_inspect(owner, *reply),
             Update::Archive(reply) => self.receive_archive(owner, reply, cx),
             Update::Lifecycle(reply)
@@ -554,6 +559,7 @@ impl App {
                             self.open(owner, id, "New thread".into(), cx);
                             self.start_at_top();
                         } else {
+                            self.keep_session();
                             self.reset_input(cx);
                             self.prepare_next_reply();
                         }

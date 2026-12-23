@@ -101,7 +101,7 @@ pub(super) fn child_requests(threads: &HashMap<String, Value>) -> HashMap<&str, 
     requests
 }
 
-fn at(row: &Value, key: &str) -> Option<i64> {
+pub(crate) fn at(row: &Value, key: &str) -> Option<i64> {
     text(row, key).and_then(timestamp_ms)
 }
 
@@ -356,6 +356,9 @@ pub(super) fn row(shell: &Shell, thread: &Value, child_request: Option<Ask>) -> 
         search: Arc::new(SearchData {
             scratch: shell.projects.get(project_id).is_some_and(|p| p.scratch),
             pull_requests: search_pull_requests(thread),
+            ran: has_run,
+            linked: crate::composer_pull_requests::PullRequest::linked(thread),
+            folder: text(thread, "worktreePath").map(str::to_owned),
             opens: thread["opens"]["score"].as_f64().and_then(|score| {
                 let opens = &thread["opens"];
                 let scored_ms = at(opens, "scoredAt").or_else(|| at(opens, "openedAt"))?;

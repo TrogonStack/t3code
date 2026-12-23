@@ -207,9 +207,7 @@ static const uint64_t imageLimit = 10 * 1024 * 1024;
     NSString *text = [board.strings componentsJoinedByString:@""];
     if (!text.length) { [self fail:T3EmptyClipboard]; return; }
     uint64_t count = [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-    if (!plain && _fileLimit && (count >= 32 * 1024 || text.length > available)) {
-        if (![self canAdd]) { [self finish]; return; }
-        if (count > _fileLimit) { [self fail:T3TooLarge]; return; }
+    if (!plain && _remaining && count <= _fileLimit && (count >= 32 * 1024 || text.length > available)) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             [self save:[text dataUsingEncoding:NSUTF8StringEncoding] name:@"pasted-text.txt" mime:@"text/plain;charset=utf-8" kind:T3PastedFile];
             [self finish];
@@ -247,6 +245,12 @@ static const uint64_t imageLimit = 10 * 1024 * 1024;
     }];
 }
 @end
+
+NSUInteger t3_pasted_images(void) {
+    UIPasteboard *board = UIPasteboard.generalPasteboard;
+    if (!board.hasImages || [board containsPasteboardTypes:@[@"app.t3.context-fragment"]]) return 0;
+    return [board itemSetWithPasteboardTypes:@[UTTypeImage.identifier]].count ?: board.numberOfItems;
+}
 
 void t3_pick_attachment(UIView *host, T3Source source, NSUInteger remaining, uint64_t fileLimit,
                         NSUInteger availableChars, void *context, T3AttachmentResult emit) {

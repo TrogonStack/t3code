@@ -8,6 +8,7 @@ use crate::{
 use gpui::{Div, Stateful};
 pub(super) mod attachments;
 pub(super) mod clipboard;
+mod command_menu;
 mod document;
 mod edit_menu;
 mod history;
@@ -47,6 +48,9 @@ pub(super) struct Draft {
     paste_menu: bool,
     pub(super) attachments: crate::net::uploads::Files,
     pub(super) picking: bool,
+    /// Pasted pictures that are not attached yet.
+    pub(super) pasting: usize,
+    pub(super) importing: bool,
     pub(super) uploads: Vec<(
         std::sync::Arc<crate::net::uploads::Picked>,
         crate::net::uploads::Status,
@@ -63,6 +67,7 @@ pub(super) struct Draft {
     loading: bool,
     files: Option<Result<Vec<String>, ()>>,
     inspector: inspector::Inspector,
+    commands: command_menu::CommandMenu,
 }
 
 impl Draft {
@@ -1265,7 +1270,14 @@ impl App {
             .when(self.draft.paste_menu && self.draft_voice.is_none(), |d| {
                 d.child(self.edit_menu(cx))
             })
+            .child(self.composer_card(env, cx))
+    }
+
+    fn composer_card(&self, env: &Environment, cx: &Context<Self>) -> Div {
+        div()
+            .relative()
             .child(self.draft_composer(env, cx))
+            .children(self.command_popover(cx))
     }
 
     pub(super) fn composer_ready(&self, cx: &Context<Self>) -> bool {
@@ -1513,7 +1525,9 @@ impl App {
                     let Some(id) = app.input.read(cx).reference_at(event.position()) else {
                         return;
                     };
-                    if !app.preview_reference(&id, window, cx) {
+                    if let Some(quote) = crate::quote::Quote::parse(&id) {
+                        app.open_quote(quote, Some(id), window, cx);
+                    } else if !app.preview_reference(&id, window, cx) {
                         app.draft.focused_context = id;
                         app.open_draft_menu(Menu::Context, window, cx);
                     }
@@ -1521,6 +1535,17 @@ impl App {
             })
             .relative()
             .child(field)
+            .when(self.draft.importing && !editing, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "copying-context".into())
+                        .py(px(7.))
+                        .text_size(px(13.))
+                        .line_height(px(17.))
+                        .text_color(rgb(p.muted))
+                        .child(self.local("Copying context…")),
+                )
+            })
             .map(|d| {
                 #[cfg(all(target_os = "ios", not(test)))]
                 let d = d.children(self.drop_target(cx));
@@ -1815,7 +1840,7 @@ impl App {
                     .when(self.draft.paste_menu && self.draft_voice.is_none(), |d| {
                         d.child(self.edit_menu(cx))
                     })
-                    .child(self.draft_composer(env, cx))
+                    .child(self.composer_card(env, cx))
                     .child(shadow_edge(p.bg, 3.)),
             )
     }

@@ -253,6 +253,7 @@ pub(super) enum Submission {
     Reply {
         id: String,
         queue: bool,
+        fresh: bool,
         text: String,
         context: Vec<Value>,
         ticket: Option<Box<crate::outbox::Ticket>>,
@@ -645,6 +646,7 @@ impl Calls {
             Submission::Reply {
                 id,
                 queue,
+                fresh,
                 text,
                 context,
                 ticket,
@@ -656,6 +658,9 @@ impl Calls {
                     .ok_or("This thread is no longer available for messages.")?;
                 let mut plan = compose::reply(&id, running, queue, &text)?;
                 plan.payload["attachments"] = attachments;
+                if fresh {
+                    plan.payload["freshContext"] = json!(true);
+                }
                 if text == ONLY_FILES {
                     let files = self.upload.jobs.iter().map(|job| &job.file);
                     plan.payload["titleSeed"] = json!(title(files));
@@ -886,6 +891,7 @@ mod tests {
         let destination = |env: &str| Destination::Reply {
             id: "t".into(),
             queue: true,
+            fresh: false,
             files: vec![file.clone()],
             ticket: None,
             context: vec![

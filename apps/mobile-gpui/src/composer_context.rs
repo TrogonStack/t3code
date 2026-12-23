@@ -99,7 +99,7 @@ pub fn bind(plan: &mut Value, records: Vec<Value>) -> Result<(), String> {
     }
     if records.len() > 200
         || serde_json::to_string(&records)
-            .map_err(|_| "Could not paste context")?
+            .map_err(|_| NOT_PASTED)?
             .encode_utf16()
             .count()
             > 16_000_000
@@ -118,11 +118,18 @@ pub fn bind(plan: &mut Value, records: Vec<Value>) -> Result<(), String> {
     Ok(())
 }
 
+pub const NOT_PASTED: &str = "Could not paste context";
+pub const NO_ROOM: &str =
+    "Remove some attachments or context items from the draft, then paste again.";
+
 pub struct Import {
     pub text: String,
     pub records: Vec<Value>,
     pub files: Vec<Value>,
-    pub unavailable: bool,
+    /// A part of the copied context could not be resolved.
+    pub lost: bool,
+    /// Titles of the threads that this machine cannot reach.
+    pub skipped: Vec<String>,
 }
 
 pub fn import(
@@ -143,7 +150,8 @@ pub fn import(
         text: String::new(),
         records: vec![],
         files: vec![],
-        unavailable: false,
+        lost: false,
+        skipped: vec![],
     };
     let mut remap = HashMap::new();
     let mut offset = 0;
@@ -166,13 +174,16 @@ pub fn import(
                     .as_str()
                     .is_none_or(|env| Some(env) != destination && !peers.contains(env)))
         {
-            out.unavailable = true;
+            let title = v["title"].as_str().unwrap_or(r.label).to_owned();
+            if !out.skipped.contains(&title) {
+                out.skipped.push(title);
+            }
             continue;
         }
         let id = if let Some(id) = remap.get(&(r.kind, r.id)) {
             id
         } else {
-            let id = crate::compose::new_id().map_err(|_| "Could not paste context")?;
+            let id = crate::compose::new_id().map_err(|_| NOT_PASTED)?;
             let mut v = v.clone();
             v["contextId"] = json!(id);
             if matches!(r.kind, "image" | "file") {
@@ -204,14 +215,14 @@ pub fn import(
                 .as_object_mut()
                 .unwrap()
                 .remove("screenshotContextId");
-            out.unavailable = true;
+            out.lost = true;
             continue;
         };
         let key = ("image", image["contextId"].as_str().unwrap());
         let id = if let Some(id) = remap.get(&key) {
             id.clone()
         } else {
-            let id = crate::compose::new_id().map_err(|_| "Could not paste context")?;
+            let id = crate::compose::new_id().map_err(|_| NOT_PASTED)?;
             let mut file = image.clone();
             file["contextId"] = json!(id);
             file["environmentId"] = parsed.as_ref().unwrap()["source"]["environmentId"].clone();
@@ -258,7 +269,7 @@ pub fn contains_threads(text: &str) -> bool {
     text.contains(HOSTED) || text.contains(CUSTOM) || text.contains("t3-context://v1/thread/")
 }
 
-fn decode_segment(raw: &str) -> Option<String> {
+pub(crate) fn decode_segment(raw: &str) -> Option<String> {
     let mut out = Vec::with_capacity(raw.len());
     let mut bytes = raw.bytes();
     while let Some(b) = bytes.next() {
@@ -390,9 +401,9 @@ fn rewrite_threads(
             id.to_owned()
         } else {
             if out.records.len() >= 200 {
-                return Err("Remove some context items from the draft before pasting more.");
+                return Err(NO_ROOM);
             }
-            let id = crate::compose::new_id().map_err(|_| "Could not paste context")?;
+            let id = crate::compose::new_id().map_err(|_| NOT_PASTED)?;
             out.records.push(json!({"version":1,"kind":"thread","label":name,"title":name,"contextId":id,"environmentId":env,"threadId":thread}));
             id
         };
@@ -461,7 +472,8 @@ mod tests {
             |_, _| None,
         )
         .unwrap();
-        assert!(result.unavailable);
+        assert_eq!(result.skipped, ["b"]);
+        assert!(!result.lost);
         assert_eq!(result.records.len(), 1);
         assert_ne!(result.records[0]["contextId"], "a");
         assert_eq!(refs(&result.text)[0].id, refs(&result.text)[1].id);

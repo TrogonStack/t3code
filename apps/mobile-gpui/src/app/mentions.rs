@@ -129,6 +129,10 @@ impl App {
             cx.open_url(url);
             return;
         }
+        if let Some(quote) = crate::quote::Quote::parse(url) {
+            self.open_quote(quote, None, window, cx);
+            return;
+        }
         let Some((_, id)) = url
             .strip_prefix("t3-context://v1/")
             .and_then(|rest| rest.split_once('/'))

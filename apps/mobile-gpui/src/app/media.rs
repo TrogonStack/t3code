@@ -33,6 +33,8 @@ pub(super) struct State {
     opening: Option<String>,
     failed: Option<String>,
     pub(super) context: Option<context_sheet::Sheet>,
+    /// The message that the transcript opens at.
+    pub(super) jump: Option<String>,
 }
 
 /// The longest side of the preview of a sent file, in pixels.
@@ -738,9 +740,14 @@ impl App {
         });
         let row = SharedString::from(entry.id.clone());
         let body = (!quiet).then(|| {
-            let text = entry.text.clone();
-            let select = cx.listener(move |_: &mut Self, _: &(), window, _| {
-                artifact::select_text(window, &text);
+            let reply = matches!(place, Place::Reply(_));
+            let entry = entry.clone();
+            let select = cx.listener(move |app: &mut Self, _: &(), window, cx| {
+                if reply {
+                    app.select_from_reply(&entry, window, cx);
+                } else {
+                    artifact::select_text(window, &entry.text);
+                }
             });
             on_hold(body, select)
         });
