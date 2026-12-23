@@ -209,6 +209,7 @@ pub struct Detail {
     pub agents: Vec<Agent>,
     /// The repository changed last comes first.
     pub changed: Vec<Changed>,
+    pub turns: Arc<[turns::Turn]>,
 }
 
 struct Scope {
@@ -234,6 +235,7 @@ pub(super) struct Projection {
     agents: Vec<Value>,
     stops: Vec<Value>,
     scopes: Vec<Scope>,
+    checkpoints: turns::Checkpoints,
     last: Option<Arc<Detail>>,
 }
 
@@ -818,6 +820,7 @@ impl Projection {
                         .filter(|item| Self::interrupt(item))
                         .cloned()
                         .collect(),
+                    checkpoints: turns::Checkpoints::load(projection),
                     last: self.last.take(),
                     ..Default::default()
                 };
@@ -844,8 +847,13 @@ impl Projection {
                     Some("turn-item.updated") if Self::interrupt(payload) => {
                         Self::upsert(&mut self.stops, payload);
                     }
-                    Some("checkpoint-scope.created") if self.scope(payload) => {}
-                    Some("checkpoint.captured") if self.checkpoint(payload) => {}
+                    Some(kind) if self.checkpoints.apply(kind, payload) => {
+                        if kind == "checkpoint.captured" {
+                            self.checkpoint(payload);
+                        } else {
+                            self.scope(payload);
+                        }
+                    }
                     _ => return false,
                 }
                 self.sequence = sequence.or(self.sequence);
@@ -1061,6 +1069,7 @@ impl Projection {
             tally: self.tally(),
             agents: self.agents(id, &facts),
             changed: self.changed(),
+            turns: self.checkpoints.turns(),
             facts,
         };
         if self.last.as_deref() == Some(&detail) {

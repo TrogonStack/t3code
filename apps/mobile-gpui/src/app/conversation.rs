@@ -70,7 +70,7 @@ pub(super) fn paint_spokes(
     }
 }
 
-fn under_header(scroll: &gpui::ListState, above: f32) -> bool {
+pub(super) fn under_header(scroll: &gpui::ListState, above: f32) -> bool {
     let offset = scroll.logical_scroll_top();
     (scroll.max_offset_for_scrollbar().y > px(0.) || scroll.is_scrolled_to_end().is_some())
         && (offset.item_ix > 0 || offset.offset_in_item > px(above))
@@ -390,7 +390,7 @@ impl App {
         }
         if let Some(notice) = self.thread_page() {
             let header = self.bar(
-                self.local("Thread"),
+                ("Back", self.local("Thread")),
                 (notice.machine().to_owned(), false),
                 (top, false),
                 None,
@@ -583,7 +583,7 @@ impl App {
         });
         let actions = self.header_capsule(glass, cx);
         self.bar(
-            title,
+            ("Back", title),
             (subtitle, status.is_some()),
             (height, covered),
             actions,
@@ -599,9 +599,9 @@ impl App {
         })
     }
 
-    fn bar(
+    pub(super) fn bar(
         &self,
-        title: String,
+        (back, title): (&'static str, String),
         (subtitle, urgent): (String, bool),
         (height, covered): (gpui::Pixels, bool),
         actions: Option<header_actions::Capsule>,
@@ -609,7 +609,7 @@ impl App {
         cx: &Context<Self>,
     ) -> Div {
         let p = self.settings.prefs.appearance.palette();
-        let back = self.glass_back_button("back", "Back", glass, cx);
+        let back = self.glass_back_button("back", back, glass, cx);
         let tint = if urgent {
             p.accent
         } else {
@@ -871,7 +871,7 @@ impl App {
     pub(super) fn shows_native_thread_header(&self) -> bool {
         matches!(self.screen, Screen::Thread { .. })
             && self.transition.is_none()
-            && !self.draft.has_menu()
+            && (self.reviewing() || !self.draft.has_menu())
             && !self.covers_thread()
     }
 }

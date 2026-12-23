@@ -150,6 +150,7 @@ impl App {
             .iter()
             .chain(edit.into_iter().flat_map(|edit| &edit.files))
             .chain(self.answer_picks())
+            .chain(self.comment_files())
             .filter(|file| is_pictorial(file))
             .take(PREVIEWS)
             .cloned()

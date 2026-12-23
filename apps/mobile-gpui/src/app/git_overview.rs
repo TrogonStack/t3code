@@ -550,6 +550,25 @@ impl App {
 
     fn thread_rows(&self, repo: bool, cx: &Context<Self>) -> Vec<Stateful<Div>> {
         let p = self.settings.prefs.appearance.palette();
+        let tracked = self
+            .thread_detail()
+            .is_some_and(|detail| detail.facts.tracked_folders > 0);
+        let review_disabled = self.git_busy() || !(repo || tracked);
+        let review = list_row(
+            Row {
+                id: "git-overview-review".into(),
+                icon: "text.bubble",
+                label: self.local("Review changes"),
+                description: Some(self.local(if tracked {
+                    "Inspect turn diffs"
+                } else {
+                    "Inspect changes, uncommitted edits, and turn diffs"
+                })),
+                disabled: review_disabled,
+                ..Default::default()
+            },
+            p,
+        );
         let disabled = self.git_busy() || !repo;
         let branches = list_row(
             Row {
@@ -566,11 +585,20 @@ impl App {
             },
             p,
         );
-        let mut rows = vec![if disabled {
+        let review = if review_disabled {
+            review
+        } else {
+            review.on_click(cx.listener(|app, _, window, cx| {
+                app.leave_thread_sheets(cx);
+                app.open_review(window, cx);
+            }))
+        };
+        let branches = if disabled {
             branches
         } else {
             branches.on_click(cx.listener(|app, _, window, cx| app.open_branches(window, cx)))
-        }];
+        };
+        let mut rows = vec![review, branches];
         if self.edits_links() {
             rows.push(
                 list_row(

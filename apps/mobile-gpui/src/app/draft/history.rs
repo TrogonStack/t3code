@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) struct Frame {
+pub(in crate::app) struct Frame {
     field: SelectionSnapshot,
     files: Files,
     records: Arc<Vec<serde_json::Value>>,
@@ -86,11 +86,11 @@ impl App {
         }
     }
 
-    pub(super) fn draft_frame(&self, cx: &Context<Self>) -> Frame {
+    pub(in crate::app) fn draft_frame(&self, cx: &Context<Self>) -> Frame {
         self.history_frame(self.input.read(cx).snapshot())
     }
 
-    pub(super) fn record_draft_action(&mut self, frame: Frame) {
+    pub(in crate::app) fn record_draft_action(&mut self, frame: Frame) {
         self.draft.history.record(frame, None);
     }
 

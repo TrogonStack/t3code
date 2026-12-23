@@ -56,6 +56,7 @@ mod queue;
 mod queue_sheet;
 mod quotes;
 mod requests;
+mod review;
 mod scheduled;
 mod servers;
 mod settings;
@@ -179,6 +180,8 @@ enum Screen {
         id: String,
         title: String,
     },
+    /// On top of the open thread, which stays the current screen.
+    Review,
 }
 
 struct ScanReview {
@@ -247,6 +250,7 @@ pub struct App {
     panels: thread_panels::State,
     conversation: conversation::State,
     open_thread: open_thread::State,
+    review: review::State,
     outgoing: outgoing::State,
     follow_up: messaging::FollowUp,
     transcript: Option<Vec<Entry>>,
@@ -370,6 +374,7 @@ impl App {
             panels: Default::default(),
             conversation: Default::default(),
             open_thread: Default::default(),
+            review: Default::default(),
             outgoing: Default::default(),
             follow_up: Default::default(),
             transcript: None,
@@ -434,6 +439,7 @@ impl App {
                     self.refresh_search(cx);
                 }
                 self.remember_open(owner);
+                self.refresh_stale_review(true, cx);
             }
             #[cfg(any(target_os = "ios", test))]
             Update::SessionNotSaved => {
@@ -768,7 +774,7 @@ impl App {
                     }
                 }
             }
-            Update::Detail(id, detail) => self.receive_detail(owner, id, detail),
+            Update::Detail(id, detail) => self.receive_detail(owner, id, detail, cx),
             Update::Pressure(culprits) => {
                 env.pressure = culprits;
                 self.list_dirty = true;
@@ -963,6 +969,7 @@ impl App {
         self.conversation.missing = false;
         self.conversation.opened = None;
         self.open_thread.reopened();
+        self.review.closed();
         self.remember_open(owner);
         self.restore_reply(cx);
         let _ = self.commands.try_send((owner, Command::Open(id)));

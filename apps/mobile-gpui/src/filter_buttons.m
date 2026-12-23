@@ -33,7 +33,12 @@ void t3_complete_options(void *completion, const char *json) {
         NSString *symbol = [row[@"icon"] isKindOfClass:NSString.class] ? row[@"icon"] : nil;
         NSArray *children = [row[@"children"] isKindOfClass:NSArray.class] ? row[@"children"] : nil;
         if (children.count) {
-            [actions addObject:[UIMenu menuWithTitle:row[@"label"] children:[self actions:children slot:slot]]];
+            BOOL within = [row[@"inline"] boolValue];
+            [actions addObject:[UIMenu menuWithTitle:within ? @"" : row[@"label"]
+                                               image:nil
+                                          identifier:nil
+                                             options:within ? UIMenuOptionsDisplayInline : 0
+                                            children:[self actions:children slot:slot]]];
             continue;
         }
         UIAction *action = [UIAction actionWithTitle:row[@"label"]

@@ -12,7 +12,7 @@ use gpui::{
 use serde_json::Value;
 use std::{cell::Cell, rc::Rc, time::Instant};
 
-mod code;
+pub(super) mod code;
 
 pub(super) const HEADER: f32 = 73.3;
 const CODE_ROW: f32 = 22.;
@@ -496,9 +496,13 @@ impl App {
             ));
         }
         if !text(&record["sectionId"]).starts_with("pull-request:") {
-            let words = ["filePath", "sectionTitle", "rangeLabel", "text"];
             parts.push(Part::Comment(Comment::new(
-                words.map(|key| text(&record[key])),
+                [
+                    text(&record["filePath"]),
+                    text(&record["sectionTitle"]),
+                    self.range_words(&text(&record["rangeLabel"])),
+                    text(&record["text"]),
+                ],
                 &text(&record["diff"]),
                 record["fenceLanguage"].as_str(),
             )));

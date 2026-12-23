@@ -411,6 +411,22 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Changes a part of the text while nobody types in the field.
+    pub(crate) fn amend(&mut self, range: Range<usize>, value: &str, cx: &mut Context<Self>) {
+        let moved = |at: usize| {
+            if at >= range.end {
+                at - range.len() + value.len()
+            } else {
+                at.min(range.start)
+            }
+        };
+        self.selected_range = moved(self.selected_range.start)..moved(self.selected_range.end);
+        self.splice(range, value);
+        self.marked_range = None;
+        self.last_layout = None;
+        cx.notify();
+    }
+
     pub fn newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.before_edit(None, cx);
         let start = self.selected_range.start;

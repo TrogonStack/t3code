@@ -108,7 +108,7 @@ impl App {
         }
     }
 
-    fn reconnect_thread(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reconnect_thread(&mut self, cx: &mut Context<Self>) {
         let Screen::Thread { owner, id, .. } = &self.screen else {
             return;
         };

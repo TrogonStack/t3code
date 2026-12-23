@@ -876,6 +876,73 @@ impl App {
         .detach();
         cx.notify();
     }
+
+    pub(in crate::app) fn pick_comment_files(
+        &mut self,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok((owner, epoch, _)) = self.destination(false) else {
+            return;
+        };
+        let env = self.environments.iter().find(|e| e.id == owner);
+        let limit = env
+            .and_then(|e| e.info.as_ref())
+            .map_or(0, |info| info.file_limit);
+        let Some(comment) = self.review.comment.as_mut().filter(|c| !c.picking) else {
+            return;
+        };
+        let slots = 100usize.saturating_sub(comment.files.len());
+        if slots == 0 {
+            self.send_error = Some(self.local("Too many attachments."));
+            cx.notify();
+            return;
+        }
+        comment.picking = true;
+        let field = comment.field.entity_id();
+        if source != Source::Paste {
+            window.dismiss_virtual_keyboard();
+            window.blur(cx);
+        }
+        let rx = picker(window, source, slots, limit, 0);
+        cx.spawn_in(window, async move |this, cx| {
+            let selection = rx.recv().await.ok();
+            let _ = this.update_in(cx, |app, window, cx| {
+                let valid =
+                    matches!(app.destination(false), Ok((id, e, _)) if id == owner && e == epoch);
+                let comment = app.review.comment.as_mut();
+                let Some(comment) = comment.filter(|c| c.field.entity_id() == field) else {
+                    return;
+                };
+                comment.picking = false;
+                cx.notify();
+                let Some(mut selection) = selection.filter(|_| valid) else {
+                    return;
+                };
+                if let Some(text) = selection.text.take() {
+                    comment.field.update(cx, |field, cx| {
+                        field.replace_text_in_range(None, &text, window, cx)
+                    });
+                }
+                let held = comment.files.len();
+                let error = append(&mut comment.files, selection, limit);
+                for file in comment.files.iter_mut().skip(held) {
+                    if let Some(file) = std::sync::Arc::get_mut(file) {
+                        file.reference = crate::compose::new_id().ok();
+                    }
+                }
+                match error {
+                    Some(error) if source == Source::Paste => {
+                        app.alert("Could not paste image", error, window, cx)
+                    }
+                    error => app.send_error = error.map(String::from),
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
 }
 #[cfg(test)]
 mod tests {

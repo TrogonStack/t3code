@@ -2,6 +2,7 @@ mod composer;
 mod feed;
 mod open_thread;
 mod panels;
+mod review;
 mod thread_settings;
 
 use super::tests::{TestServerFile, advance_motion, draw, tap};
@@ -155,6 +156,16 @@ impl Phone {
             cx.notify();
             value
         })
+    }
+
+    fn with_window(&mut self, edit: impl FnOnce(&mut App, &mut Window, &mut Context<App>)) {
+        self.view
+            .clone()
+            .update_in(&mut self.cx, |app, window, cx| {
+                edit(app, window, cx);
+                cx.notify();
+            });
+        self.draw();
     }
 
     fn apply(&mut self, owner: Owner, update: Update) {

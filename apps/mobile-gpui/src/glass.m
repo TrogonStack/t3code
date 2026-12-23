@@ -2,7 +2,7 @@
 #import <objc/runtime.h>
 
 enum { T3Dock, T3Compose, T3Menu, T3Back, T3Scroll, T3Actions, T3SurfaceCount };
-enum { T3ComposeIcon = 4, T3BackIcon, T3ScrollIcon, T3ActionIcon, T3IconCount = T3ActionIcon + 4 };
+enum { T3ComposeIcon = 4, T3BackIcon, T3ScrollIcon, T3ActionIcon, T3IconCount = T3ActionIcon + 5 };
 enum { T3Viewport = -3, T3Indicator, T3Heading };
 
 @interface T3Glass : NSObject {
@@ -110,11 +110,12 @@ void t3_glass_icon(void *host, int icon, uint32_t tint, float x, float y, float 
     static NSString *const names[] = {
         @"text.bubble", @"arrow.triangle.branch", @"chart.bar.xaxis", @"gearshape", @"square.and.pencil",
         @"chevron.left", @"chevron.down",
-        @"point.topleft.down.curvedto.point.bottomright.up", @"desktopcomputer", @"folder", @"person.2"
+        @"point.topleft.down.curvedto.point.bottomright.up", @"desktopcomputer", @"folder", @"person.2",
+        @"ellipsis"
     };
     static NSString *const fallback[] = {
         @"message", @"folder", @"chart.bar", @"gear", @"pencil", @"chevron.backward", @"chevron.down",
-        @"arrow.triangle.branch", @"display", @"folder", @"person"
+        @"arrow.triangle.branch", @"display", @"folder", @"person", @"ellipsis"
     };
     T3Glass *g = glass(host);
     if (!g || icon < 0 || icon >= T3IconCount) return;
