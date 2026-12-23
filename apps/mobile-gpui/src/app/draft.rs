@@ -1311,6 +1311,57 @@ impl App {
         )
     }
 
+    /// Whether the next message compacts a conversation the provider no longer has cached.
+    fn compact_toggle(&self, env: &Environment, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let empty =
+            self.input.read(cx).text().trim().is_empty() && self.draft.attachments.is_empty();
+        if empty && self.queue.waits() {
+            return None;
+        }
+        let tokens = crate::usage_data::format_tokens(self.idle_tokens("")? as f64);
+        let keeps = self.keeps_history();
+        let p = self.settings.prefs.appearance.palette();
+        let color = if keeps { p.muted } else { p.text };
+        let label = self
+            .local(if keeps {
+                "Next send keeps all {tokens} tokens of history"
+            } else {
+                "Next send compacts {tokens} tokens of history first"
+            })
+            .replace("{tokens}", &tokens);
+        let allowed = env.access.operate;
+        Some(
+            button("compact-first", label)
+                .flex_none()
+                .px(px(7.))
+                .gap(px(7.))
+                .rounded(px(12.))
+                .child(icons::feed(
+                    "arrow.down.right.and.arrow.up.left",
+                    16.,
+                    color,
+                ))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .line_height(px(19.))
+                        .font_weight(crate::MEDIUM)
+                        .text_color(rgb(color))
+                        .child(tokens),
+                )
+                .map(|d| {
+                    if !allowed {
+                        return d.opacity(0.45);
+                    }
+                    d.active(|s| s.bg(rgb(p.subtle)))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.keep_history(!keeps);
+                            cx.notify();
+                        }))
+                }),
+        )
+    }
+
     fn composer_model_button(
         &self,
         env: &Environment,
@@ -1599,6 +1650,9 @@ impl App {
         let controls = row()
             .flex_shrink_0()
             .max_w_full()
+            .when(!new && !editing, |d| {
+                d.children(self.compact_toggle(env, cx))
+            })
             .when(
                 new || self.open_row().is_some_and(|row| row.model.is_some()),
                 |d| {

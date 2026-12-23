@@ -53,6 +53,8 @@ pub struct Reply {
     pub queue: bool,
     #[serde(default)]
     pub fresh: bool,
+    #[serde(default)]
+    pub compact: bool,
     pub created_ms: i64,
 }
 

@@ -13,6 +13,8 @@ pub(super) struct State {
     messages: Vec<Waiting>,
     // Threads whose next message starts a session without the earlier conversation.
     fresh: std::collections::HashSet<(Owner, String)>,
+    // Threads whose next message goes out without a compaction before it.
+    uncompacted: std::collections::HashSet<(Owner, String)>,
 }
 
 struct Waiting {
@@ -60,6 +62,7 @@ impl State {
     pub(super) fn forget(&mut self, owner: Owner) {
         self.loaded.remove(&owner);
         self.fresh.retain(|(known, _)| *known != owner);
+        self.uncompacted.retain(|(known, _)| *known != owner);
         self.messages.retain(|m| m.owner != owner);
     }
 }
@@ -114,6 +117,39 @@ impl App {
         }
     }
 
+    pub(super) fn keeps_history(&self) -> bool {
+        self.open_thread()
+            .is_some_and(|thread| self.outgoing.uncompacted.contains(&thread))
+    }
+
+    pub(super) fn keep_history(&mut self, keep: bool) {
+        let Some(thread) = self.open_thread() else {
+            return;
+        };
+        if keep {
+            self.outgoing.uncompacted.insert(thread);
+        } else {
+            self.outgoing.uncompacted.remove(&thread);
+        }
+    }
+
+    /// The tokens a send of `text` would compact first, unless the reader keeps them all.
+    pub(super) fn idle_tokens(&self, text: &str) -> Option<u64> {
+        let resting = self.queue.state.as_ref()?.resting.as_ref()?;
+        if self.starts_fresh() || self.running_turn() || self.has_waiting() {
+            return None;
+        }
+        let (env, _) = self.composer_env()?;
+        let model = self.chosen_model(env)?;
+        let providers = &env.info.as_ref()?.providers;
+        (env.status == Status::Connected)
+            .then(|| resting.compacts(&model.instance_id, providers, text, now_ms()))?
+    }
+
+    pub(super) fn compacts_first(&self, text: &str) -> bool {
+        !self.keeps_history() && self.idle_tokens(text).is_some()
+    }
+
     pub(super) fn hold_reply(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Thread { owner, id, .. } = &self.screen else {
             return;
@@ -144,6 +180,7 @@ impl App {
             thread: id,
             queue,
             fresh: self.starts_fresh(),
+            compact: self.compacts_first(&text),
             created_ms: now_ms(),
         };
         let snapshot = Snapshot {
@@ -176,6 +213,7 @@ impl App {
             progress: Progress::Pending,
         });
         self.keep_session();
+        self.keep_history(false);
         self.discard_draft_uploads();
         self.resolve_draft(&Ok(None));
         window.dismiss_virtual_keyboard();
@@ -275,6 +313,7 @@ impl App {
                 id: message.reply.thread.clone(),
                 queue: message.reply.queue,
                 fresh: message.reply.fresh,
+                compact: message.reply.compact,
                 files: message.files.clone(),
                 context: message.context.clone(),
                 ticket: Some(Box::new(message.ticket.clone())),

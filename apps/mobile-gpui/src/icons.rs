@@ -343,6 +343,7 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "square.and.arrow.up" => glyph!("share"),
         "arrow.uturn.forward" => glyph!("arrow-forward-up"),
         "arrow.up.arrow.down" => glyph!("arrows-left-right"),
+        "arrow.down.right.and.arrow.up.left" => glyph!("arrows-minimize"),
         "chevron.up" => glyph!("chevron-up"),
         "chevron.down" => glyph!("chevron-down"),
         "chevron.right" => glyph!("chevron-right"),

@@ -254,6 +254,7 @@ pub(super) enum Submission {
         id: String,
         queue: bool,
         fresh: bool,
+        compact: bool,
         text: String,
         context: Vec<Value>,
         ticket: Option<Box<crate::outbox::Ticket>>,
@@ -619,7 +620,7 @@ impl Calls {
                 })
                 .collect(),
         );
-        let (mut plan, mut records, ticket, launch) = match delivery {
+        let (mut plan, mut records, ticket, launch, compact) = match delivery {
             Submission::Launch {
                 mut plan,
                 model,
@@ -641,12 +642,13 @@ impl Calls {
                     message["text"].as_str().unwrap_or_default(),
                     &options.context,
                 );
-                (plan, records, ticket, true)
+                (plan, records, ticket, true, false)
             }
             Submission::Reply {
                 id,
                 queue,
                 fresh,
+                compact,
                 text,
                 context,
                 ticket,
@@ -665,7 +667,7 @@ impl Calls {
                     let files = self.upload.jobs.iter().map(|job| &job.file);
                     plan.payload["titleSeed"] = json!(title(files));
                 }
-                (plan, context, ticket, false)
+                (plan, context, ticket, false, compact)
             }
         };
         for job in &self.upload.jobs {
@@ -679,16 +681,20 @@ impl Calls {
         if let Some(ticket) = ticket {
             ticket.dispatch(&mut plan)?;
         }
-        let (request_id, frame) = if launch {
-            rpc.request::<rpc::OrchestrationLaunchThread>(&plan.payload)?
+        let ((request_id, frame), held) = if launch {
+            (
+                rpc.request::<rpc::OrchestrationLaunchThread>(&plan.payload)?,
+                None,
+            )
         } else {
-            rpc.request::<rpc::OrchestrationDispatchCommand>(&plan.payload)?
+            request_reply(rpc, &mut plan.payload, compact)?
         };
         // Once dispatched the server may own these ids, even if the acknowledgement is lost.
         self.upload.jobs.clear();
         self.write = Some(Write {
             request_id,
             launched: launch.then_some(plan.thread_id),
+            held,
             deadline: Instant::now() + Duration::from_secs(30),
         });
         Ok(frame)
@@ -892,6 +898,7 @@ mod tests {
             id: "t".into(),
             queue: true,
             fresh: false,
+            compact: false,
             files: vec![file.clone()],
             ticket: None,
             context: vec![
