@@ -99,6 +99,12 @@ impl App {
             cx.notify();
         })
         .detach();
+        cx.observe(&self.input, |app, input, cx| {
+            if app.input == input {
+                app.follow_command_trigger(cx);
+            }
+        })
+        .detach();
     }
 
     pub(super) fn begin_thread(&mut self, owner: Owner, project: String, cx: &mut Context<Self>) {
@@ -233,6 +239,16 @@ impl App {
         if self.pending.is_some() || self.draft_voice.is_some() || self.draft.picking {
             return;
         }
+        if self.may_start_fresh()
+            && self.draft.attachments.is_empty()
+            && crate::composer_trigger::is_clear(&self.input.read(cx).text())
+        {
+            self.start_fresh();
+            self.input.update(cx, |input, cx| input.reset("", cx));
+            self.save_draft(cx);
+            cx.notify();
+            return;
+        }
         let queue = if matches!(self.screen, Screen::Thread { .. }) {
             if self.queue.busy() || self.decline_with_message(window, cx) {
                 return;
@@ -258,13 +274,15 @@ impl App {
         }
         if let Destination::Thread(id) | Destination::Queue(id) = &destination {
             let context = self.reply_context(&text);
-            if !self.draft.attachments.is_empty() || !context.is_empty() {
+            let fresh = self.starts_fresh();
+            if fresh || !self.draft.attachments.is_empty() || !context.is_empty() {
                 if self.has_failed_upload() || self.composer_env().is_none() {
                     return;
                 }
                 destination = Destination::Reply {
                     id: id.clone(),
                     queue,
+                    fresh,
                     files: self.draft.attachments.clone(),
                     context,
                     ticket: None,
@@ -318,29 +336,21 @@ impl App {
         if let Some(menu) = self.thread_composer_picker(cx) {
             return div().flex_1().min_h_0().flex().flex_col().child(menu);
         }
-        let problem = self.send_error.clone();
+        if let Some(readonly) = self.subagent_bar(env, cx) {
+            return bar.child(readonly);
+        }
         let queue = self.settings.prefs.queue;
         bar = bar.children(self.queue_edit_banner(cx));
-        bar = bar.children(problem.map(|text| {
-            div()
-                .debug_selector(|| "composer-error".into())
-                .px(px(14.))
-                .py(px(3.))
-                .rounded(px(12.))
-                .bg(appearance::tint(palette.bg, 0.92))
-                .text_size(px(13.))
-                .line_height(px(18.))
-                .text_color(rgb(palette.danger))
-                .child(text)
-        }));
+        bar = bar.children(self.composer_notices(cx));
         bar.child(self.thread_editor(env, cx))
             .children(match self.route(queue) {
                 Route::Blocked(note) => Some(
                     div()
                         .debug_selector(|| "composer-note".into())
-                        .px(px(14.))
+                        .px(px(2.))
+                        .pt(px(7.))
                         .text_size(px(13.))
-                        .line_height(px(18.))
+                        .line_height(px(17.))
                         .text_color(rgb(palette.muted))
                         .child(self.local(note)),
                 ),

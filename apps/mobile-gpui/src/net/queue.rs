@@ -17,6 +17,23 @@ pub struct State {
     pub no_fork: bool,
     pub started_at: Option<String>,
     pub requests: Requests,
+    /// Set when the provider runs the thread on its own, so it takes no messages.
+    pub subagent: Option<Subagent>,
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Subagent {
+    pub parent: Option<String>,
+    pub instance: String,
+    pub model: String,
+    pub turn: Option<RootTurn>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RootTurn {
+    pub status: String,
+    pub started_ms: Option<i64>,
+    pub completed_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +67,8 @@ pub(super) struct Projection {
     turns: HashMap<String, bool>,
     compacting: HashMap<String, bool>,
     stopping: HashMap<String, bool>,
+    subagent: Option<Subagent>,
+    roots: Vec<(String, RootTurn)>,
     state: Option<Arc<State>>,
 }
 
@@ -152,6 +171,20 @@ impl Projection {
                     self.sessions.insert(id.into(), can["turns"].clone());
                 }
             }
+            "node.updated" => {
+                if self.subagent.is_none() || v["kind"] != "root_turn" || !v["runId"].is_null() {
+                    return false;
+                }
+                let turn = RootTurn {
+                    status: v["status"].as_str().unwrap_or_default().into(),
+                    started_ms: crate::shell_model::at(v, "startedAt"),
+                    completed_ms: crate::shell_model::at(v, "completedAt"),
+                };
+                match self.roots.iter_mut().find(|(known, _)| known == id) {
+                    Some((_, old)) => *old = turn,
+                    None => self.roots.push((id.into(), turn)),
+                }
+            }
             "provider-turn.updated" => {
                 let Some(attempt) = v["runAttemptId"].as_str() else {
                     return false;
@@ -207,7 +240,20 @@ impl Projection {
                 self.active_provider = p["thread"]["activeProviderThreadId"]
                     .as_str()
                     .map(String::from);
+                let thread = &p["thread"];
+                self.subagent = compose::is_provider_subagent(thread).then(|| {
+                    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+                    Subagent {
+                        parent: thread["lineage"]["parentThreadId"]
+                            .as_str()
+                            .map(str::to_owned),
+                        instance: text(&thread["modelSelection"]["instanceId"]),
+                        model: text(&thread["modelSelection"]["model"]),
+                        turn: None,
+                    }
+                });
                 for (field, event) in [
+                    ("nodes", "node.updated"),
                     ("runs", "run.updated"),
                     ("runtimeRequests", "runtime-request.updated"),
                     ("providerThreads", "provider-thread.updated"),
@@ -265,6 +311,10 @@ impl Projection {
     fn derive(&self) -> State {
         let mut state = State {
             requests: Requests::read(self.pending.iter(), &self.asked, !self.elsewhere.is_empty()),
+            subagent: self.subagent.clone().map(|subagent| Subagent {
+                turn: self.roots.last().map(|(_, turn)| turn.clone()),
+                ..subagent
+            }),
             ..State::default()
         };
         let mut queued: Vec<_> = self
@@ -910,5 +960,31 @@ mod tests {
             ..Default::default()
         };
         assert!(row.edited(&edit).unwrap().get("modelSelection").is_none());
+    }
+    #[test]
+    fn a_provider_subagent_reports_its_newest_turn_outside_a_run() {
+        let node = |id: &str, kind: &str, run: Value, status: &str| json!({"id":id,"kind":kind,"runId":run,"status":status,"startedAt":"2026-06-20T00:00:00.000Z"});
+        let mut frame = json!({"kind":"snapshot","snapshotSequence":1,"projection":{
+        "thread":{"creationSource":"provider","modelSelection":{"instanceId":"claude","model":"opus"},
+            "lineage":{"relationshipToParent":"subagent","parentThreadId":"main"}},
+        "nodes":[
+            node("one", "root_turn", Value::Null, "completed"),
+            node("two", "root_turn", Value::Null, "running"),
+            node("three", "root_turn", json!("run"), "failed"),
+            node("four", "tool", Value::Null, "failed")
+        ]}});
+        let mut projection = Projection::default();
+        let agent = projection.apply(&frame).unwrap().subagent.clone().unwrap();
+        assert_eq!(agent.parent.as_deref(), Some("main"));
+        assert_eq!(agent.turn.unwrap().status, "running");
+
+        let done = json!({"kind":"event","sequence":2,"event":{
+            "type":"node.updated","payload":node("two", "root_turn", Value::Null, "completed")}});
+        let agent = projection.apply(&done).unwrap().subagent.clone().unwrap();
+        assert_eq!(agent.turn.unwrap().status, "completed");
+
+        frame["projection"]["thread"]["creationSource"] = json!("user");
+        let state = Projection::default().apply(&frame).unwrap();
+        assert!(state.subagent.is_none());
     }
 }

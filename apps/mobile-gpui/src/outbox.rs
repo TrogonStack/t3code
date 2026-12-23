@@ -51,6 +51,8 @@ pub struct Reply {
     pub environment: String,
     pub thread: String,
     pub queue: bool,
+    #[serde(default)]
+    pub fresh: bool,
     pub created_ms: i64,
 }
 

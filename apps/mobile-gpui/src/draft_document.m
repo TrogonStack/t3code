@@ -261,12 +261,35 @@ bool t3_workspace_document(UIView *host, const char *name, const char *asset, co
     return true;
 }
 
-@interface T3ArtifactSheet : T3Document <WKUIDelegate, WKScriptMessageHandler>
+typedef void (*T3QuoteResult)(void *, size_t, size_t);
+
+@interface T3ArtifactSheet : T3Document <WKUIDelegate, WKScriptMessageHandler, UITextViewDelegate>
 @property(nonatomic, copy) NSString *retrySource;
 @property(nonatomic) NSUInteger scrollEdges;
+@property(nonatomic, copy) NSString *quoteLabel;
+@property(nonatomic) T3QuoteResult quoted;
+@property(nonatomic) void *quoteContext;
 @end
 
 @implementation T3ArtifactSheet
+- (void)quote:(NSRange)range {
+    T3QuoteResult quoted = self.quoted;
+    self.quoted = NULL;
+    if (quoted) quoted(self.quoteContext, range.location, range.length);
+}
+- (void)dealloc {
+    if (_quoted) _quoted(_quoteContext, NSNotFound, 0);
+}
+- (UIMenu *)textView:(UITextView *)text editMenuForTextInRange:(NSRange)range
+    suggestedActions:(NSArray<UIMenuElement *> *)actions API_AVAILABLE(ios(16.0)) {
+    if (!self.quoted || !range.length) return nil;
+    __weak T3ArtifactSheet *sheet = self;
+    UIAction *quote = [UIAction actionWithTitle:self.quoteLabel image:nil identifier:nil
+        handler:^(UIAction *action) {
+            [sheet dismissViewControllerAnimated:YES completion:^{ [sheet quote:range]; }];
+        }];
+    return [UIMenu menuWithChildren:[@[quote] arrayByAddingObjectsFromArray:actions]];
+}
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
     if (!message.frameInfo.mainFrame && [message.body isKindOfClass:NSNumber.class]) {
         self.scrollEdges = [message.body unsignedIntegerValue] & 3;
@@ -332,7 +355,8 @@ bool t3_workspace_document(UIView *host, const char *name, const char *asset, co
 @end
 
 bool t3_artifact(UIView *host, const uint8_t *title, size_t titleLen,
-                 const uint8_t *body, size_t length, bool web) {
+                 const uint8_t *body, size_t length, bool web,
+                 const char *quoteLabel, void *quoteContext, T3QuoteResult quoted) {
     UIViewController *root = host.window.rootViewController;
     if (!root.view.window || root.presentedViewController) return false;
     NSString *source = [[NSString alloc] initWithBytes:body length:length encoding:NSUTF8StringEncoding];
@@ -351,7 +375,13 @@ bool t3_artifact(UIView *host, const uint8_t *title, size_t titleLen,
         text.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
         text.textContainerInset = UIEdgeInsetsMake(16, 16, 16, 16);
         text.text = source;
+        text.delegate = sheet;
         sheet.view = text;
+        if (quoteLabel) {
+            sheet.quoteLabel = [NSString stringWithUTF8String:quoteLabel];
+            sheet.quoteContext = quoteContext;
+            sheet.quoted = quoted;
+        }
     }
     [NSNotificationCenter.defaultCenter addObserver:sheet selector:@selector(background:)
         name:UIApplicationDidEnterBackgroundNotification object:nil];

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 mod ranking;
 pub use ranking::{
-    Opens, PullRequest, Query, Subject, Use, match_terms, match_threads, project_path,
+    Opens, PullRequest, Query, Subject, Use, match_terms, match_threads, order, project_path,
 };
 
 const MATCH_LIMIT: usize = 50;

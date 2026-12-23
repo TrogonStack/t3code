@@ -11,6 +11,8 @@ use message_files::{Place, Source};
 pub(super) struct State {
     loaded: std::collections::HashSet<Owner>,
     messages: Vec<Waiting>,
+    // Threads whose next message starts a session without the earlier conversation.
+    fresh: std::collections::HashSet<(Owner, String)>,
 }
 
 struct Waiting {
@@ -57,6 +59,7 @@ impl State {
 
     pub(super) fn forget(&mut self, owner: Owner) {
         self.loaded.remove(&owner);
+        self.fresh.retain(|(known, _)| *known != owner);
         self.messages.retain(|m| m.owner != owner);
     }
 }
@@ -89,6 +92,28 @@ impl App {
         }
     }
 
+    fn open_thread(&self) -> Option<(Owner, String)> {
+        match &self.screen {
+            Screen::Thread { owner, id, .. } => Some((*owner, id.clone())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn starts_fresh(&self) -> bool {
+        self.open_thread()
+            .is_some_and(|thread| self.outgoing.fresh.contains(&thread))
+    }
+
+    pub(super) fn start_fresh(&mut self) {
+        self.outgoing.fresh.extend(self.open_thread());
+    }
+
+    pub(super) fn keep_session(&mut self) {
+        if let Some(thread) = self.open_thread() {
+            self.outgoing.fresh.remove(&thread);
+        }
+    }
+
     pub(super) fn hold_reply(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Screen::Thread { owner, id, .. } = &self.screen else {
             return;
@@ -118,6 +143,7 @@ impl App {
             environment,
             thread: id,
             queue,
+            fresh: self.starts_fresh(),
             created_ms: now_ms(),
         };
         let snapshot = Snapshot {
@@ -149,6 +175,7 @@ impl App {
             sent: false,
             progress: Progress::Pending,
         });
+        self.keep_session();
         self.discard_draft_uploads();
         self.resolve_draft(&Ok(None));
         window.dismiss_virtual_keyboard();
@@ -247,6 +274,7 @@ impl App {
             let destination = Destination::Reply {
                 id: message.reply.thread.clone(),
                 queue: message.reply.queue,
+                fresh: message.reply.fresh,
                 files: message.files.clone(),
                 context: message.context.clone(),
                 ticket: Some(Box::new(message.ticket.clone())),
@@ -343,7 +371,7 @@ impl App {
         cx.notify();
     }
 
-    fn edit_reply(&mut self, ticket: &str, cx: &mut Context<Self>) {
+    fn edit_reply(&mut self, ticket: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() || self.draft_voice.is_some() || self.draft.picking {
             return;
         }
@@ -363,8 +391,7 @@ impl App {
         );
         // Taking the message out of the queue before the draft has it could lose it.
         if !self.edit_again(text, files, context, cx) {
-            self.send_error = Some(self.local("Could not save the draft on this device."));
-            cx.notify();
+            self.alert("Could not edit message", "Please try again.", window, cx);
             return;
         }
         self.outgoing.messages.remove(index).ticket.finish(true);
@@ -436,7 +463,9 @@ impl App {
                         crate::icons::pencil(14., p.muted),
                     )
                     .size(px(24.5))
-                    .on_click(cx.listener(move |app, _, _, cx| app.edit_reply(&ticket, cx))),
+                    .on_click(
+                        cx.listener(move |app, _, window, cx| app.edit_reply(&ticket, window, cx)),
+                    ),
                 );
             }
             if !text.trim().is_empty() {

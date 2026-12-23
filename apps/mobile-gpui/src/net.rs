@@ -68,6 +68,7 @@ pub enum Destination {
     Reply {
         id: String,
         queue: bool,
+        fresh: bool,
         files: uploads::Files,
         context: Vec<Value>,
         ticket: Option<Box<crate::outbox::Ticket>>,
@@ -167,6 +168,8 @@ pub enum Command {
         reply: Sender<std::collections::HashSet<String>>,
     },
     Scheduled(crate::scheduled::Request),
+    /// A lookup for the composer's popover, or none once it closes.
+    ComposerSearch(Option<composer_search::Request>),
     RefreshEnvironment {
         epoch: u64,
     },
@@ -226,6 +229,7 @@ pub enum Update {
     DraftDefaults(branches::ReadReply<branches::Defaults>),
     DraftFolders(branches::ReadReply<branches::Folders>),
     DraftFiles(draft_files::Reply),
+    ComposerSearch(composer_search::Reply),
     Inspect(Box<inspect::Reply>),
     Visited(Visit),
     Favicon(favicons::Reply),
@@ -287,7 +291,7 @@ impl Link {
                     Err(_) => return Some(Ended::Closed),
                     Ok(Command::Connect(_) | Command::Disconnect) => return Some(Ended::Closed),
                     Ok(Command::ContextFile(_)|Command::Media(..))=>{},
-                    Ok(Command::ThreadPeers { .. } | Command::Queue(_))=>{},
+                    Ok(Command::ThreadPeers { .. } | Command::Queue(_) | Command::ComposerSearch(_))=>{},
                     Ok(Command::Send {..}) => self.emit(Update::Sent(Err("Connection lost. Check the thread before retrying.".into()))).await,
                     Ok(Command::DraftUploads(_) | Command::Visit(_) | Command::Favicon(_) | Command::Scheduled(_) | Command::RefreshEnvironment {..} | Command::Search {..} | Command::Usage {..} | Command::Limits {..}) => {}
                     Ok(Command::ThreadSetting{..}|Command::ProjectSetting{..}) => self.emit(Update::SettingSaved(false)).await,
@@ -585,6 +589,7 @@ impl Write {
 pub(crate) mod activity;
 pub(crate) mod archive;
 pub(crate) mod branches;
+pub(crate) mod composer_search;
 pub(crate) mod context_file;
 pub(crate) mod draft_files;
 pub(crate) mod favicons;
@@ -915,8 +920,13 @@ impl Calls {
             Destination::Thread(ref id)
             | Destination::Queue(ref id)
             | Destination::Reply { ref id, .. } => {
-                let (files, ticket) = match &destination {
-                    Destination::Reply { files, ticket, .. } => (files.clone(), ticket.clone()),
+                let (files, ticket, fresh) = match &destination {
+                    Destination::Reply {
+                        files,
+                        ticket,
+                        fresh,
+                        ..
+                    } => (files.clone(), ticket.clone(), *fresh),
                     _ => Default::default(),
                 };
                 let running = shell
@@ -936,6 +946,7 @@ impl Calls {
                         uploads::Submission::Reply {
                             id: id.clone(),
                             queue,
+                            fresh,
                             context,
                             text: text.to_owned(),
                             ticket,
@@ -943,6 +954,9 @@ impl Calls {
                     ));
                 }
                 let mut plan = compose::reply(id, running, queue, text)?;
+                if fresh {
+                    plan.payload["freshContext"] = json!(true);
+                }
                 crate::composer_context::bind(&mut plan.payload, context)?;
                 if let Some(ticket) = ticket {
                     ticket.dispatch(&mut plan)?;
@@ -1075,6 +1089,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mut defaults = branches::Reads::<branches::Defaults>::default();
     let mut folders = branches::Reads::<branches::Folders>::default();
     let mut draft_files = draft_files::Calls::default();
+    let mut composer = composer_search::Calls::default();
     let mut inspector = inspect::Calls::new(base);
     let mut icons = favicons::Calls::new(base);
     let mut clipboard = context_file::Calls::default();
@@ -1228,6 +1243,10 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             link.emit(Update::DraftFiles(reply)).await;
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
                         }
+                        for (id,reply) in composer.expire(Instant::now()) {
+                            link.emit(Update::ComposerSearch(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
                         if let Some((id,_))=calls.setting.take_if(|(_,until)|Instant::now()>=*until) {
                             link.emit(Update::SettingSaved(false)).await;
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
@@ -1308,6 +1327,14 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
                             Err(reply) => link.emit(Update::DraftFiles(reply)).await,
                         },
+                        Ok(Command::ComposerSearch(request)) => {
+                            let (frames,reply)=match request {
+                                Some(request)=>composer.start(&mut rpc,access,request),
+                                None=>(composer.stop_searches(&mut rpc),None),
+                            };
+                            for frame in frames { if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());} }
+                            if let Some(reply)=reply { link.emit(Update::ComposerSearch(reply)).await; }
+                        }
                         Ok(Command::Scheduled(request)) => {
                             let (frames, update) = tasks.send(&mut rpc, access, request);
                             if let Some(update)=update { link.emit(Update::Scheduled(update)).await; }
@@ -1524,6 +1551,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                 if let Some(reply)=defaults.receive(&event,&shell){link.emit(Update::DraftDefaults(reply)).await;continue;}
                                 if let Some(reply)=folders.receive(&event,&shell){link.emit(Update::DraftFolders(reply)).await;continue;}
                                 if let Some(reply)=draft_files.receive(&event,&shell){link.emit(Update::DraftFiles(reply)).await;continue;}
+                                if let Some(reply)=composer.receive(&event){link.emit(Update::ComposerSearch(reply)).await;continue;}
                                 if let Some(update)=tasks.receive(&event){link.emit(Update::Scheduled(update)).await;continue;}
                                 if let Some(reaction) = calls.usage_access.receive(&event, &mut rpc) {
                                     match reaction {

@@ -406,5 +406,17 @@
     "pl": "Otwórz pull requesta",
     "ru": "Открыть пул-реквест",
     "sv": "Öppna pull request"
+  },
+  "The server did not answer in time.": {
+    "es": "El servidor no respondió a tiempo.",
+    "zh": "服务器未及时响应。",
+    "pt-BR": "O servidor não respondeu a tempo.",
+    "fr": "Le serveur n'a pas répondu à temps.",
+    "de": "Der Server hat nicht rechtzeitig geantwortet.",
+    "ja": "サーバーが時間内に応答しませんでした。",
+    "ko": "서버가 제시간에 응답하지 않았습니다.",
+    "pl": "Serwer nie odpowiedział na czas.",
+    "ru": "Сервер не ответил вовремя.",
+    "sv": "Servern svarade inte i tid."
   }
 }

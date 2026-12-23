@@ -32,6 +32,8 @@ pub(crate) enum ChipIcon {
 const CHIP_TEXT: f32 = 16.;
 const CHIP_DETAIL: f32 = CHIP_TEXT * 0.84;
 const CHIP_PAD: f32 = 5.;
+// What the composer keeps beside its text.
+const FIELD_SIDES: f32 = 46.;
 
 struct ChipMark {
     label: usize,
@@ -80,20 +82,22 @@ impl Chips {
         source: &str,
         looks: &HashMap<String, Chip>,
         blanks: impl Fn(Option<&Chip>) -> (usize, usize),
+        shorten: impl Fn(&str, Option<&Chip>) -> Option<String>,
     ) -> (String, Self, Vec<ChipMark>) {
         let mut chips = Self::default();
         let mut marks = Vec::new();
         let mut rendered = String::new();
         let mut offset = 0;
-        for r in crate::composer_context::refs(source) {
+        for r in crate::quote::chips(source) {
             rendered.push_str(&source[offset..r.range.start]);
             let start = rendered.len();
             let look = looks.get(r.id);
             let (before, after) = blanks(look);
             rendered.extend(std::iter::repeat_n('\u{a0}', before));
             let label = rendered.len();
-            let name = if r.label.is_empty() { r.kind } else { r.label };
-            rendered.push_str(&name.replace(' ', "\u{a0}"));
+            let name = if r.label.is_empty() { r.kind } else { &r.label };
+            let short = shorten(name, look);
+            rendered.push_str(&short.as_deref().unwrap_or(name).replace(' ', "\u{a0}"));
             let detail = rendered.len();
             rendered.extend(std::iter::repeat_n('\u{a0}', after));
             marks.extend(look.map(|chip| ChipMark {
@@ -258,7 +262,7 @@ impl TextInput {
             .0
             .iter()
             .find(|(_, display)| display.contains(&position))?;
-        crate::composer_context::refs(&self.content[range.clone()])
+        crate::quote::chips(&self.content[range.clone()])
             .first()
             .map(|item| item.id.to_owned())
     }
@@ -267,7 +271,7 @@ impl TextInput {
         self.before_edit(None, cx);
         let mut text = self.text();
         let mut cursor = self.selected_range.start;
-        let ranges: Vec<_> = crate::composer_context::refs(&text)
+        let ranges: Vec<_> = crate::quote::chips(&text)
             .into_iter()
             .filter(|r| r.id == id)
             .map(|r| r.range)
@@ -284,7 +288,7 @@ impl TextInput {
 
     fn edit_range(&self, mut range: Range<usize>) -> Range<usize> {
         if self.inline && matches!(self.mode, InputMode::Multiline { .. }) {
-            for r in crate::composer_context::refs(&self.content) {
+            for r in crate::quote::chips(&self.content) {
                 if range.is_empty() && r.range.contains(&range.start) && range.start > r.range.start
                 {
                     return r.range.end..r.range.end;
@@ -973,25 +977,30 @@ impl Render for TextInput {
         let font = window.text_style().font();
         let mut text = StyledText::new(if empty {
             self.placeholder.clone()
-        } else if self.inline && self.content.contains("t3-context://v1/") {
+        } else if self.inline && crate::quote::may_hold_chips(&self.content) {
             let measure = |text: &str, size: f32| chip_text(text, size, 0, &font, window).width;
             let blank = measure("\u{a0}", CHIP_TEXT).max(px(1.));
             let fill = |width: Pixels| (width / blank).ceil() as usize;
+            let ends = |chip: &Chip| {
+                let detail = if chip.detail.is_empty() {
+                    px(0.)
+                } else {
+                    measure(&format!(" {}", chip.detail), CHIP_DETAIL)
+                };
+                (px(CHIP_PAD + CHIP_TEXT * 1.25), px(CHIP_PAD) + detail)
+            };
+            let line = window.viewport_size().width - px(FIELD_SIDES);
+            let blanks = |chip: Option<&Chip>| {
+                chip.map(ends)
+                    .map_or((1, 1), |(before, after)| (fill(before), fill(after)))
+            };
+            let shorten = |name: &str, chip: Option<&Chip>| {
+                let (before, after) = chip.map(ends)?;
+                let room = (line - before - after).max(px(CHIP_TEXT * 3.));
+                cut_middle(name, |text| measure(text, CHIP_TEXT) <= room)
+            };
             let (rendered, tokens, drawn) =
-                Chips::project(&self.content, &self.looks, |chip| match chip {
-                    Some(chip) => (
-                        fill(px(CHIP_PAD + CHIP_TEXT * 1.25)),
-                        fill(
-                            px(CHIP_PAD)
-                                + if chip.detail.is_empty() {
-                                    px(0.)
-                                } else {
-                                    measure(&format!(" {}", chip.detail), CHIP_DETAIL)
-                                },
-                        ),
-                    ),
-                    None => (1, 1),
-                });
+                Chips::project(&self.content, &self.looks, blanks, shorten);
             chips = tokens;
             marks = drawn;
             rendered.into()
@@ -1162,6 +1171,32 @@ impl Render for TextInput {
         );
         field.child(overlay.absolute().inset_0())
     }
+}
+
+/// The longest form of the text that fits with its middle left out, or none when all of it fits.
+fn cut_middle(text: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+    if text.len() <= 24 || fits(text) {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |keep: usize| -> String {
+        let tail = keep / 2;
+        let head = chars[..keep - tail].iter();
+        let ellipsis = std::iter::once(&'…');
+        head.chain(ellipsis)
+            .chain(&chars[chars.len() - tail..])
+            .collect()
+    };
+    let (mut low, mut high) = (0, chars.len() - 1);
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        if fits(&cut(middle)) {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    Some(cut(low))
 }
 
 fn chip_text(text: &str, size: f32, color: u32, font: &gpui::Font, window: &Window) -> ShapedLine {

@@ -47,7 +47,7 @@ struct Touch {
     pulls: Option<bool>,
 }
 
-enum Part {
+pub(super) enum Part {
     Note(String),
     Text(String),
     Terminal(String),
@@ -56,17 +56,18 @@ enum Part {
     Code(String, &'static str, Code),
     Comment(Comment),
     Link(String, String),
+    Quote(quotes::Quoted),
     Group(Vec<Part>),
 }
 
-struct Code {
+pub(super) struct Code {
     source: String,
     lines: Vec<Line>,
     syntax: Source,
     scroll: ScrollHandle,
 }
 
-struct Comment {
+pub(super) struct Comment {
     path: String,
     about: String,
     text: String,
@@ -105,6 +106,10 @@ impl Part {
 }
 
 impl Sheet {
+    pub(super) fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
     fn lift(&self, target: f32, now: Instant) -> f32 {
         match self.glide {
             Some((since, from)) => from + (target - from) * ease(since, now, self.length()),
@@ -136,7 +141,7 @@ fn target(stop: Stop, (short, tall): (f32, f32)) -> f32 {
     }
 }
 
-fn selectable(body: Div, text: &str) -> Div {
+pub(super) fn selectable(body: Div, text: &str) -> Div {
     let text = text.to_owned();
     media::on_hold(body, move |_, window, _| {
         artifact::select_text(window, &text);
@@ -151,15 +156,26 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let title = record.and_then(|record| record["terminalLabel"].as_str());
+        let title = title.map_or(label, str::to_owned);
+        self.present_context(title.into(), self.context_parts(record), window, cx);
+    }
+
+    pub(super) fn present_context(
+        &mut self,
+        title: SharedString,
+        parts: Vec<Part>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.dismiss_virtual_keyboard();
         window.blur(cx);
         self.popup = None;
         let now = cx.background_executor().now();
-        let title = record.and_then(|record| record["terminalLabel"].as_str());
         let closed = target(Stop::Closed, heights(window, cx));
         self.media.context = Some(Sheet {
-            title: title.map_or(label, str::to_owned).into(),
-            parts: self.context_parts(record).into(),
+            title,
+            parts: parts.into(),
             stop: Stop::Short,
             lift: 0.,
             glide: (!motion::reduce_motion(cx)).then_some((now, closed)),
@@ -170,11 +186,46 @@ impl App {
         cx.notify();
     }
 
-    fn close_context(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// Whether the sheet is on its way out. An unsaved change can hold it back.
+    pub(super) fn close_context(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.settle_context(Stop::Closed, window, cx);
+        let sheet = self.media.context.as_ref();
+        sheet.is_none_or(|sheet| sheet.stop == Stop::Closed)
     }
 
-    fn settle_context(&mut self, stop: Stop, window: &Window, cx: &mut Context<Self>) {
+    /// Closes the sheet without saving what was changed in it.
+    pub(super) fn drop_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.dismiss_virtual_keyboard();
+        window.blur(cx);
+        self.glide_context(Stop::Closed, window, cx);
+    }
+
+    pub(super) fn raise_context(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let sheet = self.media.context.as_ref();
+        if sheet.is_some_and(|sheet| sheet.stop == Stop::Short) {
+            self.glide_context(Stop::Tall, window, cx);
+        }
+    }
+
+    /// Scrolls up what the keyboard covers by this much.
+    pub(super) fn reveal_in_context(&self, covered: Pixels) {
+        if let Some(sheet) = &self.media.context
+            && covered > px(0.)
+        {
+            let offset = sheet.scroll.offset();
+            sheet.scroll.set_offset(point(offset.x, offset.y - covered));
+        }
+    }
+
+    fn settle_context(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(from) = self.media.context.as_ref().map(|sheet| sheet.stop) else {
+            return;
+        };
+        let held = stop == Stop::Closed && from != stop && !self.finish_quote(window, cx);
+        self.glide_context(if held { from } else { stop }, window, cx);
+    }
+
+    fn glide_context(&mut self, stop: Stop, window: &Window, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let sizes = heights(window, cx);
         let still = motion::reduce_motion(cx);
@@ -461,7 +512,7 @@ impl App {
         let (header, scroll) = (sheet.header.clone(), sheet.scroll.clone());
         let p = self.settings.prefs.appearance.palette();
         let view = window.viewport_size();
-        let safe = motion::safe_area(window, cx);
+        let below = motion::bottom_inset(window, cx);
         let width = f32::from(view.width) - 2. * inset;
         let dim = if p.light { 0.2 } else { 0.5 } * (1. - (drop / (short + INSET)).clamp(0., 1.));
         let inner = width - 2. * 20. * s;
@@ -481,7 +532,9 @@ impl App {
                 sheet_button("close-context", p, self.local("Close"), 45. * s)
                     .top(px((42. - 22.5) * s))
                     .right(px(19.3 * s))
-                    .on_click(cx.listener(|app, _, window, cx| app.close_context(window, cx))),
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.close_context(window, cx);
+                    })),
             );
         Some(
             div()
@@ -498,7 +551,9 @@ impl App {
                         .absolute()
                         .inset_0()
                         .bg(gpui::black().opacity(dim))
-                        .on_click(cx.listener(|app, _, window, cx| app.close_context(window, cx))),
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.close_context(window, cx);
+                        })),
                 )
                 .child(
                     div()
@@ -529,7 +584,7 @@ impl App {
                                 .track_scroll(&scroll)
                                 .px(px(20. * s - 1.))
                                 .pt(px(12. * s))
-                                .pb(safe.bottom.max(px(20.)))
+                                .pb(below.max(px(20.)))
                                 .child(div().flex().flex_col().gap(px(16. * s)).children(body)),
                         ),
                 ),
@@ -567,6 +622,7 @@ impl App {
                 .child(label(name))
         };
         match part {
+            Part::Quote(quoted) => self.quote_part(quoted, s, cx),
             Part::Note(text) => sized(14., 19.)
                 .text_color(rgb(p.muted))
                 .child(text.clone())

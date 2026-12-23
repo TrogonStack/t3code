@@ -99,6 +99,8 @@ pub(in crate::app) enum Source {
     PlainText,
 }
 
+const TOO_LARGE: &str = "File exceeds the upload limit.";
+
 #[derive(Default)]
 pub(in crate::app) struct Selection {
     fragment: Option<String>,
@@ -106,6 +108,8 @@ pub(in crate::app) struct Selection {
     files: Vec<Picked>,
     text: Option<String>,
     error: Option<&'static str>,
+    lost: bool,
+    skipped: Vec<String>,
 }
 
 fn paste_name(files: &uploads::Files) -> String {
@@ -141,7 +145,7 @@ pub(in crate::app) fn append(
 }
 
 #[cfg(all(target_os = "ios", not(test)))]
-pub(in crate::app) use native_picker::picker;
+pub(in crate::app) use native_picker::{pasted_images, picker};
 
 #[cfg(all(target_os = "ios", not(test)))]
 mod native_picker {
@@ -153,6 +157,7 @@ mod native_picker {
         selection: Selection,
     }
     unsafe extern "C" {
+        fn t3_pasted_images() -> usize;
         fn t3_pick_attachment(
             host: *mut c_void,
             source: Source,
@@ -210,7 +215,7 @@ mod native_picker {
         let Pending { tx, mut selection } = *unsafe { Box::from_raw(context) };
         selection.error = match kind {
             0 => None,
-            5 => Some("File exceeds the upload limit."),
+            5 => Some(TOO_LARGE),
             6 => Some("Too many attachments"),
             7 => Some("Could not open the camera."),
             8 => Some("Camera access was denied for this app. Open Settings to enable it."),
@@ -348,6 +353,10 @@ mod native_picker {
         }
     }
 
+    pub(in crate::app) fn pasted_images() -> usize {
+        unsafe { t3_pasted_images() }
+    }
+
     pub(in crate::app) fn picker(
         window: &Window,
         source: Source,
@@ -375,6 +384,10 @@ mod native_picker {
         }
         rx
     }
+}
+#[cfg(any(not(target_os = "ios"), test))]
+fn pasted_images() -> usize {
+    0
 }
 #[cfg(any(not(target_os = "ios"), test))]
 pub(in crate::app) fn picker(
@@ -476,6 +489,9 @@ impl App {
             })
             .collect();
         let commands = self.commands.clone();
+        if source == Source::Paste {
+            self.draft.pasting = pasted_images().min(slots);
+        }
         let rx = dropped.unwrap_or_else(|| picker(window, source, slots, limit, available));
         cx.spawn_in(window, async move |this, cx| {
             let mut selection = rx.recv().await.unwrap_or_else(|_| Selection {
@@ -485,6 +501,14 @@ impl App {
             if source == Source::Paste
                 && let Some(text) = selection.text.take()
             {
+                if selection.fragment.is_some() || context::contains_threads(&text) {
+                    let _ = this.update(cx, |app, cx| {
+                        if generation == app.draft.generation {
+                            app.draft.importing = true;
+                            cx.notify();
+                        }
+                    });
+                }
                 let mut peers = std::collections::HashSet::new();
                 if context::contains_threads(&text) {
                     let (reply, names) = async_channel::bounded(1);
@@ -523,9 +547,8 @@ impl App {
                     Ok(import) => {
                         selection.text = Some(import.text);
                         selection.records = import.records;
-                        if import.unavailable {
-                            selection.error = Some("Some context is unavailable");
-                        }
+                        selection.lost = import.lost;
+                        selection.skipped = import.skipped;
                         for record in import.files {
                             match super::clipboard::local(&record) {
                                 Ok(Some(file)) if selection.files.len() < slots => {
@@ -533,7 +556,7 @@ impl App {
                                     continue;
                                 }
                                 Ok(Some(_)) | Err(()) => {
-                                    selection.error = Some("Some context is unavailable");
+                                    selection.lost = true;
                                     continue;
                                 }
                                 Ok(None) => {}
@@ -542,7 +565,7 @@ impl App {
                                 .iter()
                                 .find(|(env, _, _)| record["environmentId"] == env.as_str())
                             else {
-                                selection.error = Some("Some context is unavailable");
+                                selection.lost = true;
                                 continue;
                             };
                             let (reply, rx) = async_channel::bounded(1);
@@ -559,7 +582,7 @@ impl App {
                             {
                                 selection.files.push(file);
                             } else {
-                                selection.error = Some("Some context is unavailable");
+                                selection.lost = true;
                             }
                         }
                     }
@@ -570,10 +593,33 @@ impl App {
                     return;
                 }
                 app.draft.picking = false;
+                app.draft.pasting = 0;
+                app.draft.importing = false;
                 cx.notify();
                 if app.pending.is_some() || !app.current_request(owner, epoch, &project, generation)
                 {
                     return;
+                }
+                let pastes = matches!(source, Source::Paste | Source::PlainText);
+                match selection.error {
+                    Some(TOO_LARGE) if pastes => {
+                        app.alert(
+                            "Pasted text is too large for this message",
+                            "Remove some text or an attachment, then paste again.",
+                            window,
+                            cx,
+                        );
+                        return;
+                    }
+                    Some(context::NOT_PASTED) => {
+                        app.alert(context::NOT_PASTED, "Try copying again.", window, cx);
+                        return;
+                    }
+                    Some(context::NO_ROOM) => {
+                        app.alert(context::NOT_PASTED, context::NO_ROOM, window, cx);
+                        return;
+                    }
+                    _ => {}
                 }
                 let Some((env, _)) = app
                     .composer_env()
@@ -592,9 +638,7 @@ impl App {
                 options.context.append(&mut selection.records);
                 if options.context.len() + app.draft.attachments.len() + selection.files.len() > 200
                 {
-                    app.send_error = Some(
-                        "Remove some context items from the draft before pasting more.".into(),
-                    );
+                    app.alert(context::NOT_PASTED, context::NO_ROOM, window, cx);
                     return;
                 }
                 let has_text = !current.trim().is_empty();
@@ -603,6 +647,7 @@ impl App {
                         file.reference = crate::compose::new_id().ok();
                     }
                 }
+                let warning = app.paste_warning(selection.lost, &selection.skipped);
                 let count = app.draft.attachments.len();
                 let before = app.draft_frame(cx);
                 app.send_error =
@@ -643,7 +688,7 @@ impl App {
                         > 120_000
                     {
                         app.draft.attachments.truncate(count);
-                        app.send_error = Some("Could not paste context".into());
+                        app.alert(context::NOT_PASTED, context::NO_ROOM, window, cx);
                         return;
                     }
                     if !options.context.is_empty() {
@@ -662,10 +707,32 @@ impl App {
                     app.sync_draft_uploads();
                     app.save_draft(cx);
                 }
+                if let Some(warning) = warning {
+                    let title = app.local("Some context is unavailable");
+                    app.alert_text(&title, &warning, window, cx);
+                }
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn paste_warning(&self, lost: bool, skipped: &[String]) -> Option<String> {
+        let mut parts = Vec::new();
+        if lost {
+            parts.push(self.local(
+                "Some attachments could not be copied. Reconnect to the source environment and copy them again.",
+            ));
+        }
+        if !skipped.is_empty() {
+            let titles: Vec<_> = skipped.iter().map(|title| format!("\"{title}\"")).collect();
+            let text = self.local_count("{titles} are on another machine.", titles.len() as i64);
+            parts.push(text.replace("{titles}", &titles.join(", ")));
+        }
+        (!parts.is_empty()).then(|| {
+            parts.push(self.local("Those references are marked unavailable."));
+            parts.join("\n\n")
+        })
     }
 
     pub(in crate::app) fn prune_attachment_refs(&mut self, cx: &mut Context<Self>) {

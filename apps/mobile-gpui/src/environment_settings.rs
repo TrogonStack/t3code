@@ -7,6 +7,7 @@ pub struct Info {
     pub scratch_workspace_root: Option<String>,
     pub hides_tags: bool,
     pub settles: bool,
+    pub fresh_context: bool,
     pub snoozes: bool,
     pub snooze_presets: Vec<crate::snooze::Preset>,
     pub threads: crate::thread_controls::Values,
@@ -32,7 +33,18 @@ pub struct Provider {
     pub latest: Option<String>,
     pub update_available: bool,
     pub asks_usage: bool,
+    /// Installed, signed in and able to run a turn now.
+    pub ready: bool,
+    pub offer: crate::provider_commands::Offer,
+    pub models: Vec<ModelNote>,
     pub badge: Option<ProviderBadge>,
+}
+
+/// What sets a model apart beyond its name.
+pub struct ModelNote {
+    pub slug: String,
+    pub backend: Option<String>,
+    pub legacy: bool,
 }
 
 pub struct ProviderBadge {
@@ -224,6 +236,23 @@ impl Info {
                         .map(str::to_owned),
                     latest: text(&advisory["latestVersion"]).map(str::to_owned),
                     update_available: advisory["status"] == "behind_latest",
+                    ready: p["installed"] == true
+                        && p["status"] == "ready"
+                        && p["auth"]["status"] != "unauthenticated"
+                        && p["availability"] != "unavailable",
+                    offer: crate::provider_commands::Offer::read(p),
+                    models: p["models"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|model| {
+                            Some(ModelNote {
+                                slug: text(&model["slug"])?.to_owned(),
+                                backend: text(&model["subProvider"]).map(str::to_owned),
+                                legacy: model["isLegacy"] == true,
+                            })
+                        })
+                        .collect(),
                     asks_usage: p["enabled"] == true && instance_settings["usageAccess"].is_null(),
                 })
             })
@@ -238,6 +267,7 @@ impl Info {
                 .next()
                 .is_some(),
             settles: environment["capabilities"]["threadSettlement"] == true,
+            fresh_context: environment["capabilities"]["freshContext"] == true,
             snoozes: environment["capabilities"]["threadSnooze"] == true,
             snooze_presets: crate::snooze::presets(&config["settings"]),
             threads: crate::thread_controls::Values::decode(config),

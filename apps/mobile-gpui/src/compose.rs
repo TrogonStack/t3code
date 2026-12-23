@@ -106,8 +106,12 @@ pub fn accepts_messages(thread: &Value) -> bool {
         .is_some_and(|id| !id.trim().is_empty())
         && thread["archivedAt"].is_null()
         && thread["deletedAt"].is_null()
-        && !(thread["creationSource"] == "provider"
-            && thread["lineage"]["relationshipToParent"] == "subagent")
+        && !is_provider_subagent(thread)
+}
+
+pub fn is_provider_subagent(thread: &Value) -> bool {
+    thread["creationSource"] == "provider"
+        && thread["lineage"]["relationshipToParent"] == "subagent"
 }
 
 fn name(value: &Value) -> Option<&str> {
@@ -198,10 +202,14 @@ fn message(text: &str) -> Result<(&str, String), String> {
 
 /// The start of the message as people read it: chips by name, pictures left out.
 pub(crate) fn title(text: &str) -> String {
-    let found = crate::composer_context::refs(text);
+    let found = crate::quote::chips(text);
     let mut prose = text.to_owned();
     for item in found.iter().rev() {
-        let name = if item.kind == "image" { "" } else { item.label };
+        let name = if item.kind == "image" {
+            ""
+        } else {
+            &item.label
+        };
         prose.replace_range(item.range.clone(), name);
     }
     let words = prose.split_whitespace().collect::<Vec<_>>().join(" ");

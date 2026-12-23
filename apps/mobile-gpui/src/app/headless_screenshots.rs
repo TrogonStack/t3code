@@ -1,3 +1,4 @@
+mod composer;
 mod feed;
 
 use super::tests::{TestServerFile, advance_motion, draw, tap};
@@ -302,7 +303,7 @@ fn config() -> Value {
             "platform":{"machine":"mac-studio"},
             "capabilities":{
                 "threadSettlement":true,"threadSnooze":true,"threadGroups":true,"peerLinks":true,
-                "fastWorktreeCheckout":true,"agentFeedback":true,
+                "fastWorktreeCheckout":true,"agentFeedback":true,"freshContext":true,
                 "fileAttachments":{"maxUploadBytes":104857600}
             }
         },
@@ -326,6 +327,14 @@ fn config() -> Value {
         "providers":[
             {"instanceId":"codex","driver":"codex","displayName":"Codex","enabled":true,"installed":true,
              "status":"ready","auth":{"status":"authenticated"},"installedVersion":"0.98.0",
+             "slashCommands":[
+                {"name":"compact","description":"Summarize the conversation to free context"},
+                {"name":"review","description":"Review my current changes and find issues"}
+             ],
+             "skills":[
+                {"name":"release-notes","displayName":"Release notes","shortDescription":"Draft notes from merged pull requests","scope":"user","path":"/skills/release-notes","enabled":true},
+                {"name":"check-units","description":"Check that every reading names its unit","scope":"repo","path":"/work/skills/check-units","enabled":true}
+             ],
              "models":models(&[("gpt-5.5","GPT-5.5"),("gpt-5.5-mini","GPT-5.5 Mini")])},
             {"instanceId":"claude","driver":"claudeAgent","displayName":"Claude","enabled":true,"installed":true,
              "status":"ready","auth":{"status":"authenticated"},"installedVersion":"2.1.0",

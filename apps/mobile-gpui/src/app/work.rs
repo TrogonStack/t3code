@@ -90,6 +90,36 @@ impl App {
     pub(super) fn present_entries(&mut self, entries: Vec<Entry>) {
         self.work.source = Some(entries);
         self.refresh_feed();
+        if let Some(message) = self.media.jump.take() {
+            self.show_message(&message);
+        }
+    }
+
+    /// Brings a message near the top of the feed, and unfolds the turn that hides it.
+    pub(super) fn show_message(&mut self, message: &str) {
+        let known = self.work.source.iter().flatten().find_map(|entry| {
+            let extras = self.media.rows.get(&entry.id);
+            let own = extras.and_then(|extras| extras.message.as_deref());
+            (own.unwrap_or(&entry.id) == message).then(|| {
+                (
+                    entry.id.clone(),
+                    extras.and_then(|extras| extras.run.clone()),
+                )
+            })
+        });
+        let Some((id, run)) = known else {
+            return;
+        };
+        if self.row_index(&id).is_none()
+            && let Some(run) = run
+        {
+            self.work.open.insert(run);
+            self.refresh_feed();
+        }
+        self.put_row(
+            &id,
+            0.2 * f32::from(self.scroll.viewport_bounds().size.height),
+        );
     }
 
     /// When the work under way started. Kept once known, so that the clock never jumps back.

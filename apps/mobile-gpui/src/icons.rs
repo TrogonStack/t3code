@@ -355,6 +355,12 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "photo" => glyph!("photo"),
         "folder" => glyph!("folder"),
         "doc" | "doc.text" => glyph!("file-text"),
+        "text.bubble" => glyph!("message-dots"),
+        "square.grid.2x2" => glyph!("apps"),
+        "person.crop.circle" => glyph!("user-circle"),
+        "gearshape" => glyph!("settings"),
+        "cube" => glyph!("box"),
+        "arrow.up.right" => glyph!("arrow-up-right"),
         "xmark.circle.fill" => glyph!("circle-xfilled"),
         _ => glyph!("tool"),
     };
