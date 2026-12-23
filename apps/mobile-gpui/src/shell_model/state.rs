@@ -386,6 +386,13 @@ pub(super) fn row(shell: &Shell, thread: &Value, child_request: Option<Ask>) -> 
                 .iter()
                 .all(|key| thread[key].is_null()),
         worktree: text(thread, "worktreePath").map(str::to_owned),
+        at_rest: match runtime {
+            "queued" => thread["activeRunId"].is_null(),
+            status => !matches!(status, "preparing" | "starting" | "running"),
+        },
+        stays: thread["handoff"].is_null() || thread["handoff"]["state"] == "failed",
+        subagent: thread["lineage"]["relationshipToParent"] == "subagent",
+        side_chat: thread["lineage"]["sideChat"] == true,
         runtime: text(thread, "runtimeMode").unwrap_or_default().into(),
         provider_history,
         branch: text(thread, "branch").map(str::to_owned),

@@ -254,6 +254,7 @@ impl App {
         }
         let queue = if matches!(self.screen, Screen::Thread { .. }) {
             if self.queue.busy()
+                || self.ask_aside(window, cx)
                 || self.run_command(window, cx)
                 || self.decline_with_message(window, cx)
             {

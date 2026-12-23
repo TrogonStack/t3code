@@ -167,8 +167,9 @@ impl App {
             .flat_map(|env| &env.projects)
             .collect();
         let own = self
-            .opened()
-            .and_then(|opened| Some(&opened.project.as_ref()?.repository.as_ref()?.key));
+            .panel_project()
+            .or_else(|| self.opened()?.project.as_ref())
+            .and_then(|project| Some(&project.repository.as_ref()?.key));
         let mut same = synced.iter().filter(|project| {
             own.is_some()
                 && offered.is_none()
@@ -305,7 +306,7 @@ impl App {
         };
         let plan = self.handoff_plan(choice, asked);
         let can_move = self.can_move();
-        let waiting = self.has_waiting();
+        let waiting = self.panel_waiting();
         let moving = self.busy(item);
         let decline_key = format!("{item}/decline");
         let declining = self.busy(&decline_key);
@@ -586,7 +587,7 @@ impl App {
                         app.fail_ask(&item, Some(error), cx);
                     }
                     // A message queued while the machines linked would be stranded by the move.
-                    Ok(_) if app.has_waiting() => {}
+                    Ok(_) if app.panel_waiting() => {}
                     Ok(_) => {
                         app.load_handoff_options(&item, cx);
                         app.start_handoff(&item, &machine.id, project, cx);
@@ -611,7 +612,7 @@ impl App {
         let Some((owner, thread)) = self.panel_target() else {
             return;
         };
-        if self.busy(SHEET) || self.has_waiting() {
+        if self.busy(SHEET) || self.panel_waiting() {
             return;
         }
         crate::phone::selection_tick();
@@ -649,7 +650,7 @@ impl App {
     pub(super) fn handoff_sheet(&self, cx: &Context<Self>) -> (String, Div) {
         let p = self.settings.prefs.appearance.palette();
         let choice = &self.panels.handoff;
-        let waiting = self.has_waiting();
+        let waiting = self.panel_waiting();
         let locked = waiting || choice.starting.is_some();
         let options = choice.options.as_deref().unwrap_or_default();
         let chosen = options

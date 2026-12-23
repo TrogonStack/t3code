@@ -40,7 +40,7 @@ pub(super) struct Reply {
 #[derive(Default)]
 pub(super) struct Draft {
     history: history::History,
-    reply_slot: Option<crate::outbox::Slot>,
+    pub(super) reply_slot: Option<crate::outbox::Slot>,
     focused_context: String,
     recovery: recovery::Recovery,
     paste_menu: bool,

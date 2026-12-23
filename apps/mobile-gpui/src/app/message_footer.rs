@@ -301,11 +301,11 @@ impl App {
 }
 
 #[cfg(all(target_os = "ios", not(test)))]
-fn share(window: &gpui::Window, text: &str) {
+pub(super) fn share(window: &gpui::Window, text: &str) {
     if let Some(host) = glass::native::host(window) {
         crate::phone::share(host, text);
     }
 }
 
 #[cfg(not(all(target_os = "ios", not(test))))]
-fn share(_: &gpui::Window, _: &str) {}
+pub(super) fn share(_: &gpui::Window, _: &str) {}

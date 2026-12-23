@@ -22,6 +22,7 @@ fn agent(key: &str, title: &str, status: Work, minutes: i64) -> Agent {
         status,
         child: Some(format!("{key}-thread")),
         runs_on: None,
+        remote: None,
         instance: "codex".into(),
         driver: Some("codex".into()),
         model: Some("gpt-5.4".into()),

@@ -319,7 +319,10 @@ impl App {
         };
         let detail = activity.body.output.trim();
         let id = format!("agent-{}", item.id);
-        let hint = if activity.child.is_some() {
+        let far = known.and_then(|agent| agent.remote.clone());
+        let far = far
+            .filter(|(machine, _)| activity.child.is_none() && self.far_thread(machine).is_some());
+        let hint = if activity.child.is_some() || far.is_some() {
             self.local("Opens this agent's thread")
         } else {
             self.local("Provider-managed agent")
@@ -386,8 +389,9 @@ impl App {
                         )
                     }),
             )
-            .when_some(activity.child.clone(), |d, child| {
+            .when(activity.child.is_some() || far.is_some(), |d| {
                 let title = activity.label.clone();
+                let child = activity.child.clone();
                 d.role(gpui::Role::Button)
                     .active(|d| d.bg(rgb(p.subtle)))
                     .child(
@@ -398,8 +402,12 @@ impl App {
                             .items_center()
                             .child(crate::icons::feed("chevron.right", 12., p.tertiary)),
                     )
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.open(owner, child.clone(), title.clone(), cx)
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        if let Some(child) = child.clone() {
+                            app.open(owner, child, title.clone(), cx);
+                        } else if let Some(far) = far.clone() {
+                            app.open_far(far, title.clone(), window, cx);
+                        }
                     }))
             })
     }

@@ -77,8 +77,11 @@ void t3_share(UIView *host, const char *text) {
     UIViewController *parent = host.window.rootViewController;
     NSString *message = [NSString stringWithUTF8String:text];
     if (!message || !parent.view.window || parent.presentedViewController) return;
+    NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    BOOL bare = [message hasPrefix:@"https://"] && [message rangeOfCharacterFromSet:space].location == NSNotFound;
+    NSURL *link = bare ? [NSURL URLWithString:message] : nil;
     UIActivityViewController *sheet = [[UIActivityViewController alloc]
-        initWithActivityItems:@[message] applicationActivities:nil];
+        initWithActivityItems:@[link ?: message] applicationActivities:nil];
     sheet.popoverPresentationController.sourceView = parent.view;
     [parent presentViewController:sheet animated:YES completion:nil];
 }

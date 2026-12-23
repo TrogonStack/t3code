@@ -31,6 +31,8 @@ pub(super) enum Kind {
     ReviewRepositories,
     FileActions,
     FileMedia,
+    /// A thread in the list.
+    Row(Owner, String),
 }
 
 #[derive(Default)]
@@ -112,6 +114,7 @@ impl App {
             Kind::ModelProviders => return self.provider_items(),
             Kind::FileActions => return self.file_items(),
             Kind::FileMedia => return self.media_items(),
+            Kind::Row(owner, id) => return self.row_items(*owner, id),
             _ => {}
         }
         if !matches!(self.screen, Screen::Thread { .. }) || self.pending.is_some() {
@@ -198,7 +201,11 @@ impl App {
                 });
                 items
             }
-            Kind::ModelFilters | Kind::ModelProviders | Kind::FileActions | Kind::FileMedia => {
+            Kind::ModelFilters
+            | Kind::ModelProviders
+            | Kind::FileActions
+            | Kind::FileMedia
+            | Kind::Row(..) => {
                 vec![]
             }
             Kind::Link(target) => self.link_items(target),
@@ -328,6 +335,7 @@ impl App {
                 }
             }
             Kind::FileActions | Kind::FileMedia => self.choose_file(id, cx),
+            Kind::Row(owner, thread) => self.choose_row(owner, thread, id, window, cx),
             Kind::ModelFilters if id == "provider" => {
                 self.open_popup(Kind::ModelProviders, popup.anchor, window, cx)
             }

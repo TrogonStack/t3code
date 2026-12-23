@@ -107,6 +107,7 @@ pub struct ChildApprovals {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Guest {
+    pub id: String,
     pub expires_ms: Option<i64>,
     pub name: Option<String>,
     pub waiting: Vec<GuestMessage>,
@@ -184,6 +185,39 @@ impl Handoff {
     /// The conversation has left, so this copy takes no more messages.
     pub fn read_only(&self) -> bool {
         matches!(self.stage, Stage::Departing | Stage::Departed { .. })
+    }
+}
+
+impl Guest {
+    pub fn read(share: &Value) -> Option<Self> {
+        Some(Self {
+            id: text(share, "id")?,
+            expires_ms: time(share, "expiresAt"),
+            name: text(share, "guestName"),
+            waiting: list(share, "messages")
+                .filter(|message| message["status"] == "pending")
+                .filter_map(|message| {
+                    Some(GuestMessage {
+                        id: text(message, "id")?,
+                        text: text(message, "text").unwrap_or_default(),
+                        files: list(message, "attachments")
+                            .filter_map(super::transcript::File::read)
+                            .collect(),
+                    })
+                })
+                .collect(),
+        })
+    }
+}
+
+/// The guest link of one thread, read from that thread's own feed.
+#[derive(Default)]
+pub struct GuestFeed(Detail);
+
+impl GuestFeed {
+    /// What the frame says about the link, if anything.
+    pub fn read(&mut self, frame: &Value) -> Option<Option<Guest>> {
+        self.0.read(frame).then(|| self.0.guest())
     }
 }
 
@@ -469,24 +503,7 @@ impl Detail {
     }
 
     fn guest(&self) -> Option<Guest> {
-        let share = &self.guest;
-        share["id"].as_str()?;
-        Some(Guest {
-            expires_ms: time(share, "expiresAt"),
-            name: text(share, "guestName"),
-            waiting: list(share, "messages")
-                .filter(|message| message["status"] == "pending")
-                .filter_map(|message| {
-                    Some(GuestMessage {
-                        id: text(message, "id")?,
-                        text: text(message, "text").unwrap_or_default(),
-                        files: list(message, "attachments")
-                            .filter_map(super::transcript::File::read)
-                            .collect(),
-                    })
-                })
-                .collect(),
-        })
+        Guest::read(&self.guest)
     }
 
     fn state(&self, shell: &Shell, id: &str) -> State {

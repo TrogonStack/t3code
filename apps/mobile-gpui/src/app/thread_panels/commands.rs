@@ -15,6 +15,7 @@ type Thread = (Owner, String);
 pub(super) struct State {
     feedback: HashMap<Thread, Vec<Submission>>,
     submitted: u64,
+    pub(super) side_chats: side_chat::State,
 }
 
 struct Submission {

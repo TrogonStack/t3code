@@ -4,10 +4,13 @@ use super::*;
 pub type Answer = Result<Value, Failure>;
 
 /// Error causes can hold a pairing code or a secret, so only a tagged message is kept.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct Failure {
     pub tag: Option<String>,
     pub message: String,
+    pub reason: Option<String>,
+    /// What the environment calls the machine the error is about.
+    pub label: Option<String>,
 }
 
 impl Failure {
@@ -35,6 +38,8 @@ macro_rules! methods {
             Dispatch,
             /// Asks the environment itself, over HTTP, for a code another machine can link with.
             PairingCode,
+            /// Finds the address in `urls` at which this device gets an answer from a machine.
+            Reach,
             $($name,)+
         }
 
@@ -42,7 +47,7 @@ macro_rules! methods {
             fn request(self, rpc: &mut Session, payload: &Value) -> Result<(String, String), String> {
                 match self {
                     Self::Dispatch => rpc.request::<rpc::OrchestrationDispatchCommand>(payload),
-                    Self::PairingCode => Err(String::new()),
+                    Self::PairingCode | Self::Reach => Err(String::new()),
                     $(Self::$name => {
                         struct Call;
                         impl rpc::Method for Call {
@@ -58,7 +63,7 @@ macro_rules! methods {
 
             fn seconds(self) -> Option<u64> {
                 match self {
-                    Self::Dispatch | Self::PairingCode => Some(30),
+                    Self::Dispatch | Self::PairingCode | Self::Reach => Some(30),
                     $(Self::$name => (!$streaming).then_some($seconds),)+
                 }
             }
@@ -77,10 +82,18 @@ methods! {
     HandoffCancel "threadHandoff.cancel" false 30,
     HandoffAdopt "threadHandoff.adopt" false 30,
     MoveWorkspace "threads.moveWorkspace" false 120,
+    ProjectFromThread "projects.createFromThread" false 60,
+    Thread "orchestration.subscribeThread" true 0,
+    GuestShare "guestShare.create" false 60,
     PathMetadata "filesystem.getMetadata" false 20,
     Browse "filesystem.browse" false 20,
     ChildWork "orchestration.getNativeChildWork" false 60,
     UploadFeedback "provider.uploadFeedback" false 60,
+    LinkedThread "peerLinks.subscribeThread" true 0,
+    LinkedHistory "peerLinks.threadHistoryPage" false 60,
+    LinkedItem "peerLinks.threadItem" false 60,
+    LinkNames "peerLinks.names" false 5,
+    PairClient "peerLinks.pairClient" false 60,
     CommandOutput "orchestration.subscribeCommandOutput" true 0,
 }
 
@@ -95,6 +108,7 @@ async fn pairing_code(base: String, token: String, access: Value) -> Answer {
     let unavailable = || Failure {
         tag: Some("PeerPairingCodeError".into()),
         message: "Could not get a pairing code from there. Paste a code from there instead.".into(),
+        ..Default::default()
     };
     let minted = tokio::time::timeout(Duration::from_secs(8), async {
         let response = auth::http_client()
@@ -127,6 +141,26 @@ async fn pairing_code(base: String, token: String, access: Value) -> Answer {
     }
 }
 
+async fn reach(asked: Value) -> Answer {
+    let machine = asked["environmentId"].as_str().unwrap_or_default();
+    let urls = asked["urls"].as_array().into_iter().flatten();
+    let probes = urls.filter_map(Value::as_str).map(|url| async move {
+        let response = auth::http_client()
+            .get(format!(
+                "{}/.well-known/t3/environment",
+                url.trim_end_matches('/')
+            ))
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+            .ok()?;
+        let found = response.json::<Value>().await.ok()?;
+        (found["environmentId"] == machine).then_some(url)
+    });
+    let answers = futures_util::future::join_all(probes).await;
+    Ok(json!(answers.into_iter().flatten().next()))
+}
+
 impl Calls {
     pub(super) fn new(base: &str, token: &str) -> Self {
         Self {
@@ -154,6 +188,12 @@ impl Calls {
             );
             tokio::spawn(async move {
                 let _ = request.reply.try_send(code.await);
+            });
+            return None;
+        }
+        if request.method == Method::Reach {
+            tokio::spawn(async move {
+                let _ = request.reply.try_send(reach(payload).await);
             });
             return None;
         }
@@ -205,10 +245,11 @@ impl Calls {
                 let Some((_, reply)) = self.pending.remove(request_id) else {
                     return false;
                 };
-                let tag = error
-                    .as_ref()
-                    .and_then(|error| error["_tag"].as_str())
-                    .map(str::to_owned);
+                let field = |key: &str| {
+                    let error = error.as_ref()?;
+                    error[key].as_str().map(str::to_owned)
+                };
+                let tag = field("_tag");
                 let _ = reply.try_send(Err(Failure {
                     message: if tag.is_some() {
                         message.clone()
@@ -216,6 +257,8 @@ impl Calls {
                         String::new()
                     },
                     tag,
+                    reason: field("reason"),
+                    label: field("label"),
                 }));
                 true
             }

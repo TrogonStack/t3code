@@ -535,13 +535,17 @@ impl App {
             let preview = preview.as_ref()?;
             Some((preview.image.clone(), preview.width, preview.height))
         });
-        self.media.rendered.insert(key.clone());
+        let asset = Asset::read(&key);
+        let elsewhere = asset.is_some() && thread_panels::is_linked_row(row);
+        if !elsewhere {
+            self.media.rendered.insert(key.clone());
+        }
         let evicted = self.media.evicted.contains(&key);
-        let hidden = Asset::read(&key).is_some_and(|asset| asset.is_file())
+        let hidden = asset.is_some_and(|asset| asset.is_file())
             && self
                 .media_scope()
                 .is_some_and(|(env, _)| !env.access.files_read);
-        let failed = hidden || cached.is_some() && preview.is_none();
+        let failed = elsewhere || hidden || cached.is_some() && preview.is_none();
         let size = preview
             .as_ref()
             .map(|(_, width, height)| (*width, *height))

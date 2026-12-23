@@ -4,7 +4,7 @@ use super::*;
 use crate::{host_paths, input::Submit};
 
 const CHECK: &str = "check-folder";
-const MOVE: &str = "move-workspace";
+pub(super) const MOVE: &str = "move-workspace";
 
 #[derive(Default)]
 pub(super) struct State {
@@ -76,6 +76,7 @@ impl App {
             && self
                 .features()
                 .is_some_and(|features| features.moves_workspace);
+        let leaves = !self.panel_row().is_some_and(|row| row.side_chat);
         let checking = self.busy(CHECK);
         let project = missing.project;
         let button = |id: &str, label: &str, tone, enabled| {
@@ -117,7 +118,7 @@ impl App {
                             }),
                         ),
                     )
-                    .child(
+                    .children(leaves.then(|| {
                         button(
                             "continue-without-project",
                             "Continue without project",
@@ -125,10 +126,9 @@ impl App {
                             true,
                         )
                         .on_click(cx.listener(|app, _, window, cx| {
-                            app.panels.workspace.error = None;
-                            app.open_sheet(Content::Scratch, window, cx);
-                        })),
-                    )
+                            app.open_place(true, window, cx);
+                        }))
+                    }))
                 })
                 .child(
                     button(
@@ -148,7 +148,7 @@ impl App {
         )
     }
 
-    fn move_workspace(
+    pub(super) fn move_workspace(
         &mut self,
         target: Value,
         from: Content,
@@ -176,46 +176,6 @@ impl App {
                 }
             },
         );
-    }
-
-    pub(super) fn scratch_sheet(&self, cx: &Context<Self>) -> (String, Div) {
-        let p = self.settings.prefs.appearance.palette();
-        let busy = self.busy(MOVE);
-        let enabled = !busy && self.panel_operates();
-        let button = action(
-            "continue-scratch".into(),
-            self.local("Continue"),
-            Tone::Primary,
-            enabled,
-            p,
-        );
-        let sheet = column(14.)
-            .px(px(17.5))
-            .pt(px(14.))
-            .child(note_text(
-                self.local(
-                    "This thread will continue in an empty folder. Its conversation stays here.",
-                ),
-                p.secondary_label(),
-            ))
-            .children(
-                self.panels
-                    .workspace
-                    .error
-                    .clone()
-                    .map(|error| refused(error, p)),
-            )
-            .child(self.loading(button, busy, cx).when(enabled, |button| {
-                button.on_click(cx.listener(|app, _, _, cx| {
-                    app.move_workspace(
-                        json!({"type": "scratch"}),
-                        Content::Scratch,
-                        "Could not change the workspace.",
-                        cx,
-                    );
-                }))
-            }));
-        (self.local("Continue without project"), sheet)
     }
 
     fn open_folders(&mut self, project: bool, window: &mut Window, cx: &mut Context<Self>) {

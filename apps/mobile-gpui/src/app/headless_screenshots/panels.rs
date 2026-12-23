@@ -51,7 +51,7 @@ impl Phone {
         );
     }
 
-    fn notices(&mut self, state: State) {
+    pub(super) fn notices(&mut self, state: State) {
         let row = ThreadRow {
             id: "done".into(),
             provider: "codex".into(),
@@ -81,7 +81,7 @@ impl Phone {
         self.settle();
     }
 
-    fn answer(&mut self, method: Method, value: Value) {
+    pub(super) fn answer(&mut self, method: Method, value: Value) {
         let request = self.call(|_, command| match command {
             Command::ThreadCall(request) if request.method == method => Some(request),
             _ => None,
@@ -158,7 +158,7 @@ fn panel_requests() {
     });
 }
 
-fn options() -> Value {
+pub(super) fn options() -> Value {
     json!({"options":[
         {"environmentId":"laptop","label":"Laptop","status":"ready"},
         {"environmentId":"build","label":"Build Mac","status":"ready","projectSelectionRequired":true,
@@ -229,6 +229,7 @@ fn panel_banners() {
                 ..ThreadRow::default()
             },
             guest: Some(Guest {
+                id: "share".into(),
                 expires_ms: Some(NOW_MS + 3 * 3_600_000),
                 name: Some("Sam".into()),
                 waiting: vec![GuestMessage {

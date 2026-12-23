@@ -81,6 +81,13 @@ fn plain(raw: &str) -> String {
     text
 }
 
+#[derive(Clone)]
+enum TaskThread {
+    Here(String),
+    /// The machine's id and the thread's id there.
+    Far(String, String),
+}
+
 impl App {
     fn task_noun(&self, kind: TaskKind) -> String {
         self.local(match kind {
@@ -162,24 +169,14 @@ impl App {
     }
 
     /// Where a row's subagent can be opened from here.
-    fn task_thread(&self, task: &Task) -> Option<(Owner, String)> {
+    fn task_thread(&self, task: &Task) -> Option<TaskThread> {
         let child = task.child.as_ref()?;
-        let owner = match &child.environment {
-            None => self.panel_target()?.0,
-            Some(id) => {
-                self.environments
-                    .iter()
-                    .find(|env| {
-                        env.status == Status::Connected
-                            && env
-                                .info
-                                .as_ref()
-                                .is_some_and(|info| info.environment_id.as_ref() == Some(id))
-                    })?
-                    .id
-            }
-        };
-        Some((owner, child.thread.clone()))
+        match &child.environment {
+            None => Some(TaskThread::Here(child.thread.clone())),
+            Some(machine) => self
+                .far_thread(machine)
+                .map(|_| TaskThread::Far(machine.clone(), child.thread.clone())),
+        }
     }
 
     fn toggle_output(&mut self, id: &str, target: (String, String), cx: &mut Context<Self>) {
@@ -348,7 +345,7 @@ impl App {
                     .children(evidence),
             );
         let expanded = open.is_some();
-        let row = if let Some((owner, thread)) = target {
+        let row = if let Some(thread) = target {
             row.role(gpui::Role::Link)
                 .aria_label(
                     self.local("Open subagent {label}")
@@ -356,9 +353,14 @@ impl App {
                 )
                 .child(crate::icons::Chevron::Section { expanded: false }.render(p.tertiary))
                 .active(|row| row.opacity(0.7))
-                .on_click(cx.listener(move |app, _, _, cx| {
+                .on_click(cx.listener(move |app, _, window, cx| {
                     crate::phone::selection_tick();
-                    app.open(owner, thread.clone(), label.clone(), cx);
+                    match thread.clone() {
+                        TaskThread::Here(thread) => app.open_beside(thread, label.clone(), cx),
+                        TaskThread::Far(machine, thread) => {
+                            app.open_far((machine, thread), label.clone(), window, cx);
+                        }
+                    }
                 }))
         } else if let Some(output) = output {
             let id = task.id.clone();

@@ -192,35 +192,24 @@ impl App {
             runtime,
         };
         let snapshot = Snapshot {
-            text: text.clone(),
+            text,
             options: LaunchOptions {
-                context: context.clone(),
+                context,
                 ..Default::default()
             },
-            model: model.clone(),
-            files: files.clone(),
+            model,
+            files,
         };
-        let Ok(Some(ticket)) = slot.queue_reply(snapshot, reply.clone()) else {
+        let first = self.transcript.as_ref().is_some_and(Vec::is_empty) && !self.has_waiting();
+        if !self.keep_reply(owner, &slot, reply, snapshot) {
             self.send_error = Some(self.local("Could not save the draft on this device."));
             cx.notify();
             return;
-        };
-        if self.transcript.as_ref().is_some_and(Vec::is_empty) && !self.has_waiting() {
+        }
+        if first {
             self.start_at_top();
         }
         self.follow_end();
-        self.outgoing.messages.push(Waiting {
-            owner,
-            reply,
-            ticket,
-            blocks: self.waiting_blocks(&text, &context, &files),
-            text,
-            files,
-            context,
-            model,
-            sent: false,
-            progress: Progress::Pending,
-        });
         self.keep_session();
         self.keep_history(false);
         self.discard_draft_uploads();
@@ -234,6 +223,36 @@ impl App {
         self.remeasure_tail();
         self.resume_outbox(owner, cx);
         cx.notify();
+    }
+
+    /// Saves a reply on this device, where it waits for its turn to go out.
+    pub(super) fn keep_reply(
+        &mut self,
+        owner: Owner,
+        slot: &Slot,
+        reply: Reply,
+        snapshot: Snapshot,
+    ) -> bool {
+        self.load_waiting(owner);
+        let text = snapshot.text.clone();
+        let context = snapshot.options.context.clone();
+        let (model, files) = (snapshot.model.clone(), snapshot.files.clone());
+        let Ok(Some(ticket)) = slot.queue_reply(snapshot, reply.clone()) else {
+            return false;
+        };
+        self.outgoing.messages.push(Waiting {
+            owner,
+            reply,
+            ticket,
+            blocks: self.waiting_blocks(&text, &context, &files),
+            text,
+            files,
+            context,
+            model,
+            sent: false,
+            progress: Progress::Pending,
+        });
+        true
     }
 
     fn load_waiting(&mut self, owner: Owner) {
@@ -400,6 +419,13 @@ impl App {
 
     pub(super) fn has_waiting(&self) -> bool {
         self.waiting(0).is_some()
+    }
+
+    pub(super) fn waits_in(&self, owner: Owner, thread: &str) -> bool {
+        let messages = &self.outgoing.messages;
+        messages
+            .iter()
+            .any(|m| m.owner == owner && m.reply.thread == thread)
     }
 
     fn retry_reply(&mut self, ticket: &str, cx: &mut Context<Self>) {
