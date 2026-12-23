@@ -1,5 +1,6 @@
 mod composer;
 mod feed;
+mod open_thread;
 mod thread_settings;
 
 use super::tests::{TestServerFile, advance_motion, draw, tap};
@@ -1202,6 +1203,7 @@ fn new_thread() {
         let file = |path: &str, directory| inspect::Entry {
             path: path.into(),
             directory,
+            ignored: false,
         };
         phone.inspected(inspect::Data::Entries(
             vec![

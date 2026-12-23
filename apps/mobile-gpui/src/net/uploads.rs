@@ -819,6 +819,7 @@ mod tests {
             request_id: "sub".into(),
             state: ThreadState::default(),
             queue: Default::default(),
+            detail: Default::default(),
         };
         let state = open
             .queue

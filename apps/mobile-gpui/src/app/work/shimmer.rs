@@ -83,7 +83,12 @@ impl App {
         ticker.painted.clone()
     }
 
-    pub(super) fn shimmering(&self, symbol: &'static str, label: &str, cx: &Context<Self>) -> Div {
+    pub(in crate::app) fn shimmering(
+        &self,
+        symbol: &'static str,
+        label: &str,
+        cx: &Context<Self>,
+    ) -> Div {
         let p = self.settings.prefs.appearance.palette();
         let text: SharedString = label.replace('\n', " ").into();
         let row = icon_and_label(

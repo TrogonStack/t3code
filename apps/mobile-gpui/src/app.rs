@@ -28,8 +28,10 @@ mod favicons;
 mod feed;
 mod gallery;
 mod glass;
+mod header_actions;
 #[cfg(all(test, target_os = "macos", feature = "headless-screenshots"))]
 mod headless_screenshots;
+mod host_pressure;
 mod inbox;
 mod media;
 mod mentions;
@@ -41,6 +43,7 @@ mod motion;
 mod native_controls;
 mod navigation;
 mod notice;
+mod open_thread;
 mod outgoing;
 mod popup;
 mod queue;
@@ -51,10 +54,15 @@ mod scheduled;
 mod servers;
 mod settings;
 mod swipe;
+mod thread_agents;
 mod thread_empty;
+mod thread_files;
 mod thread_filters;
+mod thread_git;
 mod thread_header;
 mod thread_settings;
+mod thread_sheet;
+mod thread_state;
 mod tiles;
 mod transcript;
 mod usage_cards;
@@ -62,6 +70,7 @@ mod usage_limit_cards;
 mod usage_screen;
 mod user_message;
 mod work;
+mod working_pill;
 
 const PANEL: u32 = 0x1a2234;
 const TEXT: u32 = 0xf5f7ff;
@@ -100,6 +109,7 @@ struct Environment {
     rows: Vec<ThreadRow>,
     info: Option<Box<crate::environment_settings::Info>>,
     models: Vec<Model>,
+    pressure: Vec<crate::net::host_pressure::Culprit>,
     results: Results,
     search_status: SearchStatus,
 }
@@ -120,6 +130,7 @@ impl Environment {
             rows: vec![],
             info: None,
             models: vec![],
+            pressure: vec![],
             results: Results::default(),
             search_status: SearchStatus::Ready,
         }
@@ -224,6 +235,7 @@ pub struct App {
     thread_settings: thread_settings::State,
     requests: requests::State,
     conversation: conversation::State,
+    open_thread: open_thread::State,
     outgoing: outgoing::State,
     follow_up: messaging::FollowUp,
     transcript: Option<Vec<Entry>>,
@@ -342,6 +354,7 @@ impl App {
             thread_settings: Default::default(),
             requests: Default::default(),
             conversation: Default::default(),
+            open_thread: Default::default(),
             outgoing: Default::default(),
             follow_up: Default::default(),
             transcript: None,
@@ -373,6 +386,8 @@ impl App {
         let Some(env) = self.environments.iter_mut().find(|e| e.id == owner) else {
             return;
         };
+        let mut waits = false;
+        let mut lost = false;
         match update {
             Update::Connecting => {
                 env.status = Status::Connecting;
@@ -470,6 +485,7 @@ impl App {
                 env.status = Status::Failed(message.clone());
                 env.access = Access::default();
                 env.models.clear();
+                env.pressure.clear();
                 env.info = None;
                 self.environment_settings.reset(owner);
                 self.scheduled.offline(owner);
@@ -482,9 +498,12 @@ impl App {
                 self.archive_disconnected(owner);
                 self.swipe.disconnected(owner);
                 self.usage_connection_changed(owner);
+                self.open_thread.disconnected(owner);
+                lost = true;
                 if matches!(self.screen, Screen::Thread {owner: id,..} if id == owner) {
                     self.conversation.missing = false;
                     self.thread_error = Some(message.clone());
+                    waits = true;
                 }
                 if self.pending == Some(owner) {
                     self.pending = None;
@@ -718,6 +737,14 @@ impl App {
                     }
                 }
             }
+            Update::Detail(id, detail) => self.receive_detail(owner, id, detail),
+            Update::Pressure(culprits) => {
+                env.pressure = culprits;
+                self.list_dirty = true;
+            }
+            Update::ThreadAction(reply) => self.receive_thread_action(owner, reply, cx),
+            Update::ThreadGit(news) => self.receive_thread_git(owner, news, cx),
+            Update::ThreadDeleted(id) => self.thread_deleted(owner, &id, cx),
             Update::ThreadFailed(id, message) => {
                 if matches!(&self.screen, Screen::Thread { owner: current, id: open, .. } if *current == owner && *open == id)
                 {
@@ -725,6 +752,12 @@ impl App {
                     self.conversation.missing = true;
                 }
             }
+        }
+        if lost {
+            self.lose_git(owner, cx);
+        }
+        if waits {
+            self.wait_for_connection(cx);
         }
         cx.notify();
     }
@@ -864,7 +897,9 @@ impl App {
         {
             self.reset_transcript();
             self.reset_input(cx);
-            self.screen = Screen::List;
+            if matches!(self.screen, Screen::New { .. }) {
+                self.screen = Screen::List;
+            }
         }
     }
 
@@ -890,6 +925,7 @@ impl App {
         self.thread_error = None;
         self.conversation.missing = false;
         self.conversation.opened = None;
+        self.open_thread.reopened();
         self.remember_open(owner);
         self.restore_reply(cx);
         let _ = self.commands.try_send((owner, Command::Open(id)));

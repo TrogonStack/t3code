@@ -23,6 +23,13 @@ void t3_selection_tick(void) {
     [feedback selectionChanged];
 }
 
+void t3_outcome(bool success) {
+    if (!NSThread.isMainThread || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    static UINotificationFeedbackGenerator *feedback;
+    if (!feedback) feedback = [UINotificationFeedbackGenerator new];
+    [feedback notificationOccurred:success ? UINotificationFeedbackTypeSuccess : UINotificationFeedbackTypeError];
+}
+
 // The window can go away without a button being pressed. Release the Rust
 // sender exactly once, treating a dismissed alert as a cancellation.
 @interface T3Confirmation : NSObject
@@ -42,9 +49,10 @@ void t3_selection_tick(void) {
 @end
 
 void t3_confirm(UIView *host, const char *title, const char *message,
-                const char *cancel, const char *accept,
+                const char *cancel, const char *accept, bool danger,
                 void *context, void (*finish)(void *, bool)) {
     UIViewController *parent = host.window.rootViewController;
+    while (!*cancel && parent.presentedViewController) parent = parent.presentedViewController;
     if (!parent || parent.presentedViewController || !parent.view.window) {
         finish(context, false);
         return;
@@ -54,14 +62,14 @@ void t3_confirm(UIView *host, const char *title, const char *message,
     reply.finish = finish;
     UIAlertController *alert = [UIAlertController
         alertControllerWithTitle:[NSString stringWithUTF8String:title]
-        message:[NSString stringWithUTF8String:message]
+        message:*message ? [NSString stringWithUTF8String:message] : nil
         preferredStyle:UIAlertControllerStyleAlert];
     if (*cancel) {
         [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithUTF8String:cancel]
             style:UIAlertActionStyleCancel handler:^(__unused UIAlertAction *action) { [reply answer:false]; }]];
     }
     [alert addAction:[UIAlertAction actionWithTitle:[NSString stringWithUTF8String:accept]
-        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { [reply answer:true]; }]];
+        style:danger ? UIAlertActionStyleDestructive : UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) { [reply answer:true]; }]];
     [parent presentViewController:alert animated:YES completion:nil];
 }
 

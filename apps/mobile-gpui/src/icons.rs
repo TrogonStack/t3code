@@ -347,6 +347,7 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "chevron.up" => glyph!("chevron-up"),
         "chevron.down" => glyph!("chevron-down"),
         "chevron.right" => glyph!("chevron-right"),
+        "chevron.left" => glyph!("chevron-left"),
         "pencil" => glyph!("pencil"),
         "plus" => glyph!("plus"),
         "arrow.up" => glyph!("arrow-up"),
@@ -363,12 +364,35 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "cube" => glyph!("box"),
         "arrow.up.right" => glyph!("arrow-up-right"),
         "xmark.circle.fill" => glyph!("circle-xfilled"),
-        "chevron.left" => glyph!("chevron-left"),
         "eye.slash" => glyph!("eye-off"),
         "star" => glyph!("star"),
         "star.fill" => glyph!("star-filled"),
         "line.3.horizontal.decrease" => glyph!("filter"),
         "line.3.horizontal.decrease.circle.fill" => glyph!("filter-filled"),
+        "xmark.circle" => glyph!("circle-x"),
+        "person.2" => glyph!("users"),
+        "target" => glyph!("target"),
+        "checkmark.circle" | "checkmark.circle.fill" => glyph!("circle-check"),
+        "circle.inset.filled" => glyph!("circle-dot-filled"),
+        "circle" => glyph!("circle"),
+        "circle.dashed" => glyph!("circle-dashed"),
+        "bolt.fill" => glyph!("bolt"),
+        "point.3.connected.trianglepath.dotted" => glyph!("sitemap"),
+        "chart.bar.xaxis" => glyph!("chart-bar"),
+        "play" => glyph!("player-play"),
+        "doc.on.doc" => glyph!("copy"),
+        "ellipsis" => glyph!("dots"),
+        "arrow.down.circle" => glyph!("arrow-down-circle"),
+        "arrow.right.circle" => glyph!("arrow-right-circle"),
+        "arrow.up.circle" => glyph!("arrow-up-circle"),
+        "arrow.up.right.circle" => glyph!("arrow-up-right-circle"),
+        "pencil.circle" => glyph!("pencil"),
+        "arrow.branch" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 21V4M3 8l4-4l4 4M7 15h4a6 6 0 0 0 6-6V6M14 9l3-3l3 3"/></svg>"#
+        }
+        "point.topleft.down.curvedto.point.bottomright.up" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M16 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M8 5h5.5a3.5 3.5 0 0 1 0 7h-3a3.5 3.5 0 0 0 0 7h5.5"/></svg>"#
+        }
         _ => glyph!("tool"),
     };
     symbol(name, size, false, color, fallback)

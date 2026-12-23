@@ -48,6 +48,70 @@ fn catalog_plural(value: &serde_json::Value) -> Option<Vec<(&str, String)>> {
         .map(|forms| forms.into_iter().collect())
 }
 
+type Choices = std::collections::BTreeMap<String, String>;
+
+/// The message with these select arms taken. An arm this language lacks reads as `other`.
+fn choose(value: &serde_json::Value, choices: &Choices) -> serde_json::Value {
+    let Some(parts) = value.as_array() else {
+        return value.clone();
+    };
+    let mut chosen = Vec::new();
+    for part in parts {
+        let arm = part.as_array().and_then(|part| {
+            let [name, _, arms] = part.as_slice() else {
+                return None;
+            };
+            let choice = choices.get(name.as_str()?)?;
+            match arms.get(choice) {
+                Some(arm) => Some(arm),
+                None if choice == "=0" => None,
+                None => arms.get("other"),
+            }
+        });
+        match arm.map(|arm| choose(arm, choices)) {
+            Some(serde_json::Value::Array(parts)) => chosen.extend(parts),
+            Some(text) => chosen.push(text),
+            None => chosen.push(part.clone()),
+        }
+    }
+    chosen.into()
+}
+
+/// Every wording of a message: one for each select arm, and one for a plural's exact zero.
+fn wordings(value: &serde_json::Value) -> Vec<(Choices, serde_json::Value)> {
+    let open = |kind: &str| {
+        value.as_array()?.iter().find_map(|part| {
+            let [name, at, arms] = part.as_array()?.as_slice() else {
+                return None;
+            };
+            (at == kind).then_some((name.as_str()?, arms.as_object()?))
+        })
+    };
+    if let Some((name, arms)) = open("select") {
+        return arms
+            .keys()
+            .flat_map(|arm| {
+                let choice = Choices::from([(name.to_owned(), arm.clone())]);
+                wordings(&choose(value, &choice))
+                    .into_iter()
+                    .map(move |(mut choices, value)| {
+                        choices.extend(choice.clone());
+                        (choices, value)
+                    })
+            })
+            .collect();
+    }
+    let mut wordings = vec![(Choices::new(), value.clone())];
+    if let Some((name, arms)) = open("plural")
+        && arms.contains_key("=0")
+    {
+        let choice = Choices::from([(name.to_owned(), "=0".to_owned())]);
+        let zero = choose(value, &choice);
+        wordings.push((choice, zero));
+    }
+    wordings
+}
+
 fn settings_labels() {
     use std::{collections::BTreeMap, fs, path::PathBuf};
     let dir = PathBuf::from("../mobile/src/i18n/translations");
@@ -121,6 +185,17 @@ fn settings_labels() {
         "src/app/thread_header.rs",
         "src/app/appearance/rows.rs",
         "src/app/inbox.rs",
+        "src/app/dialog.rs",
+        "src/app/open_thread.rs",
+        "src/app/thread_sheet.rs",
+        "src/app/thread_agents.rs",
+        "src/app/working_pill.rs",
+        "src/app/thread_state.rs",
+        "src/app/header_actions.rs",
+        "src/app/host_pressure.rs",
+        "src/app/thread_git.rs",
+        "src/app/thread_files.rs",
+        "src/net/thread_git.rs",
         "src/app/navigation.rs",
         "src/app/swipe.rs",
         "src/snooze.rs",
@@ -148,13 +223,21 @@ fn settings_labels() {
         serde_json::from_slice(&fs::read(dir.join(format!("{lang}.json"))).unwrap()).unwrap()
     };
     let base = read("en");
+    let base: Vec<_> = base
+        .iter()
+        .flat_map(|(id, value)| {
+            wordings(value)
+                .into_iter()
+                .map(move |(choices, value)| (id, choices, value))
+        })
+        .collect();
     let used: Vec<_> = base
         .iter()
-        .filter_map(|(id, value)| {
+        .filter_map(|(id, choices, value)| {
             let (text, slots) = catalog_label(value)?;
             labels
                 .contains(&format!("{text:?}"))
-                .then_some((id, text, slots))
+                .then_some((*id, choices, text, slots))
         })
         .collect();
     let mut source = String::from(
@@ -167,8 +250,9 @@ fn settings_labels() {
     ] {
         let target = read(lang);
         let mut seen = std::collections::HashSet::new();
-        for (id, s, slots) in &used {
-            if let Some((t, translated_slots)) = target.get(*id).and_then(catalog_label)
+        for (id, choices, s, slots) in &used {
+            let value = target.get(*id).map(|value| choose(value, choices));
+            if let Some((t, translated_slots)) = value.as_ref().and_then(catalog_label)
                 && translated_slots == *slots
                 && !t.is_empty()
                 && seen.insert(s)
@@ -189,19 +273,34 @@ fn settings_labels() {
     );
     let counted: BTreeMap<_, _> = base
         .iter()
-        .filter_map(|(id, value)| {
-            let (_, text) = catalog_plural(value)?
-                .into_iter()
-                .find(|(category, _)| *category == "other")?;
-            labels.contains(&format!("{text:?}")).then_some((text, id))
+        .filter_map(|(id, choices, value)| {
+            let text = match catalog_plural(value) {
+                Some(forms) => {
+                    forms
+                        .into_iter()
+                        .find(|(category, _)| *category == "other")?
+                        .1
+                }
+                // Other languages can need plural forms where English reads the same for all.
+                None if !choices.is_empty() => {
+                    catalog_label(value)
+                        .filter(|(_, slots)| slots.contains("count"))?
+                        .0
+                }
+                None => return None,
+            };
+            labels
+                .contains(&format!("{text:?}"))
+                .then_some((text, (*id, choices)))
         })
         .collect();
     for lang in [
         "en", "es", "zh", "pt-BR", "fr", "de", "ja", "ko", "pl", "ru", "sv",
     ] {
         let target = read(lang);
-        for (label, id) in &counted {
-            let forms = target.get(*id).and_then(|value| {
+        for (label, (id, choices)) in &counted {
+            let value = target.get(*id).map(|value| choose(value, choices));
+            let forms = value.as_ref().and_then(|value| {
                 catalog_plural(value).or_else(|| Some(vec![("other", catalog_label(value)?.0)]))
             });
             for (category, text) in forms.unwrap_or_default() {

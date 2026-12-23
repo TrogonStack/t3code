@@ -379,7 +379,8 @@ void t3_usage_header(void *host, float w, float h, float top, bool light, bool c
 }
 
 void t3_thread_header(void *host, float w, float h, float top, bool light, bool covered,
-                      uint32_t ink, uint32_t tint, const char *title, const char *subtitle) {
+                      uint32_t ink, uint32_t tint, float trailing, const char *title,
+                      const char *subtitle) {
     UIView *view = (__bridge UIView *)host;
     T3UsageHeader *header = T3PlaceHeader(view, &threadHeaderKey, w, h, light, covered);
     if (!header.superview) {
@@ -390,7 +391,7 @@ void t3_thread_header(void *host, float w, float h, float top, bool light, bool 
         // The glass back button is a sibling and stays above the blur.
         [view insertSubview:header atIndex:0];
     }
-    CGFloat left = 20 + 44 + 12.5, width = MAX(w - left - 20, 0);
+    CGFloat left = 20 + 44 + 12.5, width = MAX(w - left - 20 - trailing, 0);
     header.title.frame = CGRectMake(left, top + 2, width, 23);
     header.subtitle.frame = CGRectMake(left, top + 25, width, 17);
     header.title.textColor = T3Color(ink);

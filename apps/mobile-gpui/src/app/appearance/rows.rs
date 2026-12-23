@@ -125,10 +125,16 @@ impl App {
         env: &Environment,
         now: i64,
         slim: bool,
+        cx: &Context<Self>,
     ) -> Div {
         let host = (self.environments.len() > 1).then(|| thread_filters::name(env));
         let row = ThreadCard::new(self, thread, Some(env), host, now);
-        if slim { row.slim() } else { row.card() }
+        let pressure = self.pressure_mark(env, &thread.id, cx);
+        if slim {
+            row.slim(pressure)
+        } else {
+            row.card(pressure)
+        }
     }
 
     pub(super) fn preview_thread_row(
@@ -137,7 +143,7 @@ impl App {
         host: Option<&str>,
         now: i64,
     ) -> Div {
-        ThreadCard::new(self, thread, None, host, now).card()
+        ThreadCard::new(self, thread, None, host, now).card(None)
     }
 }
 
@@ -497,7 +503,7 @@ impl<'a> ThreadCard<'a> {
             .map(|s| self.label(s.to_owned(), self.colors.muted).truncate())
     }
 
-    fn slim(&self) -> Div {
+    fn slim(&self, pressure: Option<Div>) -> Div {
         let wake = self.thread.snoozed_until_ms.filter(|&wake| wake > self.now);
         let tint = if wake.is_some() {
             self.adaptive(0x0084d1, 0x00bcff)
@@ -529,6 +535,7 @@ impl<'a> ThreadCard<'a> {
                 d.child(self.project_tile().opacity(0.4))
             })
             .child(title)
+            .children(pressure)
             .when(
                 self.thread.issues > 0
                     && self.prefs.layout.lanes[..3]
@@ -645,7 +652,7 @@ impl<'a> ThreadCard<'a> {
         }
     }
 
-    fn card(&self) -> Div {
+    fn card(&self, mut pressure: Option<Div>) -> Div {
         use Field::*;
         let layout = &self.prefs.layout;
         let lanes = &layout.lanes[..3];
@@ -734,7 +741,7 @@ impl<'a> ThreadCard<'a> {
             if title_line && folded_provider && self.present(Provider) {
                 line = line.child(self.provider_icon());
             }
-            if index == 0 && (trailing || self.thread.pinned) {
+            if index == 0 && (trailing || self.thread.pinned || pressure.is_some()) {
                 line = line.child(
                     row()
                         .ml_auto()
@@ -749,6 +756,7 @@ impl<'a> ThreadCard<'a> {
                                 glyph!("android/pin"),
                             ))
                         })
+                        .children(pressure.take())
                         .when(trailing, |d| d.child(self.time())),
                 );
             }

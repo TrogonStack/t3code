@@ -2,7 +2,7 @@ use super::*;
 
 const AVATAR: f32 = 24.5;
 
-fn sky(light: bool) -> u32 {
+pub(in crate::app) fn sky(light: bool) -> u32 {
     if light { 0x0284c7 } else { 0x38bdf8 }
 }
 
@@ -62,34 +62,38 @@ impl App {
     }
 
     fn agent_time(&self, items: &[Item], cx: &Context<Self>) -> Option<Div> {
-        let p = self.settings.prefs.appearance.palette();
         let live = items.iter().any(|item| item.activity.running());
-        let time = elapsed(items, now_ms());
-        let painted = live.then(|| self.pulse(true, cx));
-        time.map(|time| {
-            div()
-                .relative()
-                .flex_none()
+        elapsed(items, now_ms()).map(|time| {
+            self.clock(time, live, cx)
                 .text_size(px(13.))
                 .line_height(px(17.))
-                .font_features(conversation::tabular())
-                .text_color(rgb(p.muted))
-                .child(time)
-                .children(painted.map(|painted| {
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |bounds, _, window, _| {
-                            if window.content_mask().bounds.intersects(&bounds) {
-                                painted.set(true);
-                            }
-                        },
-                    )
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                }))
         })
+    }
+
+    /// An elapsed time that is drawn again each second while it is `live` and on screen.
+    pub(in crate::app) fn clock(&self, time: String, live: bool, cx: &Context<Self>) -> Div {
+        let p = self.settings.prefs.appearance.palette();
+        let painted = live.then(|| self.pulse(true, cx));
+        div()
+            .relative()
+            .flex_none()
+            .font_features(conversation::tabular())
+            .text_color(rgb(p.muted))
+            .child(time)
+            .children(painted.map(|painted| {
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        if window.content_mask().bounds.intersects(&bounds) {
+                            painted.set(true);
+                        }
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+            }))
     }
 
     pub(super) fn agents(&self, row: &str, items: Vec<Item>, cx: &Context<Self>) -> Div {

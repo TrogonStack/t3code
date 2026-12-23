@@ -794,6 +794,7 @@ mod tests {
             request_id: "sub".into(),
             state: ThreadState::default(),
             queue: Projection::default(),
+            detail: Default::default(),
         };
         let mut rpc = Session::default();
         let mut shell = Shell::default();
@@ -847,6 +848,7 @@ mod tests {
             request_id: "sub".into(),
             state: ThreadState::default(),
             queue: Projection::default(),
+            detail: Default::default(),
         };
         let mut rpc = Session::default();
         let mut shell = Shell::default();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::shell_model::open::Origin;
 use appearance::tint;
 use gpui::{
     AnyElement, AvailableSpace, Bounds, Div, PathBuilder, PathStyle, StrokeOptions, canvas, point,
@@ -215,7 +216,7 @@ impl App {
             .or_else(|| self.opened().map(|o| &o.row))
     }
 
-    fn online(&self, owner: Owner) -> bool {
+    pub(super) fn online(&self, owner: Owner) -> bool {
         self.environments
             .iter()
             .any(|e| e.id == owner && e.status == Status::Connected)
@@ -384,6 +385,24 @@ impl App {
                 )
                 .child(header);
         }
+        if let Some(notice) = self.thread_page() {
+            let header = self.bar(
+                self.local("Thread"),
+                (notice.machine().to_owned(), false),
+                (top, false),
+                None,
+                glass,
+                cx,
+            );
+            return page
+                .child(
+                    self.thread_page_view(&notice, cx)
+                        .absolute()
+                        .inset_0()
+                        .py(top),
+                )
+                .child(header);
+        }
         let empty = self.transcript.as_ref().is_none_or(Vec::is_empty) && !self.has_waiting();
         let above = if self.work.started_here { 16. } else { 12. };
         let under = !empty && under_header(&self.scroll, above);
@@ -399,12 +418,12 @@ impl App {
             });
             (self.scroll.clone(), row)
         });
-        let notice = empty.then(|| {
+        let notice = (empty && !self.starting()).then(|| {
             self.empty_conversation(owner, cx)
                 .pt(top)
                 .pb(rest + px(80.))
         });
-        let in_the_way = self.stopping() || self.queued() > 0;
+        let in_the_way = self.has_pill();
         let floating = self.floating_row(glass, cx);
         let footer = self.conversation_footer(width, cx);
         let spare = if self.asks_question() {
@@ -418,6 +437,7 @@ impl App {
         let clear = self.media.clear.clone();
         let hidden = self.covers_thread();
         let header = self.conversation_header(owner, title, top, under, glass, cx);
+        let progress = self.git_progress_view(top, cx);
         page.children(notice.map(|d| d.absolute().inset_0()))
             .child(
                 canvas(
@@ -506,6 +526,7 @@ impl App {
                 .inset_0(),
             )
             .child(header)
+            .children(progress)
     }
 
     fn conversation_status(&self, owner: Owner) -> Option<&'static str> {
@@ -537,7 +558,6 @@ impl App {
         glass: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let p = self.settings.prefs.appearance.palette();
         let status = self.conversation_status(owner);
         let subtitle = status.map(|label| self.local(label)).unwrap_or_else(|| {
             let opened = self.opened();
@@ -551,12 +571,41 @@ impl App {
                 .and_then(|o| o.project.as_ref().map(|p| p.title.clone()))
                 .into_iter()
                 .chain(machine)
+                .chain(self.origin_label())
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ")
         });
+        let actions = self.header_capsule(glass, cx);
+        self.bar(
+            title,
+            (subtitle, status.is_some()),
+            (height, covered),
+            actions,
+            glass,
+            cx,
+        )
+    }
+
+    fn origin_label(&self) -> Option<String> {
+        Some(match self.thread_detail()?.facts.origin.as_ref()? {
+            Origin::Subagent(title) => self.local("Subagent of {title}").replace("{title}", title),
+            Origin::Link(origin) => self.local("From {origin}").replace("{origin}", origin),
+        })
+    }
+
+    fn bar(
+        &self,
+        title: String,
+        (subtitle, urgent): (String, bool),
+        (height, covered): (gpui::Pixels, bool),
+        actions: Option<header_actions::Capsule>,
+        glass: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = self.settings.prefs.appearance.palette();
         let back = self.glass_back_button("back", "Back", glass, cx);
-        let tint = if status.is_some() {
+        let tint = if urgent {
             p.accent
         } else {
             p.secondary_label()
@@ -572,8 +621,11 @@ impl App {
             .pt(height - px(HEADER));
         #[cfg(all(target_os = "ios", not(test)))]
         if self.shows_native_thread_header() {
+            let trailing = actions.as_ref().map_or(0., |actions| actions.width + 14.);
             return bar
                 .px(px(GUTTER))
+                .flex()
+                .items_start()
                 .child(
                     native_controls::ThreadHeader {
                         title,
@@ -581,12 +633,15 @@ impl App {
                         ink: p.label(),
                         tint,
                         top: height - px(HEADER),
+                        trailing,
                         light: p.light,
                         covered,
                     }
                     .element(),
                 )
-                .child(back);
+                .child(back)
+                .child(div().flex_1())
+                .children(actions.map(|actions| actions.view.w(px(actions.width))));
         }
         bar.when(covered, |d| {
             d.bg(rgb(if p.light { 0xffffff } else { 0x151515 })).child(
@@ -631,6 +686,7 @@ impl App {
                         .child(subtitle),
                 ),
         )
+        .children(actions.map(|actions| actions.view.w(px(actions.width))))
     }
 
     fn empty_conversation(&mut self, owner: Owner, cx: &Context<Self>) -> Div {
@@ -660,13 +716,8 @@ impl App {
                     .child(self.local("Ask the agent to inspect the repo, run a command, or continue the active thread.")),
             );
         }
-        if let Some(error) = &self.thread_error {
-            let text = if self.online(owner) {
-                error.clone()
-            } else {
-                self.local("Environment offline")
-            };
-            return page.child(div().w(px(256.)).text_center().child(text));
+        if let Some(error) = self.thread_error.as_ref().filter(|_| self.online(owner)) {
+            return page.child(div().w(px(256.)).text_center().child(error.clone()));
         }
         page.child(
             gpui::svg()
@@ -679,7 +730,7 @@ impl App {
         .child(self.local("Opening thread…"))
     }
 
-    fn stopping(&self) -> bool {
+    pub(super) fn stopping(&self) -> bool {
         self.queue.state.as_ref().is_some_and(|s| s.stopping)
     }
 
@@ -689,9 +740,9 @@ impl App {
 
     fn floating_row(&self, glass: bool, cx: &Context<Self>) -> Option<Div> {
         let p = self.settings.prefs.appearance.palette();
-        let (stopping, queued) = (self.stopping(), self.queued());
+        let pill = self.has_pill();
         let away = self.is_away();
-        if !stopping && queued == 0 && !away {
+        if !pill && !away {
             return None;
         }
         let surface = |d: Div| {
@@ -703,48 +754,18 @@ impl App {
                 .border_1()
                 .border_color(rgb(if p.light { 0xe4e4e7 } else { 0x3c3c3d }))
         };
-        let pill = (stopping || queued > 0).then(|| {
+        let pill = pill.then(|| {
             surface(div())
+                .flex_shrink(1.)
+                .min_w_0()
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .text_size(px(13.))
                 .line_height(px(17.))
                 .font_weight(crate::MEDIUM)
                 .text_color(rgb(p.text))
-                .when(stopping, |d| {
-                    d.child(
-                        div()
-                            .px(px(14.))
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .child(self.spinner(16., p.muted, cx))
-                            .child(self.local("Stopping…")),
-                    )
-                })
-                .when(stopping && queued > 0, |d| {
-                    d.child(div().w(px(1.)).h(px(14.)).bg(rgb(p.line)))
-                })
-                .when(queued > 0, |d| {
-                    d.child(
-                        div()
-                            .id("show-queue")
-                            .debug_selector(|| "show-queue".into())
-                            .role(gpui::Role::Button)
-                            .aria_label(
-                                self.local_count("Open queue, {count} messages", queued as i64),
-                            )
-                            .h_full()
-                            .px(px(9.5))
-                            .flex()
-                            .items_center()
-                            .gap(px(7.))
-                            .font_features(tabular())
-                            .child(crate::icons::feed("list.number", 13., p.text))
-                            .child(self.local_count("{count} queued", queued as i64))
-                            .on_click(cx.listener(|app, _, window, cx| app.open_queue(window, cx))),
-                    )
-                })
+                .children(self.pill_segments(cx))
         });
         let end = away.then(|| {
             surface(div())
@@ -784,6 +805,7 @@ impl App {
         Some(
             div()
                 .w_full()
+                .px(px(12.))
                 .flex()
                 .justify_center()
                 .gap(px(16.))
@@ -828,7 +850,9 @@ impl App {
             .children(
                 question.map(|card| div().min_h_0().flex().flex_col().px(px(14.)).child(card)),
             )
-            .when(!asks, |d| d.child(self.composer(cx)))
+            .when(!asks && !self.opening_unlisted(), |d| {
+                d.child(self.composer(cx))
+            })
     }
 
     #[cfg(all(target_os = "ios", not(test)))]

@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 mod inbox;
+pub(crate) mod open;
 mod state;
 pub use inbox::{Delegations, Section, partition};
 pub(crate) use state::at;

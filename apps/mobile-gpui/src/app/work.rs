@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
 };
 
-mod agents;
+pub(super) mod agents;
 mod detail;
 mod shimmer;
 
@@ -82,7 +82,7 @@ pub(super) fn rose(light: bool) -> u32 {
     if light { 0xe11d48 } else { 0xfb7185 }
 }
 
-fn emerald(light: bool) -> u32 {
+pub(super) fn emerald(light: bool) -> u32 {
     if light { 0x059669 } else { 0x34d399 }
 }
 

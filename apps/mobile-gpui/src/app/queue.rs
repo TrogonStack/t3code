@@ -101,7 +101,28 @@ impl App {
     }
 
     pub(super) fn stop_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.control_queue(Action::Stop, window, cx);
+        let title = self.thread_detail().map_or_else(
+            || match &self.screen {
+                Screen::Thread { title, .. } => title.clone(),
+                _ => String::new(),
+            },
+            |detail| detail.facts.title.clone(),
+        );
+        let answer = self.ask(
+            &self.local("Stop agent?"),
+            &self.local("Stop {label}?").replace("{label}", &title),
+            &self.local("Stop"),
+            window,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await {
+                let _ = this.update_in(cx, |app, window, cx| {
+                    app.control_queue(Action::Stop, window, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub(super) fn control_queue(
@@ -111,10 +132,14 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let edits = matches!(action, Action::Edit(_));
+        let resumes = matches!(action, Action::Resume);
         let asked = self.request_queue(
             action,
-            move |app, done, _| {
-                if !done {
+            move |app, done, cx| {
+                if !done && resumes {
+                    let title = app.local("Could not resume thread");
+                    app.report(title, app.local("Try again."), cx);
+                } else if !done {
                     app.send_error = Some(
                         app.local("Could not update the queue. Check the thread before retrying."),
                     );
