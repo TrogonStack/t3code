@@ -568,7 +568,7 @@ impl App {
     }
 }
 
-pub(super) fn round_button(
+pub(in crate::app) fn round_button(
     id: &'static str,
     label: String,
     p: appearance::Palette,

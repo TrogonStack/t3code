@@ -29,6 +29,7 @@ mod sign_in;
 mod stream;
 mod terminal;
 
+pub(super) use ask_text::ask_text;
 pub(super) use sign_in::State as SignIns;
 
 pub(super) const ROW: f32 = 28.;

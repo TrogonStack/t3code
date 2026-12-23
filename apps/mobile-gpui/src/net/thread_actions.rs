@@ -1,6 +1,7 @@
 //! What an open thread's header, agents and working pill ask of its environment.
 use super::thread_detail::Stop;
 use super::*;
+use crate::pull_request_link::Reference;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -9,6 +10,17 @@ pub enum Action {
     ForceStop { run: String },
     OpenEditor { cwd: String },
     Goal { command: &'static str, queue: bool },
+    LinkRequest(Reference),
+    UnlinkRequest(Target),
+    WatchRequest { target: Target, watching: bool },
+}
+
+/// The linked pull request an action is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub host: String,
+    pub repository: String,
+    pub number: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +181,24 @@ impl Calls {
                 let plan = compose::reply(&request.thread, running, *queue, command).ok()?;
                 dispatch(rpc, &plan.payload)
             }
+            Action::LinkRequest(link) => dispatch(
+                rpc,
+                &json!({"type":"thread.pull-request.link","commandId":command()?,
+                    "threadId":request.thread,"host":link.host,"repository":link.repository,
+                    "number":link.number,"url":link.url,"source":"manual"}),
+            ),
+            Action::UnlinkRequest(target) => dispatch(
+                rpc,
+                &json!({"type":"thread.pull-request.unlink","commandId":command()?,
+                    "threadId":request.thread,"host":target.host,
+                    "repository":target.repository,"number":target.number}),
+            ),
+            Action::WatchRequest { target, watching } => dispatch(
+                rpc,
+                &json!({"type":"thread.pull-request.watch","commandId":command()?,
+                    "threadId":request.thread,"host":target.host,
+                    "repository":target.repository,"number":target.number,"watching":watching}),
+            ),
         };
         Some(vec![frame?])
     }

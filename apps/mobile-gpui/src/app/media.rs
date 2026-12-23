@@ -290,6 +290,25 @@ impl App {
         None
     }
 
+    pub(super) fn kept_thumbnail(&self, url: &str) -> Option<Arc<RenderImage>> {
+        let kept = self.media.thumbs.iter().find(|(key, _)| key == url);
+        kept.and_then(|(_, image)| image.clone())
+    }
+
+    /// Fetches the small pictures at these addresses that are not known yet.
+    pub(super) fn load_pictures(&mut self, urls: Vec<String>, cx: &Context<Self>) {
+        for url in urls {
+            self.media.rendered.insert(url.clone());
+            if self.media.loading.len() < 4
+                && !self.media.loads(&url)
+                && !self.media.thumbs.iter().any(|(key, _)| *key == url)
+                && let Some(rx) = self.remote_file(&url, true)
+            {
+                self.load_thumbnail(url, async move { rx.recv().await.ok().map(Arc::new) }, cx);
+            }
+        }
+    }
+
     fn load_thumbnail(
         &mut self,
         key: String,

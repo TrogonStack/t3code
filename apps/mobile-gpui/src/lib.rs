@@ -51,6 +51,7 @@ mod outbox;
 mod phone;
 mod provider_commands;
 mod provider_limits;
+mod pull_request_link;
 mod qr;
 mod quote;
 mod saved_usage;

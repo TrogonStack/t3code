@@ -171,6 +171,17 @@ impl App {
     }
 
     fn thread_action_failed(&self, action: &Action, message: String, cx: &mut Context<Self>) {
+        let message = match action {
+            Action::Goal { .. }
+            | Action::LinkRequest(_)
+            | Action::UnlinkRequest(_)
+            | Action::WatchRequest { .. }
+                if message.is_empty() =>
+            {
+                self.local("Try again.")
+            }
+            _ => message,
+        };
         let (title, message) = match action {
             Action::MergeBack { .. } => return,
             Action::Stop(Stop::Workflow { .. }) => ("Could not stop workflow", String::new()),
@@ -180,14 +191,24 @@ impl App {
                 let title = self.local("Open in {editor}").replace("{editor}", "Devin");
                 return self.report(title, message, cx);
             }
-            Action::Goal { .. } => {
-                let message = if message.is_empty() {
-                    self.local("Try again.")
-                } else {
-                    message
-                };
-                ("Could not update goal", message)
-            }
+            Action::Goal { .. } => ("Could not update goal", message),
+            Action::LinkRequest(_) => (
+                self.project_term().pick([
+                    "Couldn't link this pull request",
+                    "Couldn't link this merge request",
+                    "Couldn't link this change request",
+                ]),
+                message,
+            ),
+            Action::UnlinkRequest(_) => (
+                self.project_term().pick([
+                    "Couldn't unlink this pull request",
+                    "Couldn't unlink this merge request",
+                    "Couldn't unlink this change request",
+                ]),
+                message,
+            ),
+            Action::WatchRequest { .. } => ("Couldn't change watching", message),
         };
         self.report(self.local(title), message, cx);
     }

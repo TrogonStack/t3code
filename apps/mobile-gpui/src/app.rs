@@ -28,6 +28,9 @@ mod environment_settings;
 mod favicons;
 mod feed;
 mod gallery;
+mod git_branches;
+mod git_commit;
+mod git_overview;
 mod glass;
 mod header_actions;
 #[cfg(all(test, target_os = "macos", feature = "headless-screenshots"))]
@@ -35,6 +38,7 @@ mod headless_screenshots;
 mod host_pressure;
 mod inbox;
 mod link_menu;
+mod linked_requests;
 mod media;
 mod mentions;
 mod message_files;
@@ -63,6 +67,7 @@ mod thread_filters;
 mod thread_git;
 mod thread_header;
 mod thread_panels;
+mod thread_repositories;
 mod thread_settings;
 mod thread_sheet;
 mod thread_state;
@@ -770,6 +775,7 @@ impl App {
             }
             Update::ThreadAction(reply) => self.receive_thread_action(owner, reply, cx),
             Update::ThreadGit(news) => self.receive_thread_git(owner, news, cx),
+            Update::GitRead(reply) => self.receive_git_read(owner, reply, cx),
             Update::ThreadDeleted(id) => self.thread_deleted(owner, &id, cx),
             Update::ThreadFailed(id, message) => {
                 if matches!(&self.screen, Screen::Thread { owner: current, id: open, .. } if *current == owner && *open == id)
@@ -788,6 +794,7 @@ impl App {
         self.follow_setup(cx);
         self.follow_outputs(cx);
         self.fetch_thoughts(None, cx);
+        self.follow_git();
         cx.notify();
     }
 
@@ -2507,6 +2514,7 @@ mod tests {
                         scratch: false,
                         default_worktree: None,
                         tracks_folders: false,
+                        tracked_folders: 0,
                         auto_selectable: true,
                         id: "p".into(),
                         title: "Empty".into(),

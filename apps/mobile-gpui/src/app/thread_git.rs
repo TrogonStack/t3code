@@ -1,11 +1,12 @@
 //! The open thread's Git controls menu, and what its actions report back.
 use super::popup::Item;
-use super::thread_sheet::{Kind, fit, text};
+use super::thread_sheet::{Kind, Look, button, fit, text};
 use super::*;
 use crate::icons;
 use crate::net::thread_actions;
 use crate::net::thread_git::{
-    Act, Action, Fault, News, Outcome, Publish, Quick, Request, Status, Step, Term,
+    Act, Action, Contents, Fault, News, Outcome, Publish, Quick, Request, Status, Step, Term, View,
+    Watched,
 };
 use crate::shell_model::PullRequestState;
 use crate::shell_model::open::{Link, shorten_end, shorten_middle};
@@ -14,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const GIT: &str = "point.topleft.down.curvedto.point.bottomright.up";
+pub(super) const GIT: &str = "point.topleft.down.curvedto.point.bottomright.up";
 const INLINE_LINKS: usize = 3;
 const RESULT: Duration = Duration::from_secs(5);
 
@@ -23,6 +24,20 @@ pub(super) struct State {
     status: Option<(Owner, String, Arc<Status>)>,
     progress: HashMap<(Owner, String), Progress>,
     confirm: Option<(Publish, String)>,
+    /// The repository the open sheets act on, when it is not the thread's own folder.
+    pub(super) target: Option<Repository>,
+    pub(super) overview: git_overview::State,
+    pub(super) repositories: thread_repositories::State,
+    pub(super) commit: git_commit::State,
+    pub(super) branches: git_branches::State,
+}
+
+/// A repository beside the thread's own folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Repository {
+    pub(super) key: String,
+    pub(super) name: String,
+    pub(super) cwd: String,
 }
 
 enum Progress {
@@ -46,6 +61,11 @@ impl State {
     pub(super) fn reopened(&mut self) {
         self.status = None;
         self.confirm = None;
+        self.target = None;
+        self.overview.reopened();
+        self.repositories.reopened();
+        self.commit.reopened();
+        self.branches = Default::default();
     }
 }
 
@@ -75,7 +95,7 @@ fn quick_icon(act: Act) -> &'static str {
 }
 
 impl App {
-    fn git_status(&self) -> Option<&Arc<Status>> {
+    pub(super) fn git_status(&self) -> Option<&Arc<Status>> {
         let Screen::Thread { owner, id, .. } = &self.screen else {
             return None;
         };
@@ -90,13 +110,29 @@ impl App {
         self.open_thread.git.progress.get(&(*owner, id.clone()))
     }
 
-    fn git_writes(&self) -> bool {
+    /// The status of what the open sheets act on.
+    pub(super) fn target_status(&self) -> Option<&Arc<Status>> {
+        let Some(target) = &self.open_thread.git.target else {
+            return self.git_status();
+        };
+        let watched = Watched {
+            cwd: target.cwd.clone(),
+            view: View::Whole,
+        };
+        let status = self.open_thread.git.overview.statuses.get(&watched)?;
+        status.as_ref().ok()
+    }
+
+    pub(super) fn git_busy(&self) -> bool {
+        matches!(self.git_progress(), Some(Progress::Running { .. }))
+    }
+
+    pub(super) fn git_writes(&self) -> bool {
         self.thread_env().is_some_and(|env| env.access.git_write)
     }
 
     fn git_quick(&self) -> Quick {
-        let busy = matches!(self.git_progress(), Some(Progress::Running { .. }));
-        let quick = Status::quick(self.git_status().map(Arc::as_ref), busy);
+        let quick = Status::quick(self.git_status().map(Arc::as_ref), self.git_busy());
         match quick.act {
             Act::Pull | Act::Run(_) if !self.git_writes() => Quick {
                 act: Act::Nothing,
@@ -117,9 +153,9 @@ impl App {
             .unwrap_or_default()
     }
 
-    fn git_label(&self, label: &'static str) -> String {
+    pub(super) fn term_label(&self, term: Term, label: &'static str) -> String {
         self.local(label)
-            .replace("{shortLabel}", &self.local(self.git_term().short()))
+            .replace("{shortLabel}", &self.local(term.short()))
     }
 
     fn git_summary(&self) -> String {
@@ -184,7 +220,7 @@ impl App {
             .and_then(|status| status.branch.clone())
             .or_else(|| facts.and_then(|facts| facts.branch.clone()));
         let repo = status.is_none_or(|status| status.repo);
-        let folders = !repo && facts.is_some_and(|facts| facts.tracks_folders);
+        let folders = !repo && facts.is_some_and(|facts| facts.tracked_folders > 0);
         let mut items = Vec::new();
         if !folders || branch.is_some() {
             let label = branch.unwrap_or_else(|| self.local("Detached HEAD"));
@@ -207,6 +243,19 @@ impl App {
                 .enumerate()
                 .map(|(index, link)| self.link_item(index, link)),
         );
+        if links.len() > INLINE_LINKS {
+            items.push(Item {
+                id: "git-linked-all".into(),
+                label: self.local(self.project_term().pick([
+                    "Linked pull requests",
+                    "Linked merge requests",
+                    "Linked change requests",
+                ])),
+                detail: Some(self.linked_counts(links)),
+                icon: Some("square.3.layers.3d"),
+                ..Default::default()
+            });
+        }
         let quick = self.git_quick();
         let shown = quick.act == Act::Open
             && status
@@ -216,7 +265,7 @@ impl App {
             items.push(if repo {
                 Item {
                     id: "git-quick".into(),
-                    label: self.git_label(quick.label),
+                    label: self.term_label(self.git_term(), quick.label),
                     detail: quick.hint.map(|hint| self.local(hint)),
                     icon: Some(quick_icon(quick.act)),
                     disabled: quick.act == Act::Nothing,
@@ -242,6 +291,18 @@ impl App {
                 ..Default::default()
             });
         }
+        let tracks = facts.is_some_and(|facts| facts.tracked_folders > 0);
+        items.push(Item {
+            id: "git-more".into(),
+            label: self.local("More"),
+            detail: Some(self.local(match (folders, tracks) {
+                (true, _) => "Repositories",
+                (false, true) => "Commit, branches, repositories",
+                (false, false) => "Commit, files, branches",
+            })),
+            icon: Some("ellipsis"),
+            ..Default::default()
+        });
         items
     }
 
@@ -254,7 +315,14 @@ impl App {
             }
             return;
         }
+        if id == "git-more" {
+            return self.open_git_overview(window, cx);
+        }
+        if id == "git-linked-all" {
+            return self.open_thread_sheet(Kind::PullRequests, window, cx);
+        }
         if id == "git-quick" {
+            self.open_thread.git.target = None;
             match self.git_quick().act {
                 Act::Open => self.open_request(cx),
                 Act::Pull => self.run_git(Action::Pull, cx),
@@ -275,8 +343,8 @@ impl App {
         }
     }
 
-    fn open_request(&mut self, cx: &mut Context<Self>) {
-        let Some(status) = self.git_status() else {
+    pub(super) fn open_request(&mut self, cx: &mut Context<Self>) {
+        let Some(status) = self.target_status() else {
             return;
         };
         match status.request.as_ref().and_then(|r| r.url.as_ref()) {
@@ -296,9 +364,14 @@ impl App {
         }
     }
 
-    fn publish(&mut self, publish: Publish, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn publish(
+        &mut self,
+        publish: Publish,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let guarded = self
-            .git_status()
+            .target_status()
             .filter(|status| status.default_branch && publish.leaves_machine())
             .and_then(|status| status.branch.clone());
         if let Some(branch) = guarded {
@@ -310,36 +383,48 @@ impl App {
                     publish,
                     on: None,
                     new_branch: false,
+                    with: Contents::default(),
                 },
                 cx,
             );
+            self.leave_thread_sheets(cx);
         }
     }
 
-    fn run_git(&mut self, action: Action, cx: &mut Context<Self>) {
+    pub(super) fn run_git(&mut self, action: Action, cx: &mut Context<Self>) {
         let Screen::Thread { owner, id, .. } = &self.screen else {
             return;
         };
         let key = (*owner, id.clone());
-        let ready =
-            self.git_writes() && !matches!(self.git_progress(), Some(Progress::Running { .. }));
+        let ready = self.git_writes() && !self.git_busy();
+        let target = self.open_thread.git.target.as_ref();
+        let cwd = match (&action, target) {
+            (Action::Worktree { .. }, _) => self
+                .thread_detail()
+                .and_then(|detail| detail.facts.root.as_deref()),
+            (_, Some(target)) => Some(target.cwd.as_str()),
+            (_, None) => self.thread_folder(),
+        };
         let request = self
             .thread_env()
             .filter(|_| ready)
-            .zip(self.thread_folder())
+            .zip(cwd)
             .map(|(env, cwd)| Request {
                 epoch: env.access.epoch,
                 thread: key.1.clone(),
                 cwd: cwd.to_owned(),
+                repository: target.is_some(),
                 action,
             });
         let Some(request) = request else {
             return;
         };
-        let first = if request.action == Action::Pull {
-            "Pulling latest changes"
-        } else {
-            "Running source control action"
+        let first = match request.action {
+            Action::Pull => "Pulling latest changes",
+            Action::Publish { .. } => "Running source control action",
+            Action::Switch(_) => "Switching branch",
+            Action::Create(_) => "Creating branch",
+            Action::Worktree { .. } => "Creating worktree",
         };
         if self
             .commands
@@ -380,6 +465,8 @@ impl App {
         result: Result<Outcome, Fault>,
         cx: &mut Context<Self>,
     ) {
+        self.settle_commit(&key, &result, cx);
+        self.settle_branches(&key, result.is_ok(), cx);
         let failed = result.is_err();
         let words = |message: String, fallback: &str| {
             Some(if message.trim().is_empty() {
@@ -400,11 +487,18 @@ impl App {
                 title,
                 description,
                 url,
+                ..
             }) => (title, description, url),
+            Ok(Outcome::Moved) => {
+                self.open_thread.git.progress.remove(&key);
+                return cx.notify();
+            }
             Err(fault) => (
                 self.local("Git action failed"),
                 match fault {
-                    Fault::Action(message) => words(message, "Git action failed."),
+                    Fault::Action(message) | Fault::OnNewBranch { message, .. } => {
+                        words(message, "Git action failed.")
+                    }
                     Fault::Branches(message) => words(message, "Failed to refresh branches."),
                     Fault::ThreadBranch => {
                         Some(self.local("This connection cannot update the thread's branch."))
@@ -459,7 +553,11 @@ impl App {
                     if *known == owner && *id == thread)
                 {
                     self.open_thread.git.status = status.map(|status| (owner, thread, status));
+                    self.follow_commit_branch();
                 }
+            }
+            News::Folder(thread, watched, status) => {
+                self.receive_folder(owner, &thread, watched, status)
             }
             News::Step(thread, step) => {
                 let words = match &step {
@@ -608,7 +706,10 @@ impl App {
     }
 
     fn confirm_words(&self, publish: Publish, branch: &str) -> [String; 3] {
-        let term = self.git_term();
+        let term = self
+            .target_status()
+            .map(|status| status.term)
+            .unwrap_or_default();
         let [title, message, accept] = match publish {
             Publish::Commit | Publish::CommitPush => [
                 "Commit & push to default branch?",
@@ -639,7 +740,8 @@ impl App {
                 "Push & create {shortLabel}",
             ],
         };
-        [title, message, accept].map(|label| self.git_label(label).replace("{branch}", branch))
+        [title, message, accept]
+            .map(|label| self.term_label(term, label).replace("{branch}", branch))
     }
 
     pub(super) fn confirm_body(&self, cx: &Context<Self>) -> Div {
@@ -648,50 +750,23 @@ impl App {
             return div();
         };
         let [title, message, accept] = self.confirm_words(publish, &branch);
-        let button = |id: &'static str, label: String, icon, primary: bool, enabled: bool| {
-            let (fill, ink) = match (enabled, primary) {
-                (false, _) => (p.subtle_strong, p.muted),
-                (true, true) => (p.accent, p.on_primary),
-                (true, false) => (p.subtle, p.text),
-            };
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .role(gpui::Role::Button)
-                .aria_label(label.clone())
-                .min_h(px(fit(44.)))
-                .px(px(fit(21.)))
-                .py(px(fit(7.)))
-                .rounded_full()
-                .bg(rgb(fill))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(fit(7.)))
-                .child(icons::feed(icon, fit(18.), ink))
-                .child(
-                    text(16., 23., ink)
-                        .min_w_0()
-                        .font_weight(crate::MEDIUM)
-                        .child(label),
-                )
-        };
         let answer = |button: Stateful<Div>, new_branch: bool| {
             let on = (!new_branch).then(|| branch.clone());
             button.on_click(cx.listener(move |app, _, _, cx| {
-                app.close_thread_sheet(cx);
                 app.run_git(
                     Action::Publish {
                         publish,
                         on: on.clone(),
                         new_branch,
+                        with: Contents::default(),
                     },
                     cx,
                 );
+                app.leave_thread_sheets(cx);
             }))
         };
         let stay = self.git_writes();
-        let leave = stay && self.operates_thread();
+        let leave = stay && (self.open_thread.git.target.is_some() || self.operates_thread());
         div()
             .px(px(fit(14.)))
             .flex()
@@ -730,22 +805,24 @@ impl App {
                     .flex_col()
                     .gap(px(fit(10.5)))
                     .child({
+                        let look = if stay { Look::Secondary } else { Look::Off };
                         let button = button(
                             "git-confirm-continue",
                             accept,
-                            "arrow.right.circle",
-                            false,
-                            stay,
+                            Some("arrow.right.circle"),
+                            look,
+                            p,
                         );
                         if stay { answer(button, false) } else { button }
                     })
                     .child({
+                        let look = if leave { Look::Primary } else { Look::Off };
                         let button = button(
                             "git-confirm-branch",
                             self.local("Feature branch & continue"),
-                            "arrow.branch",
-                            true,
-                            leave,
+                            Some("arrow.branch"),
+                            look,
+                            p,
                         );
                         if leave { answer(button, true) } else { button }
                     }),

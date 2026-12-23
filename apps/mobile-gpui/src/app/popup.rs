@@ -24,6 +24,8 @@ pub(super) enum Kind {
     Git,
     SideChat(String),
     Link(super::link_menu::Target),
+    /// A linked pull request, by its key.
+    PullRequest(String),
 }
 
 #[derive(Default)]
@@ -188,12 +190,14 @@ impl App {
                 danger: true,
                 ..Default::default()
             }],
+            Kind::PullRequest(link) => self.request_items(link),
         }
     }
 
     fn popup_title(&self, kind: &Kind) -> Option<String> {
         match kind {
             Kind::Git => Some(self.local("Git controls")),
+            Kind::PullRequest(link) => self.request_title(link),
             Kind::ModelFilters => Some(self.local("Model filters")),
             Kind::Link(target) => Some(self.link_title(target)).filter(|title| !title.is_empty()),
             _ => None,
@@ -292,6 +296,7 @@ impl App {
                 }
             },
             Kind::Git => self.choose_git(id, window, cx),
+            Kind::PullRequest(link) => self.choose_request(&link, id, cx),
             Kind::ModelFilters if id == "provider" => {
                 self.open_popup(Kind::ModelProviders, popup.anchor, window, cx)
             }

@@ -1190,6 +1190,7 @@ mod tests {
                     scratch: false,
                     default_worktree: None,
                     tracks_folders: false,
+                    tracked_folders: 0,
                     auto_selectable: true,
                     id: "p".into(),
                     title: "Application build and deployment tools for the mobile release team"

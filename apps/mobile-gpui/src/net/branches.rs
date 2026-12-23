@@ -53,6 +53,12 @@ impl ProjectRead for Request {
     }
 
     fn decode(&self, value: &Value) -> Option<Page> {
+        Page::read(value, self.cursor)
+    }
+}
+
+impl Page {
+    pub(super) fn read(value: &Value, cursor: Option<u64>) -> Option<Self> {
         let mut refs = Vec::new();
         for entry in value["refs"].as_array()? {
             if entry["isRemote"] == true {
@@ -68,13 +74,13 @@ impl ProjectRead for Request {
                 is_default: entry["isDefault"].as_bool()?,
             });
         }
-        Some(Page {
+        Some(Self {
             is_repo: value["isRepo"].as_bool()?,
             has_remote: value["hasPrimaryRemote"].as_bool()?,
             refs,
             next_cursor: value["nextCursor"]
                 .as_u64()
-                .filter(|n| *n > self.cursor.unwrap_or(0)),
+                .filter(|n| *n > cursor.unwrap_or(0)),
         })
     }
 }

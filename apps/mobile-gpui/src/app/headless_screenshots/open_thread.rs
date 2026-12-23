@@ -1,12 +1,17 @@
 //! The open thread's header, sheets, pill and whole-page states.
 use super::*;
+use crate::net::git_reads::{self, Data, Folder, Read};
 use crate::net::thread_detail::{
-    Agent, Detail, Member, Phase, PhaseTitle, RunStop, Status as Work, Stop, Tally, Timing,
-    Workflow,
+    Agent, Changed, Detail, Member, Phase, PhaseTitle, RunStop, Status as Work, Stop, Tally,
+    Timing, Workflow,
 };
-use crate::net::thread_git::{Fault, News, OpenRequest, Outcome, Status as Git, Step};
+use crate::net::thread_git::{
+    ChangedFile, Fault, News, OpenRequest, Outcome, Status as Git, Step, View, Watched,
+};
 use crate::shell_model::PullRequestState;
-use crate::shell_model::open::{ChildInput, ChildKind, Goal, GoalState, Link, Origin};
+use crate::shell_model::open::{
+    Author, Checks, ChildInput, ChildKind, Goal, GoalState, Link, Origin, Review,
+};
 
 fn agent(key: &str, title: &str, status: Work, minutes: i64) -> Agent {
     let started = NOW_MS - minutes * 60_000;
@@ -224,6 +229,7 @@ fn thread_git() {
         url: format!("https://github.com/example/weather-app/pull/{number}"),
         title: title.into(),
         state,
+        ..Default::default()
     };
     capture(&[], |phone| {
         phone.short_thread();
@@ -271,6 +277,7 @@ fn thread_git() {
                 title: "Created PR #31".into(),
                 description: Some("Show hourly cards on the home screen".into()),
                 url: Some("https://github.com/example/weather-app/pull/31".into()),
+                committed: true,
             }),
         ));
         phone.shot("thread--git-published");
@@ -406,5 +413,239 @@ fn inbox_pressure() {
         phone.tap("host-pressure-1-done");
         phone.settle();
         phone.with(|app, _| assert!(matches!(app.screen, Screen::List)));
+    });
+}
+
+fn folder(cwd: &str, view: View, edit: impl FnOnce(&mut Git)) -> News {
+    let mut status = Git {
+        repo: true,
+        branch: Some("feat/remote-command-center".into()),
+        origin: true,
+        upstream: true,
+        ..Default::default()
+    };
+    edit(&mut status);
+    let cwd = cwd.into();
+    News::Folder("done".into(), Watched { cwd, view }, Ok(Arc::new(status)))
+}
+
+fn thread_status(edit: impl FnOnce(&mut Git)) -> News {
+    match folder("", View::Whole, edit) {
+        News::Folder(thread, _, status) => News::Status(thread, status.ok()),
+        _ => unreachable!(),
+    }
+}
+
+fn file(path: &str, insertions: u64, deletions: u64) -> ChangedFile {
+    ChangedFile {
+        path: path.into(),
+        insertions,
+        deletions,
+    }
+}
+
+fn stack() -> Vec<Link> {
+    let link = |number, title: &str, state| Link {
+        host: "github.com".into(),
+        repository: "example/weather-app".into(),
+        number,
+        url: format!("https://github.com/example/weather-app/pull/{number}"),
+        title: title.into(),
+        state,
+        author: Some(Author {
+            login: "ada".into(),
+            avatar: None,
+        }),
+        updated_ms: Some(NOW_MS - 7_200_000),
+        ..Default::default()
+    };
+    vec![
+        Link {
+            stack: Some(2),
+            additions: 1_284,
+            deletions: 96,
+            checks: Some(Checks::Passing),
+            review: Some(Review::Approved),
+            base: Some("main".into()),
+            ..link(
+                24,
+                "Show wind direction on the home screen",
+                PullRequestState::Open,
+            )
+        },
+        Link {
+            depth: 1,
+            conflict: true,
+            watched: true,
+            additions: 42,
+            deletions: 7,
+            checks: Some(Checks::Failing),
+            review: Some(Review::ChangesRequested),
+            base: Some("feat/wind".into()),
+            ..link(25, "Animate the wind arrow", PullRequestState::Draft)
+        },
+        link(
+            18,
+            "Cache the forecast between visits",
+            PullRequestState::Merged,
+        ),
+        Link {
+            title: String::new(),
+            author: None,
+            updated_ms: None,
+            ..link(31, "", PullRequestState::Unknown)
+        },
+    ]
+}
+
+impl Phone {
+    fn git_read(&mut self, cwd: &str, read: Read, data: Data) {
+        let request = git_reads::Request {
+            epoch: 1,
+            thread: "done".into(),
+            cwd: cwd.into(),
+            read,
+        };
+        let result = Ok(data);
+        self.apply(1, Update::GitRead(git_reads::Reply { request, result }));
+    }
+
+    fn overview(&mut self) {
+        self.tap("thread-git");
+        self.settle();
+        self.tap("git-more");
+        self.settle();
+    }
+}
+
+#[test]
+fn thread_git_sheets() {
+    let root = "/work/weather-app";
+    let changed = |name: &str| Changed {
+        path: format!("/work/{name}"),
+        name: name.into(),
+        cwd: format!("/work/{name}"),
+    };
+    capture(&[], |phone| {
+        phone.short_thread();
+        phone.detail(|detail| {
+            detail.facts.links = stack();
+            detail.facts.worktree = Some("/work/.t3/worktrees/remote-command-center".into());
+        });
+        phone.overview();
+        phone.shot("git--overview-loading");
+        phone.git(thread_status(|git| {
+            (git.dirty, git.changed, git.ahead, git.behind) = (true, 4, 2, 1);
+        }));
+        phone.shot("git--overview");
+        phone.scroll_at(HEIGHT * 0.8, -400.);
+        phone.shot("git--overview-end");
+        phone.scroll_at(HEIGHT * 0.8, 400.);
+        phone.tap("git-step-commit");
+        phone.settle();
+        phone.shot("git--commit-loading");
+        let cwd = "/work/.t3/worktrees/remote-command-center";
+        phone.git(folder(cwd, View::Files, |git| {
+            (git.dirty, git.changed) = (true, 4);
+            git.files = Some(vec![
+                file("src/home.tsx", 84, 12),
+                file(
+                    "src/components/forecast/hourly/HourlyForecastCard.tsx",
+                    1204,
+                    0,
+                ),
+                file("src/wind.ts", 0, 31),
+                file("README.md", 3, 3),
+            ]);
+        }));
+        phone.shot("git--commit");
+        phone.tap("git-commit-file-2");
+        phone.tap("git-commit-message");
+        phone.type_text("Show hourly cards");
+        phone.shot("git--commit-picked");
+        phone.git(News::Folder(
+            "done".into(),
+            Watched {
+                cwd: cwd.into(),
+                view: View::Files,
+            },
+            Err("The environment stopped answering.".into()),
+        ));
+        phone.shot("git--commit-error");
+    });
+    capture(&[], |phone| {
+        phone.short_thread();
+        phone.detail(|detail| {
+            detail.facts.branch = None;
+            detail.facts.tracked_folders = 6;
+            detail.changed = ["api", "web", "docs", "infra"].map(changed).to_vec();
+        });
+        phone.git(thread_status(|git| git.repo = false));
+        phone.overview();
+        phone.git(folder("/work/api", View::Row, |git| {
+            (git.dirty, git.changed, git.insertions, git.deletions) = (true, 3, 1_240, 18);
+            git.any_request = Some(31);
+        }));
+        phone.git(folder("/work/web", View::Row, |git| {
+            git.branch = Some("main".into())
+        }));
+        phone.shot("git--repositories");
+        phone.tap("git-repositories-other");
+        phone.git_read(
+            root,
+            Read::Folders {
+                project: "app".into(),
+            },
+            Data::Folders(vec![
+                Folder {
+                    name: "mobile".into(),
+                    path: "/work/mobile".into(),
+                },
+                Folder {
+                    name: "design".into(),
+                    path: "/work/design".into(),
+                },
+            ]),
+        );
+        phone.shot("git--repositories-other");
+        phone.scroll_at(HEIGHT * 0.8, 500.);
+        phone.tap("git-repository-0");
+        phone.git(folder("/work/api", View::Whole, |git| {
+            (git.dirty, git.changed, git.ahead) = (true, 3, 1);
+        }));
+        phone.shot("git--repository");
+    });
+    capture(&[], |phone| {
+        phone.short_thread();
+        phone.detail(|_| {});
+        phone.git(thread_status(|_| {}));
+        phone.overview();
+        phone.shot("git--overview-plain");
+        phone.tap("git-branches");
+        phone.settle();
+        phone.shot("git--branches-loading");
+        phone.git_read(
+            root,
+            Read::Branches { cursor: None },
+            Data::Branches(refs()),
+        );
+        phone.shot("git--branches");
+        phone.scroll_at(HEIGHT * 0.8, -600.);
+        phone.shot("git--branches-end");
+    });
+    capture(&[], |phone| {
+        phone.short_thread();
+        phone.detail(|detail| detail.facts.links = stack());
+        phone.git(thread_status(|_| {}));
+        phone.tap("thread-git");
+        phone.settle();
+        phone.tap("git-linked-all");
+        phone.settle();
+        phone.shot("git--requests");
+        phone.long_press("linked-github.com/example/weather-app#25");
+        phone.shot("git--requests-menu");
+        phone.tap("popup-dismiss");
+        phone.detail(|_| {});
+        phone.shot("git--requests-empty");
     });
 }

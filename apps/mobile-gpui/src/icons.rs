@@ -313,6 +313,12 @@ fn drawn(name: &str) -> Option<&'static [u8]> {
             "M4 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M4 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M16 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M6 8l0 8M11 6h5a2 2 0 0 1 2 2v8M14 9l-3 -3l3 -3"
         ),
         "arrow.triangle.merge" => glyph!("git-merge"),
+        "git.pull-request.closed" => {
+            include_bytes!("../../mobile-nitro/src/ui/icons/tabler-git-pull-request-closed.svg")
+        }
+        "git.pull-request.draft" => {
+            include_bytes!("../../mobile-nitro/src/ui/icons/tabler-git-pull-request-draft.svg")
+        }
         _ => return None,
     })
 }
@@ -321,11 +327,19 @@ fn drawn(name: &str) -> Option<&'static [u8]> {
 pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
     let fallback: &[u8] = match name {
         "brain" => glyph!("brain"),
+        "link" => glyph!("link"),
+        "square.3.layers.3d" => glyph!("stack2"),
+        "folder.badge.plus" => glyph!("folder-plus"),
+        "pin.slash" => glyph!("pinned-off"),
+        "square.split.2x1" => glyph!("layout-columns"),
+        "clock" => glyph!("clock"),
+        "person.fill.xmark" => glyph!("user-x"),
+        "person.fill.checkmark" => glyph!("user-check"),
+        "person.badge.clock" => glyph!("user-question"),
         "terminal" => glyph!("terminal2"),
         "square.and.pencil" => glyph!("edit"),
         "magnifyingglass" => glyph!("search"),
         "globe" | "safari" => glyph!("world"),
-        "link" => glyph!("link"),
         "lock" => glyph!("lock"),
         "bubble.left" => glyph!("message"),
         "chart.bar.xaxis" => glyph!("chart-bar"),
@@ -333,7 +347,6 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "calendar.badge.clock" => glyph!("calendar-clock"),
         "eye" => glyph!("eye"),
         "circle" => glyph!("circle"),
-        "clock" => glyph!("clock"),
         "minus" => glyph!("minus"),
         "chevron.left.forwardslash.chevron.right" => glyph!("code"),
         "hammer" => glyph!("hammer"),
