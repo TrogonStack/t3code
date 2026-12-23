@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) use comment::{Comment, Target};
 pub(super) use patch::Line;
+pub(super) use screen::Offline;
 
 #[derive(Default)]
 pub(super) struct State {

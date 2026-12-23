@@ -215,6 +215,7 @@ pub struct Project {
     pub default_model: Option<(String, String)>,
     pub favicon_path: Option<String>,
     pub project_icon: Option<Value>,
+    pub scripts: Vec<crate::terminal_session::Script>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -270,6 +271,7 @@ impl Project {
                 .get("projectIcon")
                 .filter(|icon| icon.is_object())
                 .cloned(),
+            scripts: crate::terminal_session::Script::list(&project["scripts"]),
             repository: Repository::read(&project["repositoryIdentity"], root),
             default_model: text(model, "instanceId")
                 .zip(text(model, "model"))

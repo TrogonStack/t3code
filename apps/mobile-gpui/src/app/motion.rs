@@ -57,6 +57,7 @@ impl Screen {
             Self::New { .. } => "new-page",
             Self::Thread { .. } => "thread-page",
             Self::Review => "review-page",
+            Self::Terminal => "terminal-page",
             Self::Files(_) => "files-page",
         }
     }
@@ -106,6 +107,7 @@ impl App {
         self.review.closed();
         self.files.close();
         self.stop_preview();
+        self.terminal.close();
         let old = std::mem::replace(&mut self.screen, screen);
         self.transition = None;
         if reduce_motion(cx)
@@ -155,6 +157,9 @@ impl App {
         if let Some(under) = self.under_files() {
             return Some(under);
         }
+        if self.terminal.is_open() {
+            return Some(self.screen.clone());
+        }
         if self.pending.is_some() || self.environments.is_empty() {
             return None;
         }
@@ -175,6 +180,11 @@ impl App {
 
     fn commit_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pop_files(window, cx) {
+        } else if self.terminal.is_open() {
+            window.dismiss_virtual_keyboard();
+            window.blur(cx);
+            self.terminal.close();
+            cx.notify();
         } else if self.reviewing() {
             self.review.closed();
             cx.notify();
@@ -359,6 +369,7 @@ impl App {
                 content.child(self.thread_screen(*owner, title.clone(), glass, window, cx))
             }
             Screen::Review => content.child(self.review_screen(glass, window, cx)),
+            Screen::Terminal => content.child(self.terminal_screen(glass, window, cx)),
             Screen::New { .. } => content.child(self.new_thread_screen(window, cx)),
             Screen::Files(index) => content.child(self.files_screen(*index, glass, window, cx)),
             _ => content.child(self.navigation_screen(screen, cx)),
@@ -376,11 +387,12 @@ impl App {
                 | Screen::UsageAccount(_)
                 | Screen::Thread { .. }
                 | Screen::Review
+                | Screen::Terminal
                 | Screen::Files(_)
         );
         let safe = safe_area(window, cx);
         let below = match screen {
-            Screen::Thread { .. } | Screen::Files(_) => bottom_inset(window, cx),
+            Screen::Thread { .. } | Screen::Terminal | Screen::Files(_) => bottom_inset(window, cx),
             _ => safe.bottom,
         };
         let over = |d: gpui::Stateful<Div>, child: gpui::AnyElement| {
@@ -539,7 +551,7 @@ impl App {
                             .on_back_gesture(cx.listener(Self::back_gesture)),
                     )
                 } else if (self.screen != Screen::List || self.search.is_some())
-                    && (self.pending.is_none() || self.files.is_open())
+                    && (self.pending.is_none() || self.files.is_open() || self.terminal.is_open())
                     && !covered
                     && !(self.screen == Screen::Connect && self.environments.is_empty())
                 {

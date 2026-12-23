@@ -5,6 +5,7 @@ mod linked_threads;
 mod open_thread;
 mod panels;
 mod review;
+mod terminal;
 mod thread_settings;
 mod voice;
 
@@ -514,6 +515,8 @@ fn access(epoch: u64) -> Access {
         read: true,
         operate: true,
         access_write: true,
+        terminal_read: true,
+        terminal_operate: true,
         files_write: true,
     }
 }

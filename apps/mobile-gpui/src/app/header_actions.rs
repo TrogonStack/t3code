@@ -8,6 +8,8 @@ const SIDE: f32 = 44.;
 /// Between a symbol and the end of the capsule, and between two symbols.
 const EDGE: f32 = 11.;
 const GAP: f32 = 29.;
+/// Between two symbols when more than three share the header with the title.
+const TIGHT: f32 = 14.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Slot {
@@ -17,6 +19,8 @@ pub(super) enum Slot {
     Agents,
     Diff,
     FileMenu,
+    Terminal,
+    TerminalOptions,
 }
 
 impl Slot {
@@ -29,6 +33,7 @@ impl Slot {
             Self::Agents => ("person.2", 3),
             Self::Diff => ("ellipsis", 4),
             Self::FileMenu => ("ellipsis", 4),
+            Self::Terminal | Self::TerminalOptions => ("terminal", 5),
         }
     }
 
@@ -36,7 +41,7 @@ impl Slot {
     fn symbol_width(self) -> f32 {
         match self {
             Self::Git => 26.,
-            Self::Devin => 32.,
+            Self::Devin | Self::Terminal | Self::TerminalOptions => 32.,
             Self::Files => 31.,
             Self::Agents => 36.,
             Self::Diff | Self::FileMenu => 24.,
@@ -63,17 +68,17 @@ impl App {
         if !known {
             return vec![];
         }
-        let mut slots = vec![Slot::Git];
-        if self.devin_folder().is_some() {
-            slots.push(Slot::Devin);
-        }
-        if self.thread_folder().is_some() {
-            slots.push(Slot::Files);
-        }
-        if self.has_agents() {
-            slots.push(Slot::Agents);
-        }
+        let slots = [
+            (Slot::Terminal, self.opens_terminals()),
+            (Slot::Agents, self.has_agents()),
+            (Slot::Git, true),
+            (Slot::Devin, self.devin_folder().is_some()),
+            (Slot::Files, self.thread_folder().is_some()),
+        ];
         slots
+            .into_iter()
+            .filter_map(|(slot, shows)| shows.then_some(slot))
+            .collect()
     }
 
     pub(super) fn thread_folder(&self) -> Option<&str> {
@@ -112,11 +117,12 @@ impl App {
         if slots.is_empty() {
             return None;
         }
+        let gap = if slots.len() > 3 { TIGHT } else { GAP };
         let width = match slots.as_slice() {
             [_] => SIDE,
             slots => {
                 let symbols: f32 = slots.iter().map(|slot| slot.symbol_width()).sum();
-                symbols + 2. * EDGE + GAP * (slots.len() - 1) as f32
+                symbols + 2. * EDGE + gap * (slots.len() - 1) as f32
             }
         };
         let last = slots.len() - 1;
@@ -142,7 +148,7 @@ impl App {
                 let edge = |outer: bool| match (last, outer) {
                     (0, _) => (SIDE - slot.symbol_width()) / 2.,
                     (_, true) => EDGE,
-                    (_, false) => GAP / 2.,
+                    (_, false) => gap / 2.,
                 };
                 self.header_slot(slot, (edge(at == 0), edge(at == last)), glass, cx)
             }));
@@ -167,6 +173,8 @@ impl App {
             Slot::Agents => ("thread-agents", self.local("Agents")),
             Slot::Diff => ("review-menu", self.local("Select diff")),
             Slot::FileMenu => ("file-actions", self.local("File actions")),
+            Slot::Terminal => ("thread-terminal", self.local("Terminal")),
+            Slot::TerminalOptions => ("terminal-options", self.local("Terminal options")),
         };
         let enabled = slot != Slot::Devin || self.operates_thread();
         let tint = if enabled { p.label() } else { p.tertiary };
@@ -201,6 +209,10 @@ impl App {
             Slot::Git => self.opens_popup(button, popup::Kind::Git, false, cx),
             Slot::Diff => self.opens_popup(button, popup::Kind::Review, false, cx),
             Slot::FileMenu => self.opens_popup(button, popup::Kind::FileActions, false, cx),
+            Slot::Terminal => self.opens_popup(button, popup::Kind::Terminal, false, cx),
+            Slot::TerminalOptions => {
+                self.opens_popup(button, popup::Kind::TerminalOptions, false, cx)
+            }
             Slot::Devin if !enabled => button,
             Slot::Devin => button.on_click(cx.listener(|app, _, _, cx| {
                 if let Some(cwd) = app.devin_folder().map(str::to_owned) {

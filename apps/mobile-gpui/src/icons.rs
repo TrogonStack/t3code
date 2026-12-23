@@ -422,6 +422,22 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "arrow.up.circle" => glyph!("arrow-up-circle"),
         "arrow.up.right.circle" => glyph!("arrow-up-right-circle"),
         "pencil.circle" => glyph!("pencil"),
+        "keyboard" => glyph!("keyboard"),
+        "keyboard.chevron.compact.down" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-18a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1zM6 7h.01M10 7h.01M14 7h.01M18 7h.01M8 11h8M9 19l3 2l3-2"/></svg>"#
+        }
+        "doc.on.clipboard" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5h-2a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-12a2 2 0 0 0-2-2h-2M11 3h2a2 2 0 0 1 2 2a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2a2 2 0 0 1 2-2z"/></svg>"#
+        }
+        "textformat.size" => glyph!("text-increase"),
+        "flask" => glyph!("flask"),
+        "wrench.and.screwdriver" => glyph!("tool"),
+        "checklist" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l1.5 1.5l2.5-2.5M4 12l1.5 1.5l2.5-2.5M4 18l1.5 1.5l2.5-2.5M12 6h8M12 12h8M12 18h8"/></svg>"#
+        }
+        "ladybug" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 9v-1a3 3 0 0 1 6 0v1M8 9h8a6 6 0 0 1 1 3v3a5 5 0 0 1-10 0v-3a6 6 0 0 1 1-3M3 13h4M17 13h4M12 20v-6M4 19l3.35-2M20 19l-3.35-2M4 7l3.75 2.4M20 7l-3.75 2.4"/></svg>"#
+        }
         "bolt.horizontal.circle" => {
             br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M6 13l5-3l2 4l5-3"/></svg>"#
         }

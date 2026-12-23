@@ -66,6 +66,7 @@ mod scheduled;
 mod servers;
 mod settings;
 mod swipe;
+mod terminal;
 mod thread_agents;
 mod thread_empty;
 mod thread_filters;
@@ -186,6 +187,8 @@ enum Screen {
     },
     /// On top of the open thread, which stays the current screen.
     Review,
+    /// On top of the open thread, like the review.
+    Terminal,
     /// A files page over the screen it was opened from. `App::screen` never holds it.
     Files(usize),
 }
@@ -261,6 +264,7 @@ pub struct App {
     conversation: conversation::State,
     open_thread: open_thread::State,
     review: review::State,
+    terminal: terminal::State,
     files: files::State,
     outgoing: outgoing::State,
     follow_up: messaging::FollowUp,
@@ -390,6 +394,7 @@ impl App {
             conversation: Default::default(),
             open_thread: Default::default(),
             review: Default::default(),
+            terminal: Default::default(),
             files: Default::default(),
             outgoing: Default::default(),
             follow_up: Default::default(),
@@ -459,6 +464,7 @@ impl App {
                 }
                 self.remember_open(owner);
                 self.refresh_stale_review(true, cx);
+                self.sync_terminal(cx);
             }
             #[cfg(any(target_os = "ios", test))]
             Update::SessionNotSaved => {
@@ -803,6 +809,7 @@ impl App {
             Update::ThreadAction(reply) => self.receive_thread_action(owner, reply, cx),
             Update::ThreadGit(news) => self.receive_thread_git(owner, news, cx),
             Update::GitRead(reply) => self.receive_git_read(owner, reply, cx),
+            Update::Terminals(news) => self.receive_terminals(owner, news, cx),
             Update::ThreadDeleted(id) => self.thread_deleted(owner, &id, cx),
             Update::ThreadFailed(id, message) => {
                 if matches!(&self.screen, Screen::Thread { owner: current, id: open, .. } if *current == owner && *open == id)
@@ -992,6 +999,7 @@ impl App {
         self.conversation.opened = None;
         self.open_thread.reopened();
         self.review.closed();
+        self.terminal.close();
         self.remember_open(owner);
         self.restore_reply(cx);
         self.return_voice();
@@ -1869,6 +1877,8 @@ mod tests {
                         settings_write: false,
                         providers_manage: false,
                         access_write: false,
+                        terminal_read: false,
+                        terminal_operate: false,
                         epoch: id,
                         files_read: false,
                         files_write: false,
@@ -2378,6 +2388,8 @@ mod tests {
                         settings_write: false,
                         providers_manage: false,
                         access_write: false,
+                        terminal_read: false,
+                        terminal_operate: false,
                         epoch: 5,
                         files_read: false,
                         files_write: false,
@@ -2528,6 +2540,8 @@ mod tests {
                     settings_write: false,
                     providers_manage: false,
                     access_write: false,
+                    terminal_read: false,
+                    terminal_operate: false,
                     epoch: 3,
                     files_read: false,
                     files_write: false,
@@ -2547,6 +2561,7 @@ mod tests {
                         tracks_folders: false,
                         tracked_folders: 0,
                         auto_selectable: true,
+                        scripts: Vec::new(),
                         id: "p".into(),
                         title: "Empty".into(),
                         root: "/fixture".into(),
@@ -2633,6 +2648,8 @@ mod tests {
                     settings_write: false,
                     providers_manage: false,
                     access_write: false,
+                    terminal_read: false,
+                    terminal_operate: false,
                     epoch: 1,
                     files_read: false,
                     files_write: false,
@@ -2711,6 +2728,8 @@ mod tests {
                     settings_write: false,
                     providers_manage: false,
                     access_write: false,
+                    terminal_read: false,
+                    terminal_operate: false,
                     epoch: 1,
                     files_read: false,
                     files_write: false,

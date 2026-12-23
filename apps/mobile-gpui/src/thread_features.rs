@@ -14,6 +14,8 @@ pub struct Features {
     pub streams_output: bool,
     /// The host names its folders the Windows way.
     pub windows: bool,
+    pub mac: bool,
+    pub scripts: crate::terminal_session::Scripts,
     pub base_directory: String,
     pub sources: Vec<Source>,
     /// Every address the environment reports for itself, loopback left out.
@@ -222,6 +224,8 @@ impl Features {
             pairing_codes: has("peerLinkPairingCodes"),
             streams_output: has("commandOutputStreaming"),
             windows: config["environment"]["platform"]["os"] == "windows",
+            mac: config["environment"]["platform"]["os"] == "darwin",
+            scripts: crate::terminal_session::Scripts::read(settings),
             base_directory: settings["addProjectBaseDirectory"]
                 .as_str()
                 .unwrap_or_default()

@@ -58,7 +58,7 @@ struct Place {
 }
 
 /// Why a page has nothing of its own to show.
-enum Notice {
+pub(super) enum Notice {
     Loading(&'static str),
     Unavailable(&'static str, String),
 }
@@ -141,7 +141,9 @@ impl App {
     }
 
     fn under_every_file(&self) -> Screen {
-        if self.reviewing() {
+        if self.terminal.is_open() {
+            Screen::Terminal
+        } else if self.reviewing() {
             Screen::Review
         } else {
             self.screen.clone()
@@ -331,7 +333,7 @@ impl App {
         })
     }
 
-    fn notice_view(&self, notice: Notice, cx: &Context<Self>) -> Div {
+    pub(super) fn notice_view(&self, notice: Notice, cx: &Context<Self>) -> Div {
         let p = self.settings.prefs.appearance.palette();
         let view = div()
             .size_full()
