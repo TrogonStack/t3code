@@ -55,6 +55,7 @@ mod notice;
 mod open_thread;
 mod outgoing;
 mod popup;
+mod previews;
 mod queue;
 mod queue_sheet;
 mod quotes;
@@ -266,6 +267,7 @@ pub struct App {
     review: review::State,
     terminal: terminal::State,
     files: files::State,
+    previews: previews::State,
     outgoing: outgoing::State,
     follow_up: messaging::FollowUp,
     transcript: Option<Vec<Entry>>,
@@ -396,6 +398,7 @@ impl App {
             review: Default::default(),
             terminal: Default::default(),
             files: Default::default(),
+            previews: Default::default(),
             outgoing: Default::default(),
             follow_up: Default::default(),
             transcript: None,
@@ -1313,6 +1316,7 @@ impl Render for App {
         }
         let size = self.settings.prefs.appearance.text_size();
         let font = self.settings.prefs.appearance.font();
+        self.previews_frame(cx);
         let screen = self.navigation_view(window, cx);
         let bottom = insets.safe_area.bottom.max(insets.ime.bottom);
         div()
@@ -1879,6 +1883,7 @@ mod tests {
                         access_write: false,
                         terminal_read: false,
                         terminal_operate: false,
+                        preview_operate: false,
                         epoch: id,
                         files_read: false,
                         files_write: false,
@@ -2390,6 +2395,7 @@ mod tests {
                         access_write: false,
                         terminal_read: false,
                         terminal_operate: false,
+                        preview_operate: false,
                         epoch: 5,
                         files_read: false,
                         files_write: false,
@@ -2542,6 +2548,7 @@ mod tests {
                     access_write: false,
                     terminal_read: false,
                     terminal_operate: false,
+                    preview_operate: false,
                     epoch: 3,
                     files_read: false,
                     files_write: false,
@@ -2650,6 +2657,7 @@ mod tests {
                     access_write: false,
                     terminal_read: false,
                     terminal_operate: false,
+                    preview_operate: false,
                     epoch: 1,
                     files_read: false,
                     files_write: false,
@@ -2730,6 +2738,7 @@ mod tests {
                     access_write: false,
                     terminal_read: false,
                     terminal_operate: false,
+                    preview_operate: false,
                     epoch: 1,
                     files_read: false,
                     files_write: false,

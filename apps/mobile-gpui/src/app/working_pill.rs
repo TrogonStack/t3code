@@ -328,7 +328,10 @@ impl App {
     }
 
     pub(super) fn has_pill(&self) -> bool {
-        self.queued() > 0 || self.pill_tally().is_some() || self.pill_state().is_some()
+        self.queued() > 0
+            || self.pill_tally().is_some()
+            || self.pill_state().is_some()
+            || self.has_previews()
     }
 
     /// The pill's own segments, in the order they read.
@@ -496,7 +499,10 @@ impl App {
             }
             None => {}
         }
-        if let Some((shown, spoken)) = self.pill_tally() {
+        let tally = self.pill_tally();
+        let alone = segments.is_empty() && tally.is_none() && self.queued() == 0;
+        segments.extend(self.preview_segment(alone, cx));
+        if let Some((shown, spoken)) = tally {
             let spoken = self
                 .local("Open agents, {agents}")
                 .replace("{agents}", &spoken);

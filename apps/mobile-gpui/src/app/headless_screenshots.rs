@@ -4,6 +4,7 @@ mod files;
 mod linked_threads;
 mod open_thread;
 mod panels;
+mod previews;
 mod review;
 mod terminal;
 mod thread_settings;
@@ -517,6 +518,7 @@ fn access(epoch: u64) -> Access {
         access_write: true,
         terminal_read: true,
         terminal_operate: true,
+        preview_operate: true,
         files_write: true,
     }
 }

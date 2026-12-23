@@ -41,6 +41,8 @@ pub(super) enum Target {
         language: String,
         source: String,
     },
+    /// A page of the environment's own localhost.
+    Local(String),
     /// What the user wrote, for a link that starts a new thread with it.
     Prompt(String),
 }
@@ -128,6 +130,7 @@ impl App {
                 .map_or_else(|| path.clone(), |place| place.shown().to_owned()),
             Target::Sent(_) | Target::Code { .. } | Target::Prompt(_) => String::new(),
             Target::Skill { label, .. } => label.clone(),
+            Target::Local(url) => url.clone(),
             Target::Picture { key, .. } => match Asset::read(key) {
                 Some(Asset::File(path)) => self.link_title(&Target::File(path, None)),
                 Some(Asset::Output { .. } | Asset::App { .. }) => String::new(),
@@ -156,6 +159,10 @@ impl App {
         match target {
             Target::Thread { .. } => vec![
                 item("open-thread", "Open thread"),
+                item("copy-link", "Copy link"),
+            ],
+            Target::Local(_) => vec![
+                item("open-on-device", "Open on this device"),
                 item("copy-link", "Copy link"),
             ],
             Target::Skill { path, .. } => vec![
@@ -298,6 +305,8 @@ impl App {
             }
         } else if let Some((path, line)) = transcript::linked_file(url) {
             Target::File(path, line)
+        } else if self.local_address(url).is_some() {
+            Target::Local(url.to_owned())
         } else {
             return false;
         };
@@ -357,6 +366,12 @@ impl App {
             ("copy-link", Target::Thread { environment, id }) => {
                 copy(self.hosted_link(environment.as_deref(), &id), cx);
             }
+            ("open-on-device", Target::Local(url)) => {
+                if let Some(url) = self.local_address(&url) {
+                    self.open_local(url, window, cx);
+                }
+            }
+            ("copy-link", Target::Local(url)) => copy(Some(url), cx),
             (
                 "open-skill",
                 Target::Skill {
@@ -506,6 +521,7 @@ impl App {
             | Target::Context { .. }
             | Target::Skill { .. }
             | Target::Code { .. }
+            | Target::Local(_)
             | Target::Prompt(_) => None,
         };
         if task == Task::Open {

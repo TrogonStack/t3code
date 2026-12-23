@@ -336,7 +336,7 @@ impl App {
         handoff.is_some_and(notices::Handoff::read_only)
     }
 
-    fn panel_target(&self) -> Option<(Owner, String)> {
+    pub(super) fn panel_target(&self) -> Option<(Owner, String)> {
         match &self.screen {
             Screen::Thread { owner, id, .. } => Some((*owner, id.clone())),
             _ => self.panels.about.clone(),
@@ -363,12 +363,12 @@ impl App {
             .is_some_and(|(owner, id)| self.waits_in(owner, &id))
     }
 
-    fn panel_env(&self) -> Option<&Environment> {
+    pub(super) fn panel_env(&self) -> Option<&Environment> {
         let (owner, _) = self.panel_target()?;
         self.environments.iter().find(|env| env.id == owner)
     }
 
-    fn panel_allows(&self, scope: impl Fn(&Access) -> bool) -> bool {
+    pub(super) fn panel_allows(&self, scope: impl Fn(&Access) -> bool) -> bool {
         self.panel_env().is_some_and(|env| {
             env.status == Status::Connected && env.access.read && scope(&env.access)
         })
@@ -449,7 +449,7 @@ impl App {
     }
 
     /// Field and network events arrive without the window some follow-up work needs.
-    fn in_window(
+    pub(super) fn in_window(
         cx: &mut Context<Self>,
         work: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {

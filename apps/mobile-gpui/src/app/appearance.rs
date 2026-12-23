@@ -6,6 +6,13 @@ use serde::{Deserialize, Serialize};
 pub(super) mod rows;
 
 const SF_MONO: &str = ".AppleSystemUIFontMonospaced";
+/// Regular, medium and bold.
+#[cfg(not(test))]
+pub(super) static DM_SANS: [&[u8]; 3] = [
+    include_bytes!("../../../mobile-nitro/src/assets/fonts/DMSans_400Regular.ttf"),
+    include_bytes!("../../../mobile-nitro/src/assets/fonts/DMSans_500Medium.ttf"),
+    include_bytes!("../../../mobile-nitro/src/assets/fonts/DMSans_700Bold.ttf"),
+];
 static HAS_SF_MONO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 pub(super) fn register_fonts(_cx: &mut Context<App>) {
@@ -19,15 +26,9 @@ pub(super) fn register_fonts(_cx: &mut Context<App>) {
     {
         use std::borrow::Cow;
         let _ = _cx.text_system().add_fonts(vec![
-            Cow::Borrowed(include_bytes!(
-                "../../../mobile-nitro/src/assets/fonts/DMSans_400Regular.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../mobile-nitro/src/assets/fonts/DMSans_500Medium.ttf"
-            )),
-            Cow::Borrowed(include_bytes!(
-                "../../../mobile-nitro/src/assets/fonts/DMSans_700Bold.ttf"
-            )),
+            Cow::Borrowed(DM_SANS[0]),
+            Cow::Borrowed(DM_SANS[1]),
+            Cow::Borrowed(DM_SANS[2]),
             Cow::Borrowed(include_bytes!(
                 "../../../mobile/assets/fonts/MesloLGS-NF-Regular.ttf"
             )),

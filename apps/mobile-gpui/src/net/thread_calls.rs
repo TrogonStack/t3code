@@ -42,6 +42,10 @@ macro_rules! methods {
             Reach,
             /// Asks the environment itself, over HTTP, for speech or what it can speak with.
             Voice,
+            /// A pass for one stream or picture the page itself fetches.
+            MediaTicket,
+            /// A way to the environment's localhost pages, open while its answers are received.
+            Tunnel,
             $($name,)+
         }
 
@@ -49,7 +53,7 @@ macro_rules! methods {
             fn request(self, rpc: &mut Session, payload: &Value) -> Result<(String, String), String> {
                 match self {
                     Self::Dispatch => rpc.request::<rpc::OrchestrationDispatchCommand>(payload),
-                    Self::PairingCode | Self::Reach | Self::Voice => Err(String::new()),
+                    Self::PairingCode | Self::Reach | Self::Voice | Self::MediaTicket | Self::Tunnel => Err(String::new()),
                     $(Self::$name => {
                         struct Call;
                         impl rpc::Method for Call {
@@ -65,7 +69,7 @@ macro_rules! methods {
 
             fn seconds(self) -> Option<u64> {
                 match self {
-                    Self::Dispatch | Self::PairingCode | Self::Reach | Self::Voice => Some(30),
+                    Self::Dispatch | Self::PairingCode | Self::Reach | Self::Voice | Self::MediaTicket | Self::Tunnel => Some(30),
                     $(Self::$name => (!$streaming).then_some($seconds),)+
                 }
             }
@@ -103,6 +107,14 @@ methods! {
     AppReadResource "mcpApps.readResource" false 120,
     AppUpdateContext "mcpApps.updateModelContext" false 60,
     CommandOutput "orchestration.subscribeCommandOutput" true 0,
+    PreviewEvents "subscribePreviewEvents" true 0,
+    PreviewList "preview.list" false 30,
+    PreviewAdjust "preview.adjust" false 30,
+    PreviewResize "preview.resize" false 30,
+    PreviewClose "preview.close" false 30,
+    DeviceState "subscribeDeviceState" true 0,
+    DeviceList "device.list" false 60,
+    DeviceShutdown "device.shutdown" false 60,
 }
 
 #[derive(Default)]
@@ -169,6 +181,19 @@ async fn reach(asked: Value) -> Answer {
     Ok(json!(answers.into_iter().flatten().next()))
 }
 
+async fn media_ticket(base: String, token: String) -> Answer {
+    let client = auth::http_client();
+    let minted = auth::issue_ws_ticket_for(&client, &base, &token, "media");
+    let failed = |message: String| Failure {
+        message,
+        ..Failure::default()
+    };
+    match tokio::time::timeout(Duration::from_secs(10), minted).await {
+        Ok(ticket) => ticket.map(Value::from).map_err(|e| failed(e.to_string())),
+        Err(late) => Err(failed(late.to_string())),
+    }
+}
+
 impl Calls {
     pub(super) fn new(base: &str, token: &str) -> Self {
         Self {
@@ -221,6 +246,25 @@ impl Calls {
                     let _ = tokio::fs::remove_file(path).await;
                 }
             });
+            return None;
+        }
+        if request.method == Method::MediaTicket {
+            let ticket = media_ticket(self.base.clone(), self.token.clone());
+            tokio::spawn(async move {
+                let _ = request.reply.try_send(ticket.await);
+            });
+            return None;
+        }
+        if request.method == Method::Tunnel {
+            let port = payload["port"]
+                .as_u64()
+                .and_then(|port| u16::try_from(port).ok());
+            tokio::spawn(tunnel::serve(
+                self.base.clone(),
+                self.token.clone(),
+                port.unwrap_or(0),
+                request.reply,
+            ));
             return None;
         }
         if request.method == Method::Dispatch && payload["commandId"].is_null() {

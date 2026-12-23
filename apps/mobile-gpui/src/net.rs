@@ -105,6 +105,7 @@ pub struct Access {
     pub access_write: bool,
     pub terminal_read: bool,
     pub terminal_operate: bool,
+    pub preview_operate: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -588,6 +589,13 @@ fn may_manage_providers(session: &Value) -> bool {
             && compose::may_operate(session))
 }
 
+fn may_operate_previews(session: &Value) -> bool {
+    compose::granted(session, "preview:operate")
+        || (session.get("permissions").is_none()
+            && session["auth"].get("serverUpdateScope").is_none()
+            && compose::may_operate(session))
+}
+
 async fn permissions(client: &reqwest::Client, base: &str, token: &str, epoch: u64) -> Access {
     let response = tokio::time::timeout(Duration::from_secs(6), async {
         client
@@ -614,6 +622,7 @@ async fn permissions(client: &reqwest::Client, base: &str, token: &str, epoch: u
         access_write: compose::granted(&session, "access:write"),
         terminal_read: compose::granted(&session, "terminal:read"),
         terminal_operate: compose::granted(&session, "terminal:operate"),
+        preview_operate: may_operate_previews(&session),
     }
 }
 
@@ -689,6 +698,7 @@ pub(crate) mod thread_detail;
 pub(crate) mod thread_git;
 mod thread_mode;
 mod thread_peers;
+mod tunnel;
 pub(crate) mod turns;
 pub(crate) mod uploads;
 mod usage_access;

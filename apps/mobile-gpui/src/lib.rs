@@ -55,6 +55,7 @@ mod model_catalog;
 mod net;
 mod outbox;
 mod phone;
+mod previews;
 mod provider_commands;
 mod provider_limits;
 mod pull_request_link;
