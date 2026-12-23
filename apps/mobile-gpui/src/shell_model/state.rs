@@ -303,6 +303,15 @@ pub(super) fn row(shell: &Shell, thread: &Value, child_request: Option<Ask>) -> 
         model: text(&thread["modelSelection"], "instanceId")
             .zip(text(&thread["modelSelection"], "model"))
             .map(|(instance, slug)| (instance.into(), slug.into())),
+        model_options: thread["modelSelection"]["options"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+        fresh: runtime.is_empty()
+            && ["latestRunId", "latestUserMessageAt"]
+                .iter()
+                .all(|key| thread[key].is_null()),
+        worktree: text(thread, "worktreePath").map(str::to_owned),
         runtime: text(thread, "runtimeMode").unwrap_or_default().into(),
         provider_history,
         branch: text(thread, "branch").map(str::to_owned),

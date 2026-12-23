@@ -475,7 +475,7 @@ impl App {
         self.draft.commands.items = items;
     }
 
-    fn catalog(&self) -> Option<&crate::provider_commands::Catalog> {
+    fn command_catalog(&self) -> Option<&crate::provider_commands::Catalog> {
         let (env, _) = self.composer_env()?;
         let model = self.chosen_model(env)?;
         let provider = env
@@ -530,7 +530,7 @@ impl App {
         if "model".contains(&query) {
             items.push(command("model", self.local("Switch model"), Pick::Models));
         }
-        let Some(catalog) = self.catalog() else {
+        let Some(catalog) = self.command_catalog() else {
             return items;
         };
         if trigger.range.start == 0 {
@@ -592,7 +592,7 @@ impl App {
     }
 
     fn skill_items(&self, query: &str) -> Vec<Item> {
-        let Some(catalog) = self.catalog() else {
+        let Some(catalog) = self.command_catalog() else {
             return vec![];
         };
         catalog
@@ -857,7 +857,7 @@ impl App {
             }
             Pick::Models => {
                 self.replace_trigger(&trigger.range, "", window, cx);
-                self.open_draft_menu(Menu::Models, window, cx);
+                self.open_thread_settings(window, cx);
                 return;
             }
             Pick::Fresh => {

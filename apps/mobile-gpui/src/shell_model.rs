@@ -35,6 +35,10 @@ pub struct ThreadRow {
     pub provider: String,
     /// The provider instance and model slug the next run uses.
     pub model: Option<(String, String)>,
+    pub model_options: Vec<Value>,
+    /// Nothing has run or been asked yet, so any provider can take the thread.
+    pub fresh: bool,
+    pub worktree: Option<String>,
     pub runtime: String,
     pub provider_history: Vec<String>,
     pub branch: Option<String>,
@@ -328,6 +332,10 @@ impl Shell {
     }
     pub fn has_project(&self, id: &str) -> bool {
         self.projects.contains_key(id)
+    }
+
+    pub fn project_of(&self, thread: &str) -> Option<&str> {
+        text(self.threads.get(thread)?, "projectId")
     }
 
     pub fn has_live_thread(&self, id: &str) -> bool {

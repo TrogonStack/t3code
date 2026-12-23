@@ -140,7 +140,11 @@ impl App {
             };
             self.notice(notice, cx, |app| app.send_error = None)
         });
-        fresh.into_iter().chain(error).collect()
+        fresh
+            .into_iter()
+            .chain(self.mode_notice(cx))
+            .chain(error)
+            .collect()
     }
 
     pub(super) fn subagent(&self) -> Option<&Subagent> {

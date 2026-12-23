@@ -72,6 +72,10 @@ pub enum Destination {
         compact: bool,
         files: uploads::Files,
         context: Vec<Value>,
+        /// Moves the thread to another model along with this message.
+        model: Option<compose::Model>,
+        /// Changes the thread's permission mode before this message starts a turn.
+        runtime: Option<String>,
         ticket: Option<Box<crate::outbox::Ticket>>,
     },
 }
@@ -155,6 +159,7 @@ pub enum Command {
     DraftUploads(uploads::Sync),
     Archive(archive::Request),
     Lifecycle(lifecycle::Request),
+    ModelSettings(model_settings::Request),
     Branches(branches::Request),
     DraftDefaults(branches::Defaults),
     DraftFolders(branches::Folders),
@@ -226,6 +231,7 @@ pub enum Update {
     Upload(uploads::Change),
     Archive(archive::Reply),
     Lifecycle(lifecycle::Reply),
+    ModelSettings(model_settings::Reply),
     Branches(branches::Reply),
     DraftDefaults(branches::ReadReply<branches::Defaults>),
     DraftFolders(branches::ReadReply<branches::Folders>),
@@ -298,6 +304,7 @@ impl Link {
                     Ok(Command::ThreadSetting{..}|Command::ProjectSetting{..}) => self.emit(Update::SettingSaved(false)).await,
                     Ok(Command::Archive(request)) => self.emit(Update::Archive(request.failed())).await,
                     Ok(Command::Lifecycle(request)) => self.emit(Update::Lifecycle(request.failed())).await,
+                    Ok(Command::ModelSettings(request)) => self.emit(Update::ModelSettings(request.failed())).await,
                     Ok(Command::Branches(request)) => self.emit(Update::Branches(request.failed())).await,
                     Ok(Command::DraftDefaults(request)) => self.emit(Update::DraftDefaults(branches::ReadReply::failed(request))).await,
                     Ok(Command::DraftFolders(request)) => self.emit(Update::DraftFolders(branches::ReadReply::failed(request))).await,
@@ -620,9 +627,11 @@ pub(crate) mod draft_files;
 pub(crate) mod favicons;
 pub(crate) mod inspect;
 pub(crate) mod lifecycle;
+pub(crate) mod model_settings;
 pub(crate) mod queue;
 pub(crate) mod requests;
 mod t3_tools;
+mod thread_mode;
 mod thread_peers;
 pub(crate) mod uploads;
 mod usage_access;
@@ -709,12 +718,14 @@ fn reset_status(value: &Value) -> Result<String, String> {
 struct Calls {
     control: Option<(String, Instant, Sender<bool>)>,
     peers: thread_peers::Queries,
+    thread_mode: thread_mode::Change,
     file_limit: u64,
     upload: uploads::Queue,
     edit_upload: uploads::Queue,
     edit_request: Option<queue::Request>,
     visits: HashMap<String, (Visit, Instant)>,
     models: Vec<compose::Model>,
+    catalog: crate::model_catalog::Catalog,
     project_search: bool,
     config: Option<(String, Instant)>,
     setting: Option<(String, Instant)>,
@@ -865,6 +876,10 @@ impl Calls {
         self.send_verified(session, shell, access, selected, (destination, text), None)
     }
 
+    fn offers(&self, project: &str, model: &compose::Model) -> bool {
+        self.models.iter().any(|offered| offered.same(model)) || self.catalog.offers(project, model)
+    }
+
     fn offers_links(&self, access: Access) -> bool {
         access.read
             && access.operate
@@ -880,10 +895,15 @@ impl Calls {
         shell: &Shell,
         access: Access,
         selected: Option<&str>,
-        (destination, text): (Destination, &str),
+        (mut destination, text): (Destination, &str),
         peers: Option<&std::collections::HashSet<String>>,
     ) -> Result<Vec<String>, String> {
-        if !access.operate || !access.read || self.write.is_some() || self.upload.sending() {
+        if !access.operate
+            || !access.read
+            || self.write.is_some()
+            || self.upload.sending()
+            || self.thread_mode.waits()
+        {
             return Err("Read-only".into());
         }
         let context = crate::composer_context::retained(text, destination.context());
@@ -898,6 +918,18 @@ impl Calls {
         }) {
             return Err("Attached thread unavailable".into());
         }
+        if let Destination::Reply { id, runtime, .. } = &mut destination
+            && let Some(mode) = runtime.take()
+        {
+            let thread = id.clone();
+            let frame = self.thread_mode.before_send(
+                session,
+                (&thread, &mode),
+                (destination, text),
+                peers.cloned(),
+            )?;
+            return Ok(vec![frame]);
+        }
         let queue = matches!(
             destination,
             Destination::Queue(_) | Destination::Reply { queue: true, .. }
@@ -911,7 +943,7 @@ impl Calls {
                 model,
                 options,
             } => {
-                if !shell.has_project(&project) || !self.models.contains(&model) {
+                if !shell.has_project(&project) || !self.offers(&project, &model) {
                     return Err("Choose an available project and model.".into());
                 }
                 if !self
@@ -953,14 +985,21 @@ impl Calls {
             Destination::Thread(ref id)
             | Destination::Queue(ref id)
             | Destination::Reply { ref id, .. } => {
-                let (files, ticket, fresh, compact) = match &destination {
+                let (files, model, ticket, fresh, compact) = match &destination {
                     Destination::Reply {
                         files,
+                        model,
                         ticket,
                         fresh,
                         compact,
                         ..
-                    } => (files.clone(), ticket.clone(), *fresh, *compact),
+                    } => (
+                        files.clone(),
+                        model.clone(),
+                        ticket.clone(),
+                        *fresh,
+                        *compact,
+                    ),
                     _ => Default::default(),
                 };
                 let running = shell
@@ -984,6 +1023,7 @@ impl Calls {
                             compact,
                             context,
                             text: text.to_owned(),
+                            model,
                             ticket,
                         },
                     ));
@@ -991,6 +1031,9 @@ impl Calls {
                 let mut plan = compose::reply(id, running, queue, text)?;
                 if fresh {
                     plan.payload["freshContext"] = json!(true);
+                }
+                if let Some(model) = model {
+                    plan.payload["modelSelection"] = model.selection();
                 }
                 crate::composer_context::bind(&mut plan.payload, context)?;
                 if let Some(ticket) = ticket {
@@ -1070,6 +1113,10 @@ impl Calls {
                 .ok()
                 .map(|v| Box::new(crate::environment_settings::Info::decode(v)));
             self.file_limit = info.as_ref().map_or(0, |i| i.file_limit);
+            self.catalog = info
+                .as_ref()
+                .map(|info| info.catalog.clone())
+                .unwrap_or_default();
             self.thread_controls = info
                 .as_ref()
                 .map(|info| info.threads.clone())
@@ -1122,6 +1169,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mut tasks = crate::scheduled::Calls::default();
     let mut archive = archive::Calls::default();
     let mut lifecycle = lifecycle::Calls::default();
+    let mut model_settings = model_settings::Calls::default();
     let mut branches = branches::Calls::default();
     let mut defaults = branches::Reads::<branches::Defaults>::default();
     let mut folders = branches::Reads::<branches::Folders>::default();
@@ -1218,6 +1266,12 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             if send {link.emit(Update::Sent(Err("Attached thread unavailable".into()))).await;}
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await{return Ended::Stop(error.to_string());}
                         }
+                        if let Some(id) = calls.thread_mode.expire(Instant::now()) {
+                            link.emit(Update::Sent(Err(thread_mode::FAILED.into()))).await;
+                            if let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
+                                return Ended::Stop(error.to_string());
+                            }
+                        }
                         for (id, _) in calls.visits.extract_if(|_, (_, until)| Instant::now() >= *until) {
                             if let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
                                 return Ended::Stop(error.to_string());
@@ -1254,6 +1308,10 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         }
                         if let Some((id,reply))=archive.expire(Instant::now()) {
                             link.emit(Update::Archive(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        while let Some((id,reply))=model_settings.expire(Instant::now()) {
+                            link.emit(Update::ModelSettings(reply)).await;
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
                         }
                         while let Some((id,reply))=lifecycle.expire(Instant::now()) {
@@ -1340,6 +1398,10 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
                             Err(reply) => link.emit(Update::Archive(reply)).await,
                         },
+                        Ok(Command::ModelSettings(request)) => match model_settings.start(&mut rpc, access, request) {
+                            Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
+                            Err(reply) => link.emit(Update::ModelSettings(*reply)).await,
+                        },
                         Ok(Command::Lifecycle(request)) => match lifecycle.start(&mut rpc, access, &shell, request) {
                             Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
                             Err(reply) => link.emit(Update::Lifecycle(reply)).await,
@@ -1408,7 +1470,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             }
                         }
                         Ok(Command::Queue(request)) => {
-                            if calls.edit_request.is_none() && calls.control.is_none() && calls.write.is_none() && !calls.upload.sending()
+                            if calls.edit_request.is_none() && calls.control.is_none() && calls.write.is_none() && !calls.upload.sending() && !calls.thread_mode.waits()
                                 && link.selected.as_ref()==Some(&request.thread)
                             {
                                 for frame in calls.begin_edit(request,&mut rpc){
@@ -1574,11 +1636,33 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                     }
                                     continue;
                                 }
+                                if let Some(waiting) = calls.thread_mode.receive(&event) {
+                                    let sent = waiting.ok_or_else(|| thread_mode::FAILED.to_owned()).and_then(|message| {
+                                        calls.send_verified(
+                                            &mut rpc,
+                                            &shell,
+                                            access,
+                                            link.selected.as_deref(),
+                                            (message.destination, &message.text),
+                                            message.peers.as_ref(),
+                                        )
+                                    });
+                                    match sent {
+                                        Ok(frames) => for frame in frames {
+                                            if let Err(error) = sink.send(Message::text(frame)).await {
+                                                return Ended::Stop(error.to_string());
+                                            }
+                                        },
+                                        Err(error) => link.emit(Update::Sent(Err(error))).await,
+                                    }
+                                    continue;
+                                }
                                 if icons.receive(&event) { continue; }
                                 if clipboard.receive(&event,base) {continue;}
                                 if calls.upload.receive(&event,base,link,access.epoch) || calls.edit_upload.receive(&event,base,link,access.epoch){continue;}
                                 if let Some(reply)=inspector.receive(&event,&shell){link.emit(Update::Inspect(reply)).await;continue;}
                                 if let Some(reply)=archive.receive(&event,&shell){link.emit(Update::Archive(reply)).await;continue;}
+                                if let Some(reply)=model_settings.receive(&event){link.emit(Update::ModelSettings(reply)).await;continue;}
                                 if let Some(reply)=lifecycle.receive(&event){link.emit(Update::Lifecycle(reply)).await;continue;}
                                 if let Some(reply)=branches.receive(&event,&shell){
                                     inspector.remember_refs(&reply);

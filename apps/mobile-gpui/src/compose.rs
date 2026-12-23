@@ -7,6 +7,23 @@ pub struct Model {
     pub instance_id: String,
     pub slug: String,
     pub label: String,
+    /// Choices such as reasoning effort, as the server keeps them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<Value>,
+}
+
+impl Model {
+    pub fn same(&self, other: &Self) -> bool {
+        self.instance_id == other.instance_id && self.slug == other.slug
+    }
+
+    pub fn selection(&self) -> Value {
+        let mut selection = json!({"instanceId": self.instance_id, "model": self.slug});
+        if !self.options.is_empty() {
+            selection["options"] = Value::Array(self.options.clone());
+        }
+        selection
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,7 +151,6 @@ pub fn models(config: &Value) -> Vec<Model> {
         let instance = &settings["providerInstances"][id];
         if provider["enabled"] != true
             || provider["installed"] == false
-            || provider["status"] != "ready"
             || provider["auth"]["status"] == "unauthenticated"
             || provider["availability"] == "unavailable"
             || instance["enabled"] == false
@@ -170,6 +186,7 @@ pub fn models(config: &Value) -> Vec<Model> {
                     instance_id: id.to_owned(),
                     slug: slug.to_owned(),
                     label: format!("{display} · {title}"),
+                    options: vec![],
                 },
             ));
         }
@@ -250,7 +267,7 @@ pub fn launch(
         "projectId": project_id,
         "title": title,
         "generateTitle": true,
-        "modelSelection": {"instanceId": model.instance_id, "model": model.slug},
+        "modelSelection": model.selection(),
         "runtimeMode": options.runtime,
         "interactionMode": "default",
         "workspaceStrategy": options.workspace()?,

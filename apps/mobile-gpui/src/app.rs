@@ -54,6 +54,7 @@ mod swipe;
 mod thread_empty;
 mod thread_filters;
 mod thread_header;
+mod thread_settings;
 mod tiles;
 mod transcript;
 mod usage_cards;
@@ -123,6 +124,21 @@ impl Environment {
             search_status: SearchStatus::Ready,
         }
     }
+
+    fn offers(&self, project: &str, model: &Model) -> bool {
+        offers(&self.models, self.info.as_deref(), project, model)
+    }
+}
+
+/// A model can exist only in one project's folder, so the general list is not the whole answer.
+fn offers(
+    models: &[Model],
+    info: Option<&crate::environment_settings::Info>,
+    project: &str,
+    model: &Model,
+) -> bool {
+    models.iter().any(|offered| offered.same(model))
+        || info.is_some_and(|info| info.catalog.offers(project, model))
 }
 
 #[derive(Clone, PartialEq)]
@@ -205,6 +221,7 @@ pub struct App {
     usage: usage_screen::State,
     queue: queue::Editor,
     popup: Option<popup::Popup>,
+    thread_settings: thread_settings::State,
     requests: requests::State,
     conversation: conversation::State,
     outgoing: outgoing::State,
@@ -322,6 +339,7 @@ impl App {
             usage: usage_screen::State::default(),
             queue: Default::default(),
             popup: None,
+            thread_settings: Default::default(),
             requests: Default::default(),
             conversation: Default::default(),
             outgoing: Default::default(),
@@ -417,13 +435,18 @@ impl App {
             Update::Queue(id, state) => {
                 if matches!(&self.screen, Screen::Thread {owner:current,id:open,..} if *current==owner && *open==id)
                 {
-                    self.queue.receive(state);
+                    if let Some(pick) = self.queue.receive(state) {
+                        self.stage_model(owner, id, pick, cx);
+                    }
+                    self.save_staged_model(cx);
+                    self.check_thread_settings();
                     self.sync_requests(cx);
                     self.follow_turn();
                 }
             }
             Update::Failed(message) => {
                 self.outgoing.disconnected(owner);
+                self.thread_settings.disconnected(owner);
                 if matches!(self.screen, Screen::Thread {owner:current,..} if current==owner) {
                     self.queue.disconnected();
                     self.requests.disconnected();
@@ -507,7 +530,9 @@ impl App {
                 self.resume_outbox(owner, cx);
                 self.remember_focused_project(cx);
                 self.refresh_command_menu(owner, cx);
+                self.models_changed(owner, cx);
             }
+            Update::ModelSettings(reply) => self.receive_model_settings(owner, reply, cx),
             Update::Upload(change) => {
                 if env.access.epoch != change.epoch
                     || !matches!(self.screen, Screen::New{owner:id,..} | Screen::Thread{owner:id,..} if id==owner)
@@ -628,6 +653,7 @@ impl App {
                 } else {
                     false
                 };
+                self.thread_settings.settle(owner, &rows);
                 env.projects = projects;
                 env.rows = rows;
                 self.list_dirty = true;
@@ -832,6 +858,7 @@ impl App {
         self.replies.retain(|(machine, _), _| *machine != owner);
         self.requests.forget(owner);
         self.outgoing.forget(owner);
+        self.thread_settings.forget(owner);
         self.forget_usage_environment(owner);
         if matches!(self.screen, Screen::Thread {owner: id,..} | Screen::New {owner: id,..} if id == owner)
         {
@@ -2429,10 +2456,16 @@ mod tests {
                         .map(|slug| Model {
                             instance_id: "provider".into(),
                             slug: slug.into(),
+                            options: vec![],
                             label: slug.into(),
                         })
                         .collect(),
-                    None,
+                    Some(Box::new(crate::environment_settings::Info::decode(
+                        &serde_json::json!({"providers":[{
+                            "instanceId":"provider","driver":"codex","enabled":true,"status":"ready",
+                            "models":[{"slug":"first","name":"first"},{"slug":"second","name":"second"}]
+                        }]}),
+                    ))),
                 ),
                 cx,
             );
@@ -2442,10 +2475,17 @@ mod tests {
         tap(cx, "new-thread");
         tap(cx, "project-1-p");
         tap(cx, "pick-model");
-        tap(cx, "model-1");
+        advance_motion(cx, 400);
+        tap(cx, "settings-model-second");
+        tap(cx, "settings-save");
+        advance_motion(cx, 400);
         tap(cx, "message-input");
         cx.simulate_input("hello");
         draw(cx);
+        assert!(
+            std::iter::from_fn(|| calls.try_recv().ok())
+                .all(|(_, command)| !matches!(command, Command::Send { .. }))
+        );
         tap(cx, "send");
         assert!(
             matches!(calls.try_recv(), Ok((1,Command::Send{epoch:3,destination:Destination::New{project,model,..},text})) if project=="p" && model.slug=="second" && text=="hello")

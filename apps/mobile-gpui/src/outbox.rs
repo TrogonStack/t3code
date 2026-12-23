@@ -56,6 +56,9 @@ pub struct Reply {
     #[serde(default)]
     pub compact: bool,
     pub created_ms: i64,
+    /// The permission mode chosen on this device with the message.
+    #[serde(default)]
+    pub runtime: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

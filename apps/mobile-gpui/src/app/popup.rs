@@ -1,5 +1,4 @@
 use super::draft::attachments::Source;
-use super::queue::Draft;
 use super::*;
 use crate::icons;
 use crate::net::queue::Action;
@@ -20,11 +19,12 @@ pub(super) enum Kind {
     Answer(String),
     Send,
     Queued(String),
-    QueueModel,
+    ModelFilters,
+    ModelProviders,
 }
 
 #[derive(Default)]
-struct Item {
+pub(super) struct Item {
     id: String,
     label: String,
     detail: Option<String>,
@@ -32,6 +32,44 @@ struct Item {
     danger: bool,
     selected: bool,
     disabled: bool,
+    /// Opens as a menu of its own.
+    children: Vec<Item>,
+}
+
+impl Item {
+    pub(super) fn choice(id: impl Into<String>, label: String, selected: bool) -> Self {
+        Self {
+            id: id.into(),
+            label,
+            selected,
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn menu(id: &str, label: String, children: Vec<Self>) -> Self {
+        Self {
+            children,
+            ..Self::choice(id, label, false)
+        }
+    }
+
+    fn offers(&self, id: &str) -> bool {
+        self.id == id && !self.disabled || self.children.iter().any(|item| item.offers(id))
+    }
+
+    #[cfg(all(target_os = "ios", not(test)))]
+    fn native(&self) -> serde_json::Value {
+        serde_json::json!({
+            "id": self.id,
+            "label": self.label,
+            "subtitle": self.detail,
+            "icon": self.icon,
+            "danger": self.danger,
+            "selected": self.selected,
+            "disabled": self.disabled,
+            "children": self.children.iter().map(Self::native).collect::<Vec<_>>(),
+        })
+    }
 }
 
 const WIDTH: f32 = 250.;
@@ -41,10 +79,16 @@ impl App {
     pub(super) fn covers_thread(&self) -> bool {
         self.queue.sheet.is_some()
             || self.media.context.is_some()
+            || self.thread_settings.sheet.is_some()
             || self.popup.as_ref().is_some_and(|popup| !popup.native)
     }
 
     fn popup_items(&self, kind: &Kind, cx: &Context<Self>) -> Vec<Item> {
+        match kind {
+            Kind::ModelFilters => return self.filter_items(),
+            Kind::ModelProviders => return self.provider_items(),
+            _ => {}
+        }
         if !matches!(self.screen, Screen::Thread { .. }) || self.pending.is_some() {
             return vec![];
         }
@@ -129,35 +173,7 @@ impl App {
                 });
                 items
             }
-            Kind::QueueModel => {
-                let Some((row, draft)) = self.queue.edited() else {
-                    return vec![];
-                };
-                let models = self.queue_models();
-                let mut items = vec![Item {
-                    id: "queue-select-model-0".into(),
-                    label: self.queued_model_label(row),
-                    selected: draft.model.is_none(),
-                    ..Default::default()
-                }];
-                items.extend(
-                    models
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, model)| {
-                            row.follows_thread
-                                || row.model["instanceId"] != model.instance_id
-                                || row.model["model"] != model.slug
-                        })
-                        .map(|(i, model)| Item {
-                            id: format!("queue-select-model-{}", i + 1),
-                            label: model.label.clone(),
-                            selected: draft.model.as_ref() == Some(model),
-                            ..Default::default()
-                        }),
-                );
-                items
-            }
+            Kind::ModelFilters | Kind::ModelProviders => vec![],
         }
     }
 
@@ -172,7 +188,11 @@ impl App {
         if items.is_empty() {
             return;
         }
-        let native = self.present_native(&items, anchor, window);
+        let heading = match kind {
+            Kind::ModelFilters => self.local("Model filters"),
+            _ => String::new(),
+        };
+        let native = self.present_native(&heading, &items, anchor, window);
         if !native {
             window.dismiss_virtual_keyboard();
             window.blur(cx);
@@ -186,31 +206,24 @@ impl App {
     }
 
     #[cfg(all(target_os = "ios", not(test)))]
-    fn present_native(&self, items: &[Item], anchor: Bounds<Pixels>, window: &Window) -> bool {
-        let rows: Vec<_> = items
-            .iter()
-            .map(|item| {
-                serde_json::json!({
-                    "id": item.id,
-                    "label": item.label,
-                    "subtitle": item.detail,
-                    "icon": item.icon,
-                    "danger": item.danger,
-                    "selected": item.selected,
-                    "disabled": item.disabled,
-                })
-            })
-            .collect();
+    fn present_native(
+        &self,
+        heading: &str,
+        items: &[Item],
+        anchor: Bounds<Pixels>,
+        window: &Window,
+    ) -> bool {
+        let rows: Vec<_> = items.iter().map(Item::native).collect();
         native_controls::present_menu(
             window,
             anchor,
             self.settings.prefs.appearance.is_light(),
-            serde_json::Value::from(rows).to_string(),
+            serde_json::json!({ "heading": heading, "rows": rows }).to_string(),
         )
     }
 
     #[cfg(any(not(target_os = "ios"), test))]
-    fn present_native(&self, _: &[Item], _: Bounds<Pixels>, _: &Window) -> bool {
+    fn present_native(&self, _: &str, _: &[Item], _: Bounds<Pixels>, _: &Window) -> bool {
         false
     }
 
@@ -229,7 +242,7 @@ impl App {
         if !self
             .popup_items(&popup.kind, cx)
             .iter()
-            .any(|item| item.id == id && !item.disabled)
+            .any(|item| item.offers(id))
         {
             return;
         }
@@ -257,15 +270,10 @@ impl App {
                     self.control_queue(Action::Remove(run), window, cx);
                 }
             },
-            Kind::QueueModel => {
-                let model = id
-                    .strip_prefix("queue-select-model-")
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .and_then(|n| self.queue_models().get(n.checked_sub(1)?).cloned());
-                if let Some(Draft { model: chosen, .. }) = &mut self.queue.edit {
-                    *chosen = model;
-                }
+            Kind::ModelFilters if id == "provider" => {
+                self.open_popup(Kind::ModelProviders, popup.anchor, window, cx)
             }
+            Kind::ModelFilters | Kind::ModelProviders => self.choose_filter(id, cx),
         }
     }
 

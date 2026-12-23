@@ -53,7 +53,9 @@ impl Editor {
             (state.held || state.continuation.is_some()) && !state.blocked && state.active.is_none()
         })
     }
-    pub(super) fn receive(&mut self, state: Arc<State>) {
+    /// Returns the model picked for a message that left the queue while it was edited.
+    pub(super) fn receive(&mut self, state: Arc<State>) -> Option<Model> {
+        let mut left = None;
         if self.edit.as_ref().is_some_and(|draft| {
             let id = &draft.id;
             let original = self
@@ -65,9 +67,14 @@ impl Editor {
                 .iter()
                 .any(|r| r.id == *id && r.editable && Some(r) == original)
         }) {
-            self.edit = None;
+            left = self
+                .edit
+                .take()
+                .filter(|draft| !state.rows.iter().any(|row| row.id == draft.id))
+                .and_then(|draft| draft.model);
         }
         self.state = Some(state);
+        left
     }
 }
 
@@ -103,24 +110,47 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let edits = matches!(action, Action::Edit(_));
+        let asked = self.request_queue(
+            action,
+            move |app, done, _| {
+                if !done {
+                    app.send_error = Some(
+                        app.local("Could not update the queue. Check the thread before retrying."),
+                    );
+                } else if edits {
+                    app.queue.edit = None;
+                }
+            },
+            cx,
+        );
+        if asked {
+            window.blur(cx);
+            window.dismiss_virtual_keyboard();
+            self.send_error = None;
+        }
+        cx.notify();
+    }
+
+    /// Returns whether the request went out. One runs at a time.
+    pub(super) fn request_queue(
+        &mut self,
+        action: Action,
+        done: impl FnOnce(&mut App, bool, &mut Context<App>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Screen::Thread { id, .. } = &self.screen else {
-            return;
+            return false;
         };
         let Ok((owner, epoch, _)) = self.destination(false) else {
-            return;
+            return false;
         };
         let Some(state) = self.queue.state.clone() else {
-            return;
+            return false;
         };
         if self.queue.pending || self.pending.is_some() {
-            return;
+            return false;
         }
-        let failure = if matches!(action, Action::Model(_) | Action::Runtime(_)) {
-            "Could not change the thread settings. Check the thread before retrying."
-        } else {
-            "Could not update the queue. Check the thread before retrying."
-        };
-        let edits = matches!(action, Action::Edit(_));
         let (reply, rx) = async_channel::bounded(1);
         let editor = self.input.entity_id();
         let request = Request {
@@ -136,31 +166,24 @@ impl App {
             .is_err()
         {
             self.send_error = Some(self.local("Environment offline"));
-        } else {
-            window.blur(cx);
-            window.dismiss_virtual_keyboard();
-            self.send_error = None;
-            self.queue.pending = true;
-            cx.spawn(async move |this, cx| {
-                let success = rx.recv().await == Ok(true);
-                let _ = this.update(cx, |app, cx| {
-                    if app.input.entity_id() != editor || !app.queue.pending {
-                        return;
-                    }
-                    app.queue.pending = false;
-                    if success {
-                        if edits {
-                            app.queue.edit = None;
-                        }
-                    } else {
-                        app.send_error = Some(app.local(failure));
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
+            return false;
         }
-        cx.notify();
+        self.queue.pending = true;
+        cx.spawn(async move |this, cx| {
+            let success = rx.recv().await == Ok(true);
+            let _ = this.update(cx, |app, cx| {
+                if app.input.entity_id() != editor || !app.queue.pending {
+                    return;
+                }
+                app.queue.pending = false;
+                done(app, success, cx);
+                app.save_staged_model(cx);
+                app.check_thread_settings();
+                cx.notify();
+            });
+        })
+        .detach();
+        true
     }
 
     pub(super) fn can_send_queued(&self, row: &Row) -> bool {
@@ -270,38 +293,11 @@ impl App {
         self.control_queue(Action::Edit(edit), window, cx);
     }
 
-    pub(super) fn queue_models(&self) -> &[Model] {
-        self.environments
-            .iter()
-            .find(|env| matches!(self.screen, Screen::Thread { owner, .. } if owner == env.id))
-            .map(|env| env.models.as_slice())
-            .unwrap_or_default()
-    }
-
     pub(super) fn queued_model(&self, row: &Row) -> Option<Model> {
         let instance = row.model["instanceId"].as_str()?;
         let slug = row.model["model"].as_str()?;
-        Some(
-            self.queue_models()
-                .iter()
-                .find(|m| m.instance_id == instance && m.slug == slug)
-                .cloned()
-                .unwrap_or_else(|| Model {
-                    label: slug.into(),
-                    instance_id: instance.into(),
-                    slug: slug.into(),
-                }),
-        )
-    }
-
-    pub(super) fn queued_model_label(&self, row: &Row) -> String {
-        let model = if row.follows_thread {
-            self.composer_env()
-                .and_then(|(env, _)| self.chosen_model(env))
-        } else {
-            self.queued_model(row)
-        };
-        model.map_or_else(|| self.local("Choose model"), |model| model.label)
+        let options = row.model["options"].as_array().cloned().unwrap_or_default();
+        Some(self.named_model(instance, slug, options))
     }
 
     pub(super) fn queue_edit_banner(&self, cx: &Context<Self>) -> Option<Div> {

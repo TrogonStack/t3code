@@ -31,6 +31,11 @@ void t3_complete_options(void *completion, const char *json) {
     for (NSDictionary *row in rows) {
         NSString *key = row[@"id"];
         NSString *symbol = [row[@"icon"] isKindOfClass:NSString.class] ? row[@"icon"] : nil;
+        NSArray *children = [row[@"children"] isKindOfClass:NSArray.class] ? row[@"children"] : nil;
+        if (children.count) {
+            [actions addObject:[UIMenu menuWithTitle:row[@"label"] children:[self actions:children slot:slot]]];
+            continue;
+        }
         UIAction *action = [UIAction actionWithTitle:row[@"label"]
             image:symbol ? [UIImage systemImageNamed:symbol] : nil identifier:nil
             handler:^(__unused UIAction *action) {
@@ -441,8 +446,9 @@ bool t3_present_menu(void *host, float x, float y, float w, float h, bool light,
     if (@available(iOS 17.4, *)) {
         UIView *view = (__bridge UIView *)host;
         NSData *data = [NSData dataWithBytes:json length:strlen(json)];
-        id rows = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if (![rows isKindOfClass:NSArray.class]) return false;
+        id menu = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![menu isKindOfClass:NSDictionary.class]) return false;
+        NSArray *rows = menu[@"rows"];
         T3PopupButton *old = objc_getAssociatedObject(view, &popupKey);
         old.presentation++;
         [old removeFromSuperview];
@@ -451,7 +457,7 @@ bool t3_present_menu(void *host, float x, float y, float w, float h, bool light,
         button.accessibilityElementsHidden = YES;
         objc_setAssociatedObject(view, &popupKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [view addSubview:button];
-        button.menu = [UIMenu menuWithTitle:@"" children:[button actions:rows slot:T3PopupSlot]];
+        button.menu = [UIMenu menuWithTitle:menu[@"heading"] children:[button actions:rows slot:T3PopupSlot]];
         button.showsMenuAsPrimaryAction = YES;
         dispatch_async(dispatch_get_main_queue(), ^{ [button performPrimaryAction]; });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{

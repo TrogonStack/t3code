@@ -43,6 +43,7 @@ mod dictation;
 mod environment_settings;
 mod icons;
 mod input;
+mod model_catalog;
 mod net;
 mod outbox;
 mod phone;

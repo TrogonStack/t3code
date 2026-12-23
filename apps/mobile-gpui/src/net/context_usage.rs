@@ -366,6 +366,8 @@ mod tests {
                 compact: true,
                 files: vec![],
                 context: vec![],
+                model: None,
+                runtime: None,
                 ticket: None,
             };
             let frames = calls

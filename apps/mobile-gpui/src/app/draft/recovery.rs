@@ -31,15 +31,8 @@ impl App {
             return;
         }
         self.input.update(cx, |input, cx| input.reset(&text, cx));
-        if let Some((env, _)) = self.draft_env()
-            && let Some(chosen) = model.and_then(|m| {
-                env.models
-                    .iter()
-                    .find(|candidate| {
-                        candidate.instance_id == m.instance_id && candidate.slug == m.slug
-                    })
-                    .cloned()
-            })
+        if let Some((env, project)) = self.draft_env()
+            && let Some(chosen) = model.filter(|m| env.offers(&project.id, m))
         {
             self.model = Some(chosen);
         }
@@ -366,11 +359,7 @@ impl App {
             let Some(model) = draft
                 .model
                 .as_ref()
-                .and_then(|saved| {
-                    env.models
-                        .iter()
-                        .find(|m| m.instance_id == saved.instance_id && m.slug == saved.slug)
-                })
+                .filter(|saved| offers(&env.models, env.info.as_deref(), &project.id, saved))
                 .cloned()
             else {
                 continue;
@@ -694,7 +683,7 @@ impl App {
             return;
         };
         self.send_error = None;
-        let Some((env, _)) = self.draft_env() else {
+        let Some((env, project)) = self.draft_env() else {
             return;
         };
         let owner = env.id;
@@ -710,11 +699,7 @@ impl App {
         let model = draft
             .model
             .as_ref()
-            .and_then(|model| {
-                env.models
-                    .iter()
-                    .find(|m| m.instance_id == model.instance_id && m.slug == model.slug)
-            })
+            .filter(|model| env.offers(&project.id, model))
             .cloned();
         self.input
             .update(cx, |field, cx| field.reset(&draft.text, cx));
@@ -850,6 +835,7 @@ mod tests {
         let model = Model {
             instance_id: "provider".into(),
             slug: "first".into(),
+            options: vec![],
             label: "First".into(),
         };
         let mut shell = Shell::default();

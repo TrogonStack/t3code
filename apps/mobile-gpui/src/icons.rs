@@ -363,6 +363,12 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "cube" => glyph!("box"),
         "arrow.up.right" => glyph!("arrow-up-right"),
         "xmark.circle.fill" => glyph!("circle-xfilled"),
+        "chevron.left" => glyph!("chevron-left"),
+        "eye.slash" => glyph!("eye-off"),
+        "star" => glyph!("star"),
+        "star.fill" => glyph!("star-filled"),
+        "line.3.horizontal.decrease" => glyph!("filter"),
+        "line.3.horizontal.decrease.circle.fill" => glyph!("filter-filled"),
         _ => glyph!("tool"),
     };
     symbol(name, size, false, color, fallback)
@@ -418,8 +424,6 @@ pub fn provider_sized(driver: &str, light: bool, size: f32) -> Div {
     }
     let icon = div().size(px(size)).flex_none();
     let image = match driver {
-        "codex" if light => mark!("codex-light.svg", Svg),
-        "codex" => mark!("codex-dark.svg", Svg),
         "claudeAgent" if light => mark!("claudeAgent-light.svg", Svg),
         "claudeAgent" => mark!("claudeAgent-dark.svg", Svg),
         "acpRegistry" if light => mark!("acpRegistry-light.svg", Svg),
@@ -441,13 +445,19 @@ pub fn provider_sized(driver: &str, light: bool, size: f32) -> Div {
         "muse" => mark!("muse-dark.svg", Svg),
         "fx" if light => mark!("fx-light.svg", Svg),
         "fx" => mark!("fx-dark.svg", Svg),
-        _ => return icon.child(Icon::Usage.render().size(px(size))),
+        // The original app falls back to OpenAI's mark for a driver it has no logo for.
+        _ if light => mark!("codex-light.svg", Svg),
+        _ => mark!("codex-dark.svg", Svg),
     };
     icon.child(img(image).size_full())
 }
 
 pub fn checkmark(color: u32) -> Div {
-    symbol("checkmark", 18., true, color, glyph!("check"))
+    check(18., color)
+}
+
+pub fn check(size: f32, color: u32) -> Div {
+    symbol("checkmark", size, true, color, glyph!("check"))
 }
 
 pub fn stop(size: f32, color: u32) -> Div {

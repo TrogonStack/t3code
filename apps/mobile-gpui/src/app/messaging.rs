@@ -204,7 +204,7 @@ impl App {
                 let model = self
                     .model
                     .as_ref()
-                    .filter(|m| e.models.contains(m))
+                    .filter(|m| e.offers(project, m))
                     .ok_or("Choose model")?;
                 if self.has_failed_upload() {
                     return Err("Retry or remove the failed attachment");
@@ -257,6 +257,11 @@ impl App {
         } else {
             queue
         };
+        if let Some(refusal) = self.model_refusal() {
+            self.send_error = Some(refusal);
+            cx.notify();
+            return;
+        }
         match self.route(queue) {
             Route::Live => self.deliver(queue, window, cx),
             Route::Outbox => self.hold_reply(queue, window, cx),
@@ -276,7 +281,9 @@ impl App {
             let context = self.reply_context(&text);
             let fresh = self.starts_fresh();
             let compact = self.compacts_first(&text);
-            if fresh || compact || !self.draft.attachments.is_empty() || !context.is_empty() {
+            let (model, runtime) = self.staged_choices(owner, id);
+            let chosen = fresh || compact || model.is_some() || runtime.is_some();
+            if chosen || !self.draft.attachments.is_empty() || !context.is_empty() {
                 if self.has_failed_upload() || self.composer_env().is_none() {
                     return;
                 }
@@ -287,6 +294,8 @@ impl App {
                     compact,
                     files: self.draft.attachments.clone(),
                     context,
+                    model,
+                    runtime,
                     ticket: None,
                 };
             }
@@ -344,6 +353,7 @@ impl App {
         let queue = self.settings.prefs.queue;
         bar = bar.children(self.queue_edit_banner(cx));
         bar = bar.children(self.composer_notices(cx));
+        bar = bar.children(self.model_notices(cx));
         bar.child(self.thread_editor(env, cx))
             .children(match self.route(queue) {
                 Route::Blocked(note) => Some(

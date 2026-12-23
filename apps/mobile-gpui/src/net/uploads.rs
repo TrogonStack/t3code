@@ -257,6 +257,7 @@ pub(super) enum Submission {
         compact: bool,
         text: String,
         context: Vec<Value>,
+        model: Option<compose::Model>,
         ticket: Option<Box<crate::outbox::Ticket>>,
     },
 }
@@ -487,6 +488,13 @@ impl Calls {
             && shell.message_running(&request.thread).is_some()
             && self.write.is_none()
             && self.control.is_none();
+        let edited = match &request.action {
+            queue::Action::Edit(edit) => edit.model.as_ref(),
+            _ => None,
+        };
+        let gone = edited.is_some_and(|model| {
+            !self.offers(shell.project_of(&request.thread).unwrap_or_default(), model)
+        });
         let queue = &mut self.edit_upload;
         if !valid
             || queue
@@ -520,12 +528,7 @@ impl Calls {
             answer.uploaded = uploaded();
         }
         if let queue::Action::Edit(edit) = &mut request.action {
-            if edit
-                .model
-                .as_ref()
-                .is_some_and(|model| !self.models.contains(model))
-                || validate(&edit.files, self.file_limit).is_err()
-            {
+            if gone || validate(&edit.files, self.file_limit).is_err() {
                 return queue.reconcile(vec![], None, rpc);
             }
             edit.uploaded = uploaded();
@@ -629,7 +632,7 @@ impl Calls {
             } => {
                 let project = plan.payload["projectId"].as_str().unwrap_or_default();
                 if !shell.has_project(project)
-                    || !self.models.contains(&model)
+                    || !self.offers(project, &model)
                     || !self
                         .thread_controls
                         .allows_launch(project, &model, &options)
@@ -651,6 +654,7 @@ impl Calls {
                 compact,
                 text,
                 context,
+                model,
                 ticket,
             } => {
                 // The turn can end or the user can leave while an upload is in flight.
@@ -659,6 +663,9 @@ impl Calls {
                     .filter(|_| ticket.is_some() || selected == Some(id.as_str()))
                     .ok_or("This thread is no longer available for messages.")?;
                 let mut plan = compose::reply(&id, running, queue, &text)?;
+                if let Some(model) = model {
+                    plan.payload["modelSelection"] = model.selection();
+                }
                 plan.payload["attachments"] = attachments;
                 if fresh {
                     plan.payload["freshContext"] = json!(true);
@@ -900,6 +907,8 @@ mod tests {
             fresh: false,
             compact: false,
             files: vec![file.clone()],
+            model: None,
+            runtime: None,
             ticket: None,
             context: vec![
                 json!({"kind":"thread","contextId":"ref","environmentId":env,"threadId":"other","version":1,"label":"Thread"}),

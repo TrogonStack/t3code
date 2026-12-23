@@ -380,6 +380,7 @@ mod tests {
         let model = Model {
             instance_id: "one".into(),
             slug: "model".into(),
+            options: vec![],
             label: "Model".into(),
         };
         let defaults = values.launch_options("other", &model);

@@ -1,5 +1,6 @@
 mod composer;
 mod feed;
+mod thread_settings;
 
 use super::tests::{TestServerFile, advance_motion, draw, tap};
 use super::*;
@@ -906,7 +907,7 @@ fn thread_short() {
         phone.shot("thread--short");
         phone.tap("pick-model");
         phone.shot("composer--thread-settings");
-        phone.tap("close-draft-menu");
+        phone.tap("settings-cancel");
         phone.tap("message-input");
         phone.type_text("Compare the relay path with the direct path on both machines, then write down which one we should use by default and why.");
         phone.shot("composer--two-row");
@@ -1151,8 +1152,10 @@ fn new_thread() {
             }),
         );
         phone.shot("new-thread--ready");
+        phone.tap("pick-model");
+        phone.shot("new-thread--models");
+        phone.tap("settings-cancel");
         for (button, name) in [
-            ("pick-model", "models"),
             ("draft-project", "projects"),
             ("draft-branch", "branches"),
             ("draft-options", "options"),
