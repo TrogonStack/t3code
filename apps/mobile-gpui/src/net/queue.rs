@@ -19,6 +19,8 @@ pub struct State {
     pub requests: Requests,
     /// Set when the provider runs the thread on its own, so it takes no messages.
     pub subagent: Option<Subagent>,
+    /// Set while nothing runs or waits in the thread.
+    pub resting: Option<context_usage::Resting>,
 }
 
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -69,10 +71,11 @@ pub(super) struct Projection {
     stopping: HashMap<String, bool>,
     subagent: Option<Subagent>,
     roots: Vec<(String, RootTurn)>,
+    usage: context_usage::Ledger,
     state: Option<Arc<State>>,
 }
 
-fn array<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+pub(super) fn array<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     v[key].as_array().into_iter().flatten()
 }
 
@@ -241,6 +244,7 @@ impl Projection {
                     .as_str()
                     .map(String::from);
                 let thread = &p["thread"];
+                self.usage = context_usage::Ledger::open(p);
                 self.subagent = compose::is_provider_subagent(thread).then(|| {
                     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
                     Subagent {
@@ -263,6 +267,7 @@ impl Projection {
                 ] {
                     for v in array(p, field) {
                         self.insert(event, v);
+                        self.usage.observe(event, v);
                     }
                 }
                 for row in array(p, "visibleTurnItems") {
@@ -272,7 +277,9 @@ impl Projection {
                     if !external || row["visibility"] == "local" {
                         self.insert("turn-item.updated", &row["item"]);
                     }
+                    self.usage.observe("turn-item.updated", &row["item"]);
                 }
+                self.usage.activate(thread);
                 let pending = &self.pending;
                 self.asked
                     .retain(|id, _| pending.iter().any(|request| request["id"] == id.as_str()));
@@ -294,7 +301,9 @@ impl Projection {
                 }
                 self.sequence = Some(sequence);
                 let e = &frame["event"];
-                if !self.insert(e["type"].as_str()?, &e["payload"]) {
+                let kind = e["type"].as_str()?;
+                let used = self.usage.observe(kind, &e["payload"]);
+                if !self.insert(kind, &e["payload"]) && !used {
                     return None;
                 }
             }
@@ -419,6 +428,9 @@ impl Projection {
                 state.continuation = run["id"].as_str().map(String::from);
                 state.blocked = !self.pending.is_empty();
             }
+        }
+        if self.runs.is_empty() && self.pending.is_empty() {
+            state.resting = self.usage.resting();
         }
         state
     }

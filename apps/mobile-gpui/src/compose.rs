@@ -289,6 +289,28 @@ pub fn reply(thread_id: &str, running: bool, queue: bool, text: &str) -> Result<
     })
 }
 
+/// Queues the reply behind a compaction, and returns the compaction to send before it.
+pub fn compact_first(reply: &mut Value) -> Value {
+    let derived = |id: &Value| format!("{}:compact", id.as_str().unwrap_or_default());
+    let compaction = json!({
+        "type": "message.dispatch",
+        "commandId": derived(&reply["commandId"]),
+        "createdBy": "user",
+        "creationSource": "mobile",
+        "threadId": reply["threadId"],
+        "messageId": derived(&reply["messageId"]),
+        "text": "/compact",
+        "attachments": [],
+        "idleCompaction": "onReturn",
+        "dispatchMode": {"type": "queue_after_active"},
+    });
+    if let Some(reply) = reply.as_object_mut() {
+        reply.remove("deliveryIntent");
+    }
+    reply["dispatchMode"] = json!({"type": "queue_after_active"});
+    compaction
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

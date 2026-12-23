@@ -560,6 +560,7 @@ impl App {
                             self.start_at_top();
                         } else {
                             self.keep_session();
+                            self.keep_history(false);
                             self.reset_input(cx);
                             self.prepare_next_reply();
                         }

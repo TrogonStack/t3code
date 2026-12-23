@@ -38,6 +38,10 @@ pub struct Provider {
     pub offer: crate::provider_commands::Offer,
     pub models: Vec<ModelNote>,
     pub badge: Option<ProviderBadge>,
+    /// Instances with the same one can take over each other's conversations.
+    pub continuation: Option<String>,
+    /// Compacts a conversation left idle before it goes on.
+    pub compacts_idle: bool,
 }
 
 /// What sets a model apart beyond its name.
@@ -50,6 +54,14 @@ pub struct ModelNote {
 pub struct ProviderBadge {
     pub initials: String,
     pub colors: Option<(u32, u32)>,
+}
+
+fn idle_compaction<'a>(settings: &'a Value, instance: &str) -> Option<&'a str> {
+    settings["providerInstances"][instance]["config"]["idleCompaction"]
+        .as_str()
+        .filter(|mode| *mode != "default")
+        .or_else(|| settings["idleCompaction"].as_str())
+        .or_else(|| settings["compactIdleThreads"].as_str())
 }
 
 fn display_name(instance: &str, driver: &str, supplied: Option<&str>) -> String {
@@ -253,6 +265,11 @@ impl Info {
                             })
                         })
                         .collect(),
+                    continuation: text(&p["continuation"]["groupKey"]).map(str::to_owned),
+                    compacts_idle: idle_compaction(&config["settings"], instance) != Some("off")
+                        && p["slashCommands"].as_array().is_some_and(|commands| {
+                            commands.iter().any(|command| command["name"] == "compact")
+                        }),
                     asks_usage: p["enabled"] == true && instance_settings["usageAccess"].is_null(),
                 })
             })

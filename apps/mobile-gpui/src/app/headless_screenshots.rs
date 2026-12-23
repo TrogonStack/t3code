@@ -339,6 +339,7 @@ fn config() -> Value {
             {"instanceId":"claude","driver":"claudeAgent","displayName":"Claude","enabled":true,"installed":true,
              "status":"ready","auth":{"status":"authenticated"},"installedVersion":"2.1.0",
              "versionAdvisory":{"status":"behind_latest","latestVersion":"2.1.4"},
+             "slashCommands":[{"name":"compact","description":"Summarize the conversation to free context"}],
              "models":models(&[("claude-opus-5-5","Opus 5.5"),("claude-sonnet-5-5","Sonnet 5.5")])},
             {"instanceId":"cursor","driver":"cursor","displayName":"Cursor","enabled":true,"installed":false,"models":[]},
             {"instanceId":"opencode","driver":"opencode","displayName":"OpenCode","enabled":false,"installed":true,"models":[]}

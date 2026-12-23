@@ -275,7 +275,8 @@ impl App {
         if let Destination::Thread(id) | Destination::Queue(id) = &destination {
             let context = self.reply_context(&text);
             let fresh = self.starts_fresh();
-            if fresh || !self.draft.attachments.is_empty() || !context.is_empty() {
+            let compact = self.compacts_first(&text);
+            if fresh || compact || !self.draft.attachments.is_empty() || !context.is_empty() {
                 if self.has_failed_upload() || self.composer_env().is_none() {
                     return;
                 }
@@ -283,6 +284,7 @@ impl App {
                     id: id.clone(),
                     queue,
                     fresh,
+                    compact,
                     files: self.draft.attachments.clone(),
                     context,
                     ticket: None,

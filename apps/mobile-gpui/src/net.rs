@@ -69,6 +69,7 @@ pub enum Destination {
         id: String,
         queue: bool,
         fresh: bool,
+        compact: bool,
         files: uploads::Files,
         context: Vec<Value>,
         ticket: Option<Box<crate::outbox::Ticket>>,
@@ -569,7 +570,30 @@ async fn permissions(client: &reqwest::Client, base: &str, token: &str, epoch: u
 struct Write {
     request_id: String,
     launched: Option<String>,
+    held: Option<Held>,
     deadline: Instant,
+}
+
+/// A reply that waits for the server to take the compaction before it.
+struct Held {
+    compaction: String,
+    frame: String,
+}
+
+fn request_reply(
+    rpc: &mut Session,
+    payload: &mut Value,
+    compact: bool,
+) -> Result<((String, String), Option<Held>), String> {
+    let first = compact
+        .then(|| compose::compact_first(payload))
+        .map(|compaction| rpc.request::<rpc::OrchestrationDispatchCommand>(&compaction))
+        .transpose()?;
+    let (id, frame) = rpc.request::<rpc::OrchestrationDispatchCommand>(payload)?;
+    Ok(match first {
+        Some((compaction, first)) => ((id, first), Some(Held { compaction, frame })),
+        None => ((id, frame), None),
+    })
 }
 
 impl Write {
@@ -591,6 +615,7 @@ pub(crate) mod archive;
 pub(crate) mod branches;
 pub(crate) mod composer_search;
 pub(crate) mod context_file;
+pub(crate) mod context_usage;
 pub(crate) mod draft_files;
 pub(crate) mod favicons;
 pub(crate) mod inspect;
@@ -776,6 +801,13 @@ impl Calls {
         Some(frame)
     }
 
+    fn after_compaction(&mut self, id: &str) -> Option<String> {
+        let write = self.write.as_mut()?;
+        let held = write.held.take_if(|held| held.compaction == id)?;
+        write.deadline = Instant::now() + Duration::from_secs(30);
+        Some(held.frame)
+    }
+
     fn saves_usage(&self, id: &str, value: &Value) -> bool {
         self.usage.as_ref().is_some_and(|call| {
             call.request_id == id && matches!(call.query, UsageQuery::Summary { hourly: false, .. })
@@ -870,6 +902,7 @@ impl Calls {
             destination,
             Destination::Queue(_) | Destination::Reply { queue: true, .. }
         );
+        let mut held = None;
         let ((request_id, frame), launched) = match destination {
             Destination::New {
                 ticket,
@@ -920,13 +953,14 @@ impl Calls {
             Destination::Thread(ref id)
             | Destination::Queue(ref id)
             | Destination::Reply { ref id, .. } => {
-                let (files, ticket, fresh) = match &destination {
+                let (files, ticket, fresh, compact) = match &destination {
                     Destination::Reply {
                         files,
                         ticket,
                         fresh,
+                        compact,
                         ..
-                    } => (files.clone(), ticket.clone(), *fresh),
+                    } => (files.clone(), ticket.clone(), *fresh, *compact),
                     _ => Default::default(),
                 };
                 let running = shell
@@ -947,6 +981,7 @@ impl Calls {
                             id: id.clone(),
                             queue,
                             fresh,
+                            compact,
                             context,
                             text: text.to_owned(),
                             ticket,
@@ -961,15 +996,15 @@ impl Calls {
                 if let Some(ticket) = ticket {
                     ticket.dispatch(&mut plan)?;
                 }
-                (
-                    session.request::<rpc::OrchestrationDispatchCommand>(&plan.payload)?,
-                    None,
-                )
+                let (request, waiting) = request_reply(session, &mut plan.payload, compact)?;
+                held = waiting;
+                (request, None)
             }
         };
         self.write = Some(Write {
             request_id,
             launched,
+            held,
             deadline: Instant::now() + Duration::from_secs(30),
         });
         Ok(vec![frame])
@@ -1054,11 +1089,13 @@ impl Calls {
                     .and_then(search::Results::decode),
             ));
         }
-        if self
-            .write
-            .as_ref()
-            .is_some_and(|write| write.request_id == id)
-        {
+        if self.write.as_ref().is_some_and(|write| {
+            write.request_id == id
+                || write
+                    .held
+                    .as_ref()
+                    .is_some_and(|held| held.compaction == id)
+        }) {
             let write = self.write.take()?;
             return Some(match result {
                 Ok(value) => write.finish(value),
@@ -1569,6 +1606,13 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                 }
                                 if let Event::Done { request_id, .. } | Event::Failed { request_id, .. } = &event
                                     && let Some(frame) = calls.after_rates(&mut rpc, request_id) {
+                                    if let Err(error) = sink.send(Message::text(frame)).await {
+                                        return Ended::Stop(error.to_string());
+                                    }
+                                    continue;
+                                }
+                                if let Event::Done { request_id, .. } = &event
+                                    && let Some(frame) = calls.after_compaction(request_id) {
                                     if let Err(error) = sink.send(Message::text(frame)).await {
                                         return Ended::Stop(error.to_string());
                                     }
