@@ -145,6 +145,15 @@ impl App {
             .unwrap_or(label)
             .replace("{count}", &count.to_string())
     }
+    pub(in crate::app) fn local_number(&self, number: u64) -> String {
+        let lang = self.settings.prefs.language.as_str();
+        let lang = if lang.is_empty() {
+            crate::phone::language()
+        } else {
+            lang
+        };
+        grouped(number, lang)
+    }
     fn pref(
         &self,
         row: Stateful<Div>,
@@ -518,6 +527,27 @@ fn plural_category(lang: &str, n: i64) -> &'static str {
 }
 
 include!(concat!(env!("OUT_DIR"), "/settings_labels.rs"));
+
+/// Writes a whole number with the thousands apart, as `Intl.NumberFormat` does.
+fn grouped(number: u64, lang: &str) -> String {
+    let digits = number.to_string();
+    let mark = match lang {
+        "es" | "de" | "pt-BR" => ".",
+        "fr" => "\u{202f}",
+        "ru" | "pl" | "sv" => "\u{a0}",
+        _ => ",",
+    };
+    if digits.len() == 4 && matches!(lang, "es" | "pl") {
+        return digits;
+    }
+    let (first, rest) = digits.split_at((digits.len() - 1) % 3 + 1);
+    let mut out = first.to_owned();
+    for group in rest.as_bytes().chunks(3) {
+        out.push_str(mark);
+        out.extend(group.iter().map(|digit| char::from(*digit)));
+    }
+    out
+}
 
 #[cfg(test)]
 mod project_tests {

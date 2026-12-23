@@ -25,6 +25,7 @@ pub(super) enum Kind {
     GitBranches,
     PullRequests,
     Files,
+    Comment,
 }
 
 impl Kind {
@@ -32,7 +33,11 @@ impl Kind {
     fn detent(self) -> f32 {
         match self {
             Self::Agents | Self::Goal => 0.498,
-            Self::GitConfirm | Self::GitOverview | Self::GitBranches | Self::PullRequests => 0.548,
+            Self::GitConfirm
+            | Self::GitOverview
+            | Self::GitBranches
+            | Self::PullRequests
+            | Self::Comment => 0.548,
             Self::GitCommit => 0.798,
             Self::Files => 0.602,
         }
@@ -257,6 +262,7 @@ impl App {
         self.open_thread.sheet = below.map(|below| *below);
         if self.open_thread.sheet.is_none() {
             self.open_thread.git.target = None;
+            self.review.comment = None;
         }
         self.follow_git();
     }
@@ -381,6 +387,7 @@ impl App {
                 "Linked merge requests",
                 "Linked change requests",
             ])),
+            Kind::Comment => self.local("Add Comment"),
             Kind::GitOverview | Kind::GitCommit | Kind::Files => String::new(),
         })
     }
@@ -402,8 +409,13 @@ impl App {
         } else {
             f32::from(window.insets().ime.bottom)
         };
+        // The comment sheet grows behind the keyboard, the others move above it.
+        let (behind, keyboard) = match kind {
+            Kind::Comment => ((keyboard - INSET).max(0.), 0.),
+            _ => (0., keyboard),
+        };
         let room = f32::from(view.height - safe.top);
-        let height = (room * kind.detent() - INSET)
+        let height = (room * kind.detent() - INSET + behind)
             .min(room - keyboard - INSET)
             .max(200.);
         let drop = sheet.hidden(now) * (height + INSET + keyboard) + sheet.pull;
@@ -456,10 +468,12 @@ impl App {
             Kind::GitBranches => self.branches_body(cx).into_any_element(),
             Kind::PullRequests => self.requests_body(cx).into_any_element(),
             Kind::Files => self.files_body(below, cx),
+            Kind::Comment if behind > 0. => self.comment_body(behind + 7., window, cx),
+            Kind::Comment => self.comment_body(below.into(), window, cx),
         };
         let body: Stateful<Div> = div().id("thread-sheet-body").flex_1().min_h_0();
         let body = body
-            .when(kind != Kind::Files, |d| {
+            .when(!matches!(kind, Kind::Files | Kind::Comment), |d| {
                 d.overflow_y_scroll()
                     .restrict_scroll_to_axis()
                     .track_scroll(&sheet.scroll)

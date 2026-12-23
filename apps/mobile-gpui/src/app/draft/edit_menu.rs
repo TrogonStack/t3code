@@ -241,6 +241,78 @@ impl App {
         cx.notify();
     }
 
+    /// The system's edit menu for the comment sheet's field.
+    pub(in crate::app) fn show_comment_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(comment) = &self.review.comment else {
+            return;
+        };
+        let field = comment.field.clone();
+        field.update(cx, |field, cx| field.select_word_at(position, window, cx));
+        #[cfg(all(target_os = "ios", not(test)))]
+        self.present_comment_edits(field, position, window, cx);
+    }
+
+    #[cfg(all(target_os = "ios", not(test)))]
+    fn present_comment_edits(
+        &mut self,
+        field: Entity<TextInput>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (text, selection) = (field.read(cx).text(), field.read(cx).selection());
+        let mut edits = vec![];
+        if !selection.is_empty() {
+            edits.extend([Edit::Cut, Edit::Copy]);
+        }
+        edits.push(Edit::Paste);
+        if selection.len() < text.len() {
+            edits.push(Edit::SelectAll);
+        }
+        let labels: Vec<_> = edits.iter().map(|e| self.local(e.label().1)).collect();
+        let Some(rx) = native_menu(window, position, &labels) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(index) = rx.recv().await else {
+                return;
+            };
+            let Some(&edit) = edits.get(index) else {
+                return;
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                let open = app.review.comment.as_ref();
+                if open.is_none_or(|open| open.field != field)
+                    || field.read(cx).selection() != selection
+                    || field.read(cx).text() != text
+                {
+                    return;
+                }
+                match edit {
+                    Edit::Copy | Edit::Cut => {
+                        let copied = text.get(selection).map(|text| app.copy_draft_text(text));
+                        if copied.is_some_and(|copied| copied.is_ok()) && edit == Edit::Cut {
+                            field.update(cx, |field, cx| {
+                                field.replace_text_in_range(None, "", window, cx)
+                            });
+                        }
+                    }
+                    Edit::SelectAll => {
+                        field.update(cx, |field, cx| field.select_all(window, cx));
+                        app.present_comment_edits(field, position, window, cx);
+                    }
+                    _ => app.pick_comment_files(attachments::Source::Paste, window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn edit_menu(&self, cx: &Context<Self>) -> Div {
         let p = self.settings.prefs.appearance.palette();
         let mut actions = row().id("edit-actions").min_w_0().overflow_x_scroll();

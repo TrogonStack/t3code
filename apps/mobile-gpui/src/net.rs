@@ -178,6 +178,7 @@ pub enum Command {
     ThreadCall(Box<thread_calls::Request>),
     Feed(Box<feed::Request>),
     Media(String, media::Request),
+    Review(Box<review::Request>),
     ThreadPeers {
         epoch: u64,
         reply: Sender<std::collections::HashSet<String>>,
@@ -315,6 +316,7 @@ impl Link {
                     Ok(Command::Connect(_) | Command::Disconnect) => return Some(Ended::Closed),
                     Ok(Command::ContextFile(_)|Command::Feed(_)|Command::Media(..))=>{},
                     Ok(Command::ThreadPeers { .. } | Command::Queue(_) | Command::ComposerSearch(_) | Command::ThreadCall(_))=>{},
+                    Ok(Command::Review(request)) => request.failed(review::OFFLINE),
                     Ok(Command::Send {..}) => self.emit(Update::Sent(Err("Connection lost. Check the thread before retrying.".into()))).await,
                     Ok(Command::DraftUploads(_) | Command::GitWatch(_) | Command::Visit(_) | Command::Favicon(_) | Command::Scheduled(_) | Command::RefreshEnvironment {..} | Command::Search {..} | Command::Usage {..} | Command::Limits {..}) => {}
                     Ok(Command::ThreadSetting{..}|Command::ProjectSetting{..}) => self.emit(Update::SettingSaved(false)).await,
@@ -669,6 +671,7 @@ pub(crate) mod model_settings;
 pub(crate) mod notices;
 pub(crate) mod queue;
 pub(crate) mod requests;
+pub(crate) mod review;
 pub(crate) mod subagents;
 mod t3_tools;
 pub(crate) mod thread_actions;
@@ -677,6 +680,7 @@ pub(crate) mod thread_detail;
 pub(crate) mod thread_git;
 mod thread_mode;
 mod thread_peers;
+pub(crate) mod turns;
 pub(crate) mod uploads;
 mod usage_access;
 mod usage_report;
@@ -1225,6 +1229,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mut draft_files = draft_files::Calls::default();
     let mut composer = composer_search::Calls::default();
     let mut inspector = inspect::Calls::new(base);
+    let mut reviews = review::Calls::default();
     let mut icons = favicons::Calls::new(base);
     let mut clipboard = context_file::Calls::default();
     let mut thread_calls = thread_calls::Calls::new(base, token);
@@ -1415,6 +1420,9 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             link.emit(Update::Inspect(reply)).await;
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
                         }
+                        for id in reviews.expire(Instant::now()) {
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
                         while let Some((id,reply))=draft_files.expire(Instant::now()) {
                             link.emit(Update::DraftFiles(reply)).await;
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
@@ -1468,6 +1476,9 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         }
                         Ok(Command::Feed(request)) => {
                             if let Some(frame)=feed.start(&mut rpc,access,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
+                        }
+                        Ok(Command::Review(request)) => {
+                            if let Some(frame)=reviews.start(&mut rpc,access,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
                         }
                         Ok(Command::ThreadPeers{epoch,reply}) => {
                             if access.epoch==epoch && calls.offers_links(access)
@@ -1764,6 +1775,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                 if icons.receive(&event) || thread_calls.receive(&event) || notices.receive(&event) { continue; }
                                 if clipboard.receive(&event,base) || feed.receive(&event) {continue;}
                                 if calls.upload.receive(&event,base,link,access.epoch) || calls.edit_upload.receive(&event,base,link,access.epoch){continue;}
+                                if reviews.receive(&event){continue;}
                                 if let Some(reply)=inspector.receive(&event,&shell){link.emit(Update::Inspect(reply)).await;continue;}
                                 if let Some(reply)=archive.receive(&event,&shell){link.emit(Update::Archive(reply)).await;continue;}
                                 if let Some(reply)=model_settings.receive(&event){link.emit(Update::ModelSettings(reply)).await;continue;}

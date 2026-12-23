@@ -26,6 +26,9 @@ pub(super) enum Kind {
     Link(super::link_menu::Target),
     /// A linked pull request, by its key.
     PullRequest(String),
+    Review,
+    ReviewTurns,
+    ReviewRepositories,
 }
 
 #[derive(Default)]
@@ -39,6 +42,8 @@ pub(super) struct Item {
     pub(super) disabled: bool,
     /// Opens as a menu of its own.
     pub(super) children: Vec<Item>,
+    /// Shows its children among the other rows, set apart from them.
+    pub(super) inline: bool,
 }
 
 impl Item {
@@ -58,6 +63,14 @@ impl Item {
         }
     }
 
+    pub(super) fn group(children: Vec<Self>) -> Self {
+        Self {
+            children,
+            inline: true,
+            ..Default::default()
+        }
+    }
+
     fn offers(&self, id: &str) -> bool {
         self.id == id && !self.disabled || self.children.iter().any(|item| item.offers(id))
     }
@@ -72,6 +85,7 @@ impl Item {
             "danger": self.danger,
             "selected": self.selected,
             "disabled": self.disabled,
+            "inline": self.inline,
             "children": self.children.iter().map(Self::native).collect::<Vec<_>>(),
         })
     }
@@ -191,6 +205,7 @@ impl App {
                 ..Default::default()
             }],
             Kind::PullRequest(link) => self.request_items(link),
+            Kind::Review | Kind::ReviewTurns | Kind::ReviewRepositories => self.review_items(kind),
         }
     }
 
@@ -200,6 +215,9 @@ impl App {
             Kind::PullRequest(link) => self.request_title(link),
             Kind::ModelFilters => Some(self.local("Model filters")),
             Kind::Link(target) => Some(self.link_title(target)).filter(|title| !title.is_empty()),
+            Kind::Review => Some(self.local("Select diff")),
+            Kind::ReviewTurns => Some(self.local("Turn")),
+            Kind::ReviewRepositories => Some(self.local("Repository")),
             _ => None,
         }
     }
@@ -297,6 +315,11 @@ impl App {
             },
             Kind::Git => self.choose_git(id, window, cx),
             Kind::PullRequest(link) => self.choose_request(&link, id, cx),
+            Kind::Review | Kind::ReviewTurns | Kind::ReviewRepositories => {
+                if let Some(kind) = self.choose_review(id, cx) {
+                    self.open_popup(kind, popup.anchor, window, cx);
+                }
+            }
             Kind::ModelFilters if id == "provider" => {
                 self.open_popup(Kind::ModelProviders, popup.anchor, window, cx)
             }
@@ -414,7 +437,14 @@ impl App {
                 .text_color(rgb(p.muted))
                 .child(title)
         });
-        let mut rows: Vec<_> = items.into_iter().map(row).collect();
+        let flat = |item: Item| {
+            if item.inline {
+                item.children
+            } else {
+                vec![item]
+            }
+        };
+        let mut rows: Vec<_> = items.into_iter().flat_map(flat).map(row).collect();
         if up {
             rows.reverse();
         }

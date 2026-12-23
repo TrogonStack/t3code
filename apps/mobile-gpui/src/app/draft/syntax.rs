@@ -43,7 +43,7 @@ fn records(id: u8, text: &str) -> Vec<u32> {
     }
 }
 
-type Span = (Range<usize>, usize);
+pub(in crate::app) type Span = (Range<usize>, usize);
 
 /// The colors mobile's native markdown fences use, by lexer token.
 fn fence_color(token: usize, light: bool) -> Option<u32> {
@@ -120,6 +120,26 @@ fn spans(id: u8, text: &str) -> Vec<Span> {
     spans
 }
 
+/// The lexer tokens of a file's text. Slow for a long text, so call it off the main thread.
+pub(in crate::app) fn tokens(path: &str, text: &str) -> Vec<Span> {
+    match lexer(path) {
+        0 => vec![],
+        _ if text.is_empty() => vec![],
+        id => spans(id, text),
+    }
+}
+
+pub(in crate::app) fn token_style(token: usize, light: bool) -> Option<HighlightStyle> {
+    let theme = if light { LIGHT } else { DARK };
+    let &(color, flags) = theme.get(token)?;
+    Some(HighlightStyle {
+        color: Some(rgb(color).into()),
+        font_style: (flags & 1 != 0).then_some(FontStyle::Italic),
+        font_weight: (flags & 2 != 0).then_some(FontWeight::BOLD),
+        ..Default::default()
+    })
+}
+
 #[derive(Default)]
 pub(in crate::app) struct Source(RefCell<Option<Cache>>);
 
@@ -138,16 +158,7 @@ impl Source {
         light: bool,
         cx: &Context<App>,
     ) -> StyledText {
-        self.styled(path, text, cx, |token| {
-            let theme = if light { LIGHT } else { DARK };
-            let &(color, flags) = theme.get(token)?;
-            Some(HighlightStyle {
-                color: Some(rgb(color).into()),
-                font_style: (flags & 1 != 0).then_some(FontStyle::Italic),
-                font_weight: (flags & 2 != 0).then_some(FontWeight::BOLD),
-                ..Default::default()
-            })
-        })
+        self.styled(path, text, cx, |token| token_style(token, light))
     }
 
     pub(in crate::app) fn fence(

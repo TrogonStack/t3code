@@ -108,7 +108,7 @@ fn agents() -> Vec<Agent> {
 }
 
 impl Phone {
-    fn detail(&mut self, edit: impl FnOnce(&mut Detail)) {
+    pub(super) fn detail(&mut self, edit: impl FnOnce(&mut Detail)) {
         let mut detail = Detail {
             loaded: true,
             ..Default::default()
@@ -122,7 +122,7 @@ impl Phone {
         self.apply(1, Update::Detail("done".into(), Arc::new(detail)));
     }
 
-    fn git(&mut self, news: News) {
+    pub(super) fn git(&mut self, news: News) {
         self.apply(1, Update::ThreadGit(news));
     }
 }

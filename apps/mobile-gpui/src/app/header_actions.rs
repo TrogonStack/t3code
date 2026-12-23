@@ -12,6 +12,7 @@ pub(super) enum Slot {
     Devin,
     Files,
     Agents,
+    Diff,
 }
 
 impl Slot {
@@ -22,6 +23,7 @@ impl Slot {
             Self::Devin => ("desktopcomputer", 1),
             Self::Files => ("folder", 2),
             Self::Agents => ("person.2", 3),
+            Self::Diff => ("ellipsis", 4),
         }
     }
 }
@@ -76,9 +78,21 @@ impl App {
         }
     }
 
+    pub(super) fn shows_git_controls(&self) -> bool {
+        self.header_slots().contains(&Slot::Git)
+    }
+
     pub(super) fn header_capsule(&self, glass: bool, cx: &Context<Self>) -> Option<Capsule> {
+        self.capsule(self.header_slots(), glass, cx)
+    }
+
+    pub(super) fn capsule(
+        &self,
+        slots: Vec<Slot>,
+        glass: bool,
+        cx: &Context<Self>,
+    ) -> Option<Capsule> {
         let p = self.settings.prefs.appearance.palette();
-        let slots = self.header_slots();
         if slots.is_empty() {
             return None;
         }
@@ -118,6 +132,7 @@ impl App {
             ),
             Slot::Files => ("thread-files", self.local("Open files")),
             Slot::Agents => ("thread-agents", self.local("Agents")),
+            Slot::Diff => ("review-menu", self.local("Select diff")),
         };
         let enabled = slot != Slot::Devin || self.operates_thread();
         let tint = if enabled { p.label() } else { p.tertiary };
@@ -142,6 +157,7 @@ impl App {
             });
         match slot {
             Slot::Git => self.opens_popup(button, popup::Kind::Git, false, cx),
+            Slot::Diff => self.opens_popup(button, popup::Kind::Review, false, cx),
             Slot::Devin if !enabled => button,
             Slot::Devin => button.on_click(cx.listener(|app, _, _, cx| {
                 if let Some(cwd) = app.devin_folder().map(str::to_owned) {

@@ -894,7 +894,7 @@ impl App {
     }
 
     /// Keeps a record with the draft, unless the same one is there already.
-    fn attach_record(&mut self, record: Value, cx: &mut Context<Self>) -> bool {
+    pub(in crate::app) fn attach_record(&mut self, record: Value, cx: &mut Context<Self>) -> bool {
         let Some((env, project)) = self.composer_env() else {
             return false;
         };
@@ -931,7 +931,7 @@ impl App {
         self.save_draft(cx);
     }
 
-    fn replace_trigger(
+    pub(in crate::app) fn replace_trigger(
         &mut self,
         range: &std::ops::Range<usize>,
         text: &str,

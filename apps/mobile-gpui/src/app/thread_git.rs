@@ -282,6 +282,18 @@ impl App {
                 }
             });
         }
+        items.push(Item {
+            id: "git-review".into(),
+            label: self.local("Review changes"),
+            detail: Some(self.local(if folders {
+                "Turn diffs"
+            } else {
+                "Turn diffs and worktree changes"
+            })),
+            icon: Some("text.bubble"),
+            disabled: !repo && !folders,
+            ..Default::default()
+        });
         if self.merge_back().is_some() && self.operates_thread() {
             items.push(Item {
                 id: "git-merge-back".into(),
@@ -320,6 +332,10 @@ impl App {
         }
         if id == "git-linked-all" {
             return self.open_thread_sheet(Kind::PullRequests, window, cx);
+        }
+        if id == "git-review" {
+            self.open_review(window, cx);
+            return;
         }
         if id == "git-quick" {
             self.open_thread.git.target = None;
@@ -554,6 +570,7 @@ impl App {
                 {
                     self.open_thread.git.status = status.map(|status| (owner, thread, status));
                     self.follow_commit_branch();
+                    self.follow_review(cx);
                 }
             }
             News::Folder(thread, watched, status) => {

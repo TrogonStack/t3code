@@ -56,6 +56,7 @@ impl Screen {
             Self::ChooseProject => "choose-project-page",
             Self::New { .. } => "new-page",
             Self::Thread { .. } => "thread-page",
+            Self::Review => "review-page",
         }
     }
 
@@ -101,6 +102,7 @@ impl App {
         self.thread_menu = None;
         self.swipe.clear();
         self.thread_settings.sheet = None;
+        self.review.closed();
         let old = std::mem::replace(&mut self.screen, screen);
         self.transition = None;
         if reduce_motion(cx)
@@ -132,9 +134,26 @@ impl App {
         });
     }
 
+    /// Slides the review in over the thread it belongs to.
+    pub(super) fn push_review(&mut self, cx: &Context<Self>) {
+        self.transition = (!reduce_motion(cx)).then(|| Transition {
+            front: Screen::Review,
+            behind: self.screen.clone(),
+            direction: 1.,
+            phase: Phase::Slide {
+                start: cx.background_executor().now(),
+                from: 1.,
+                pop: false,
+            },
+        });
+    }
+
     fn back_target(&self) -> Option<Screen> {
         if self.pending.is_some() || self.environments.is_empty() {
             return None;
+        }
+        if self.reviewing() {
+            return Some(self.screen.clone());
         }
         match self.screen {
             Screen::List => None,
@@ -149,7 +168,10 @@ impl App {
     }
 
     fn commit_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.screen, Screen::New { .. } | Screen::Thread { .. })
+        if self.reviewing() {
+            self.review.closed();
+            cx.notify();
+        } else if matches!(self.screen, Screen::New { .. } | Screen::Thread { .. })
             && self.draft.dismiss_menu()
         {
             cx.notify();
@@ -186,7 +208,7 @@ impl App {
             && from != if pop { 1. } else { 0. }
         {
             self.transition = Some(Transition {
-                front: self.screen.clone(),
+                front: self.top_screen(),
                 behind,
                 direction,
                 phase: Phase::Slide {
@@ -234,7 +256,7 @@ impl App {
                     && !reduce_motion(cx)
                 {
                     self.transition = Some(Transition {
-                        front: self.screen.clone(),
+                        front: self.top_screen(),
                         behind,
                         direction,
                         phase: Phase::Drag(progress),
@@ -273,7 +295,7 @@ impl App {
         };
         if motion.phase.done(cx.background_executor().now()) || reduce_motion(cx) {
             let pop = matches!(motion.phase, Phase::Slide { pop: true, .. })
-                && motion.front.same_page(&self.screen)
+                && motion.front.same_page(&self.top_screen())
                 && self.back_target().as_ref() == Some(&motion.behind);
             self.transition = None;
             if pop {
@@ -329,6 +351,7 @@ impl App {
             Screen::Thread { owner, title, .. } => {
                 content.child(self.thread_screen(*owner, title.clone(), glass, window, cx))
             }
+            Screen::Review => content.child(self.review_screen(glass, window, cx)),
             Screen::New { .. } => content.child(self.new_thread_screen(window, cx)),
             _ => content.child(self.navigation_screen(screen, cx)),
         };
@@ -341,7 +364,7 @@ impl App {
         // These scroll under the status bar and the home indicator. Usage keeps its dock and menus inside.
         let full_bleed = matches!(
             screen,
-            Screen::Usage | Screen::UsageAccount(_) | Screen::Thread { .. }
+            Screen::Usage | Screen::UsageAccount(_) | Screen::Thread { .. } | Screen::Review
         );
         let safe = safe_area(window, cx);
         let below = match screen {
@@ -407,7 +430,7 @@ impl App {
         if self
             .transition
             .as_ref()
-            .is_some_and(|motion| !motion.front.same_page(&self.screen))
+            .is_some_and(|motion| !motion.front.same_page(&self.top_screen()))
         {
             self.transition = None;
         }
@@ -475,7 +498,7 @@ impl App {
         }
         let front = self
             .page(
-                &self.screen.clone(),
+                &self.top_screen(),
                 tab_offset,
                 glass,
                 native_tabs,

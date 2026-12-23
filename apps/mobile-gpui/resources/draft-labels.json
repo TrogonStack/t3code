@@ -694,5 +694,77 @@
     "pl": ", skrócono, aby zmieścić",
     "ru": ", сокращено до допустимого размера",
     "sv": ", förkortad för att få plats"
+  },
+  "Collapse": {
+    "es": "Contraer",
+    "zh": "折叠",
+    "pt-BR": "Recolher",
+    "fr": "Réduire",
+    "de": "Einklappen",
+    "ja": "折りたたむ",
+    "ko": "접기",
+    "pl": "Zwiń",
+    "ru": "Свернуть",
+    "sv": "Fäll ihop"
+  },
+  "Viewed": {
+    "es": "Visto",
+    "zh": "已查看",
+    "pt-BR": "Visto",
+    "fr": "Vu",
+    "de": "Angesehen",
+    "ja": "確認済み",
+    "ko": "확인함",
+    "pl": "Obejrzane",
+    "ru": "Просмотрено",
+    "sv": "Visad"
+  },
+  "Clear selection": {
+    "es": "Borrar selección",
+    "zh": "清除选择",
+    "pt-BR": "Limpar seleção",
+    "fr": "Effacer la sélection",
+    "de": "Auswahl aufheben",
+    "ja": "選択を解除",
+    "ko": "선택 해제",
+    "pl": "Wyczyść zaznaczenie",
+    "ru": "Снять выделение",
+    "sv": "Rensa markering"
+  },
+  "comment-field": {
+    "es": "Comentario",
+    "zh": "评论",
+    "pt-BR": "Comentário",
+    "fr": "Commentaire",
+    "de": "Kommentar",
+    "ja": "コメント",
+    "ko": "댓글",
+    "pl": "Komentarz",
+    "ru": "Комментарий",
+    "sv": "Kommentar"
+  },
+  "This turn's changes in {names} cannot be listed.": {
+    "es": "No se pueden listar los cambios de este turno en {names}.",
+    "zh": "无法列出此轮次在 {names} 中的改动。",
+    "pt-BR": "Não é possível listar as alterações deste turno em {names}.",
+    "fr": "Impossible de lister les modifications de ce tour dans {names}.",
+    "de": "Die Änderungen dieser Runde in {names} können nicht aufgelistet werden.",
+    "ja": "{names} でのこのターンの変更は一覧表示できません。",
+    "ko": "{names}에서 이 턴의 변경 사항을 나열할 수 없습니다.",
+    "pl": "Zmiany tej tury w {names} nie mogą zostać wyświetlone na liście.",
+    "ru": "Не удаётся показать изменения этого хода в {names}.",
+    "sv": "Den här omgångens ändringar i {names} kan inte listas."
+  },
+  "Connection lost. Try again.": {
+    "es": "Se perdió la conexión. Inténtalo de nuevo.",
+    "zh": "连接已断开。请重试。",
+    "pt-BR": "A conexão caiu. Tente novamente.",
+    "fr": "Connexion perdue. Réessayez.",
+    "de": "Verbindung verloren. Versuche es erneut.",
+    "ja": "接続が切れました。もう一度お試しください。",
+    "ko": "연결이 끊어졌습니다. 다시 시도하세요.",
+    "pl": "Utracono połączenie. Spróbuj ponownie.",
+    "ru": "Соединение потеряно. Повторите попытку.",
+    "sv": "Anslutningen bröts. Försök igen."
   }
 }

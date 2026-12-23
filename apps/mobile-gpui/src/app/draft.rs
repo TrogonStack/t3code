@@ -56,7 +56,7 @@ pub(super) struct Draft {
     )>,
     generation: u64,
     menu: Option<Menu>,
-    options: Option<LaunchOptions>,
+    pub(super) options: Option<LaunchOptions>,
     refs: Option<branches::Page>,
     repos: Option<branches::Repositories>,
     loading_repos: bool,

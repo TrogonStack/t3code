@@ -403,6 +403,12 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "arrow.up.circle" => glyph!("arrow-up-circle"),
         "arrow.up.right.circle" => glyph!("arrow-up-right-circle"),
         "pencil.circle" => glyph!("pencil"),
+        "bolt.horizontal.circle" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M6 13l5-3l2 4l5-3"/></svg>"#
+        }
+        "line.3.horizontal.decrease.circle" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M7 9h10M9 12.5h6M11 16h2"/></svg>"#
+        }
         "arrow.branch" => {
             br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 21V4M3 8l4-4l4 4M7 15h4a6 6 0 0 0 6-6V6M14 9l3-3l3 3"/></svg>"#
         }

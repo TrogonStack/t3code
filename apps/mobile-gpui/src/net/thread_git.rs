@@ -1,6 +1,7 @@
 //! The open thread's source control: what its folder looks like and the actions its menu runs.
 use super::*;
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
@@ -122,6 +123,8 @@ pub struct Status {
     pub deletions: u64,
     /// `None` when the server left the list out.
     pub files: Option<Vec<ChangedFile>>,
+    /// Stands for the branch and its uncommitted changes.
+    pub tree: u64,
     pub upstream: bool,
     pub ahead: u64,
     pub behind: u64,
@@ -171,6 +174,11 @@ impl Status {
             insertions: count(tree, "insertions"),
             deletions: count(tree, "deletions"),
             files: (tree["filesOmitted"] != true).then_some(files),
+            tree: {
+                let mut hasher = DefaultHasher::new();
+                (local["refName"].to_string(), tree.to_string()).hash(&mut hasher);
+                hasher.finish()
+            },
             upstream: remote["hasUpstream"] == true,
             ahead: count(remote, "aheadCount"),
             behind: count(remote, "behindCount"),

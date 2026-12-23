@@ -40,7 +40,13 @@ impl State {
 }
 
 impl App {
-    pub(super) fn receive_detail(&mut self, owner: Owner, id: String, detail: Arc<Detail>) {
+    pub(super) fn receive_detail(
+        &mut self,
+        owner: Owner,
+        id: String,
+        detail: Arc<Detail>,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(&self.screen, Screen::Thread {owner: known, id: open, ..} if *known == owner && *open == id)
         {
             self.open_thread.thread = Some((owner, id));
@@ -49,6 +55,8 @@ impl App {
             if !goal && self.shows_thread_sheet(thread_sheet::Kind::Goal) {
                 self.open_thread.sheet = None;
             }
+            self.follow_review(cx);
+            self.arrange_review(cx);
         }
     }
 

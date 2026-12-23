@@ -18,7 +18,7 @@ pub struct Line {
 }
 
 impl Line {
-    fn new(kind: Kind, number: Option<u32>, text: &str) -> Self {
+    pub fn new(kind: Kind, number: Option<u32>, text: &str) -> Self {
         let (text, changed) = (text.to_owned(), vec![]);
         Self {
             kind,
@@ -53,7 +53,7 @@ pub fn diff(patch: &str) -> Option<Vec<Line>> {
     Some(lines).filter(|lines| !lines.is_empty())
 }
 
-fn changed(line: &str) -> Option<(Kind, &str)> {
+pub fn changed(line: &str) -> Option<(Kind, &str)> {
     let kind = match line.chars().next()? {
         ' ' => Kind::Context,
         '+' => Kind::Added,
@@ -63,7 +63,7 @@ fn changed(line: &str) -> Option<(Kind, &str)> {
     Some((kind, &line[1..]))
 }
 
-fn hunk(line: &str) -> Option<[(u32, u32); 2]> {
+pub fn hunk(line: &str) -> Option<[(u32, u32); 2]> {
     let (old, rest) = line.strip_prefix("@@ -")?.split_once(" +")?;
     let (new, _) = rest.split_once(" @@")?;
     let side = |text: &str| {
@@ -102,24 +102,25 @@ fn hunks(patch: &str) -> Vec<Line> {
 }
 
 /// Puts every deleted line before the added line most like it, and marks what changed.
-fn compare(lines: Vec<Line>) -> Vec<Line> {
+pub fn compare(lines: Vec<Line>) -> Vec<Line> {
     let mut out = Vec::with_capacity(lines.len());
     let mut block = [vec![], vec![]];
+    let mut budget = MOST_MARKED;
     for line in lines {
         match line.kind {
             Kind::Deleted => block[0].push(line),
             Kind::Added => block[1].push(line),
             _ => {
-                pair(&mut block, &mut out);
+                pair(&mut block, &mut out, &mut budget);
                 out.push(line);
             }
         }
     }
-    pair(&mut block, &mut out);
+    pair(&mut block, &mut out, &mut budget);
     out
 }
 
-fn pair([deleted, added]: &mut [Vec<Line>; 2], out: &mut Vec<Line>) {
+fn pair([deleted, added]: &mut [Vec<Line>; 2], out: &mut Vec<Line>, budget: &mut usize) {
     let pairs = deleted.len().min(added.len());
     let skip = offset(deleted, added);
     let longer = if added.len() > deleted.len() {
@@ -130,9 +131,10 @@ fn pair([deleted, added]: &mut [Vec<Line>; 2], out: &mut Vec<Line>) {
     out.extend(longer.drain(..skip));
     let mut before: Vec<_> = deleted.drain(..pairs).collect();
     let mut after: Vec<_> = added.drain(..pairs).collect();
-    for (old, new) in before.iter_mut().zip(&mut after) {
+    for (old, new) in before.iter_mut().zip(&mut after).take(*budget) {
         [old.changed, new.changed] = words(&old.text, &new.text);
     }
+    *budget = budget.saturating_sub(pairs);
     out.append(&mut before);
     if skip == 0 {
         out.append(deleted);
@@ -143,6 +145,7 @@ fn pair([deleted, added]: &mut [Vec<Line>; 2], out: &mut Vec<Line>) {
 }
 
 const MOST_COMPARISONS: usize = 4096;
+const MOST_MARKED: usize = 1000;
 
 fn offset(deleted: &[Line], added: &[Line]) -> usize {
     let pairs = deleted.len().min(added.len());
