@@ -12,6 +12,22 @@ VERSION=2026.1206.0 RUNNER_TEMP="$PWD/release" mise run github:workflows:fork-de
 
 The installer is written to `release/desktop-build/`.
 
+The same package workflow assembles the GPUI app from the release's standalone `t3`
+CLI archive and verifies that the bundled `t3 --version` matches the desktop version. The
+GPUI archive is attached as `TrogonAi-Code-GPUI-<version>-arm64.zip`. Set the
+`T3CODE_GPUI_UPDATE_SIGNING_KEY` secret to a P-256 PKCS#8 PEM private key to sign
+the update manifests and embed the corresponding public key in the app. Stable builds without
+that key ship with updates disabled. Installed apps check the latest GitHub release for
+`gpui-stable.json` and the `update-feed` prerelease for `gpui-nightly.json`. Set
+`GPUI_STABLE_FEED_URL` or `GPUI_NIGHTLY_FEED_URL` to use a custom HTTPS mirror.
+
+To deliver GPUI Nightly, publish a **prerelease** from a commit reachable from `main` with
+a tag such as `trogonai-code-desktop@v2026.1215.0-nightly.20261215.1`. The suffix uses the
+UTC date and build number. Nightly requires the signing key. **Deliver fork desktop release**
+attaches the GPUI archive, checksums and signed manifest, and refreshes the shared feed only
+for the newest Nightly version. The Electron DMG remains on Stable. To retry a failed delivery,
+run the same workflow from `main` with the prerelease tag.
+
 To request a release, set `packages["."].release-as` in [the release-please config](../../.github/release-please-config.json) and merge the request to `main`. Use the UTC release date as `YYYY.MDD.N` with an unpadded month, a two-digit day, and a counter starting at zero each day. For example, two releases on December 6 would be `2026.1206.0` and `2026.1206.1`. Leave the field absent until the first release is wanted.
 
 Review the version and changelog in the release PR. Merging it lets the Releaser GitHub App publish the tag and release. The packaging workflow builds the tagged commit, checks the bundle, and attaches the DMG. Verify the release asset is present before sharing the download link. To retry delivery for an existing release, run **Deliver fork desktop release** from `main` with its `trogonai-code-desktop@vYYYY.MDD.N` tag. This build uses ad hoc signing. The desktop app offers a newer release through **Check for Updates...** once its Apple Silicon DMG is available. Users download the DMG and replace the app in Applications.

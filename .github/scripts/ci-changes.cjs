@@ -86,7 +86,30 @@ const DESKTOP_LAUNCH = [
   /^scripts\/(smoke-desktop-app\.ts|fixtures\/desktop-launch\/)/,
 ];
 
-const OWN_TEST_JOB = new Set(["t3", "@t3tools/web", "@t3tools/monorepo"]);
+const GPUI_BUILD_CONFIG = [
+  /^(\.cargo\/|rust-toolchain(\.toml)?$)/,
+  /^\.github\/(workflows\/ci\.yml$|scripts\/ci-changes\.(cjs|d\.cts)$|actions\/ci-changes\/)/,
+];
+
+// The native client embeds files outside its Cargo package at compile time.
+const DESKTOP_GPUI = [
+  /^apps\/desktop-gpui\/(?!.*\.md$)/,
+  /^apps\/(server|web)\/package\.json$/,
+  /^apps\/web\/src\/(i18n\/translations\/.*\.json|assets\/.*\.mp3)$/,
+  /^packages\/(shared\/src\/themePalettes|contracts\/schema\/rpc\.schema)\.json$/,
+  /^third-party-licenses(\.config\.json$|\/spdx\/)/,
+  ...GPUI_BUILD_CONFIG,
+];
+
+// apps/mobile-gpui/src/lib.rs imports these desktop modules by path.
+const MOBILE_GPUI = [
+  /^apps\/mobile-gpui\/(?!.*\.md$)/,
+  /^apps\/desktop-gpui\/(test-support\/gpui-pre-bench-metrics\/|tests\/fixtures\/shell-(snapshot|thread-updated)\.json$)/,
+  /^apps\/desktop-gpui\/src\/(auth|auth_dpop|dpop|html_artifact\/reference|rpc|slow_request_tracker|thread|wire\/(mod|generated))\.rs$/,
+  ...GPUI_BUILD_CONFIG,
+];
+
+const OWN_TEST_JOB = new Set(["t3", "@t3tools/web", "@t3tools/monorepo", "@t3tools/desktop-gpui"]);
 // Packages whose `test` task lives in vite.config.ts (for Vite+ caching) rather than package.json scripts.
 const VITE_TASK_TEST_PACKAGES = new Set([
   "@t3tools/desktop",
@@ -214,6 +237,10 @@ function decide(files, packages, full) {
       test_web: has("@t3tools/web"),
       test_server: has("t3"),
       rust: everything || rust,
+      desktop_gpui:
+        files === null || files.some((file) => DESKTOP_GPUI.some((pattern) => pattern.test(file))),
+      mobile_gpui:
+        files === null || files.some((file) => MOBILE_GPUI.some((pattern) => pattern.test(file))),
       release_smoke: scriptsChanged,
       mobile_native: files === null || files.some((file) => MOBILE_NATIVE.test(file)),
     },

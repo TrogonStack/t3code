@@ -1,0 +1,141 @@
+{
+  "Across {sessions} sessions": {
+    "en": {
+      "one": "Across {sessions} session",
+      "other": "Across {sessions} sessions"
+    },
+    "es": {
+      "one": "En {sessions} sesión",
+      "other": "En {sessions} sesiones"
+    },
+    "zh": {
+      "other": "共 {sessions} 个会话"
+    },
+    "pt-BR": {
+      "one": "Em {sessions} sessão",
+      "other": "Em {sessions} sessões"
+    },
+    "fr": {
+      "one": "Sur {sessions} session",
+      "other": "Sur {sessions} sessions"
+    },
+    "de": {
+      "one": "Über {sessions} Sitzung",
+      "other": "Über {sessions} Sitzungen"
+    },
+    "ja": {
+      "other": "{sessions} セッションの合計"
+    },
+    "ko": {
+      "other": "세션 {sessions}개 전체"
+    },
+    "pl": {
+      "few": "W {sessions} sesjach",
+      "many": "W {sessions} sesjach",
+      "one": "W {sessions} sesji",
+      "other": "W {sessions} sesjach"
+    },
+    "ru": {
+      "few": "За {sessions} сеанса",
+      "many": "За {sessions} сеансов",
+      "one": "За {sessions} сеанс",
+      "other": "За {sessions} сеанса"
+    },
+    "sv": {
+      "one": "Över {sessions} session",
+      "other": "Över {sessions} sessioner"
+    }
+  },
+  "no known rates · {tokens} tokens": {
+    "en": {
+      "one": "no known rates · {tokens} token",
+      "other": "no known rates · {tokens} tokens"
+    },
+    "es": {
+      "one": "sin tarifas conocidas · {tokens} token",
+      "other": "sin tarifas conocidas · {tokens} tokens"
+    },
+    "zh": {
+      "other": "无已知费率 · {tokens} token"
+    },
+    "pt-BR": {
+      "one": "sem taxas conhecidas · {tokens} token",
+      "other": "sem taxas conhecidas · {tokens} tokens"
+    },
+    "fr": {
+      "one": "aucun tarif connu · {tokens} token",
+      "other": "aucun tarif connu · {tokens} tokens"
+    },
+    "de": {
+      "one": "keine bekannten Preise · {tokens} Token",
+      "other": "keine bekannten Preise · {tokens} Tokens"
+    },
+    "ja": {
+      "other": "単価不明 · {tokens} トークン"
+    },
+    "ko": {
+      "other": "알려진 요율 없음 · 토큰 {tokens}개"
+    },
+    "pl": {
+      "few": "brak znanych stawek · {tokens} tokeny",
+      "many": "brak znanych stawek · {tokens} tokenów",
+      "one": "brak znanych stawek · {tokens} token",
+      "other": "brak znanych stawek · {tokens} tokena"
+    },
+    "ru": {
+      "few": "цены неизвестны · {tokens} токена",
+      "many": "цены неизвестны · {tokens} токенов",
+      "one": "цены неизвестны · {tokens} токен",
+      "other": "цены неизвестны · {tokens} токена"
+    },
+    "sv": {
+      "other": "inga kända priser · {tokens} token"
+    }
+  },
+  "{share} of cost · {tokens} tokens": {
+    "en": {
+      "one": "{share} of cost · {tokens} token",
+      "other": "{share} of cost · {tokens} tokens"
+    },
+    "es": {
+      "one": "{share} del coste · {tokens} token",
+      "other": "{share} del coste · {tokens} tokens"
+    },
+    "zh": {
+      "other": "占费用的 {share} · {tokens} token"
+    },
+    "pt-BR": {
+      "one": "{share} do custo · {tokens} token",
+      "other": "{share} do custo · {tokens} tokens"
+    },
+    "fr": {
+      "one": "{share} du coût · {tokens} token",
+      "other": "{share} du coût · {tokens} tokens"
+    },
+    "de": {
+      "one": "{share} der Kosten · {tokens} Token",
+      "other": "{share} der Kosten · {tokens} Tokens"
+    },
+    "ja": {
+      "other": "コストの {share} · {tokens} トークン"
+    },
+    "ko": {
+      "other": "비용의 {share} · 토큰 {tokens}개"
+    },
+    "pl": {
+      "few": "{share} kosztu · {tokens} tokeny",
+      "many": "{share} kosztu · {tokens} tokenów",
+      "one": "{share} kosztu · {tokens} token",
+      "other": "{share} kosztu · {tokens} tokena"
+    },
+    "ru": {
+      "few": "{share} стоимости · {tokens} токена",
+      "many": "{share} стоимости · {tokens} токенов",
+      "one": "{share} стоимости · {tokens} токен",
+      "other": "{share} стоимости · {tokens} токена"
+    },
+    "sv": {
+      "other": "{share} av kostnaden · {tokens} token"
+    }
+  }
+}

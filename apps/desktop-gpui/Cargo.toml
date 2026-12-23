@@ -1,0 +1,111 @@
+[package]
+name = "t3-desktop-gpui"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+default = []
+headless-screenshots = ["gpui_platform/test-support"]
+
+[dependencies]
+alacritty_terminal = "=0.26.0"
+async-channel = "2.5.0"
+base64 = "0.23"
+bytes = "1"
+cpal = "0.15.3"
+futures-util = "0.3.34"
+getrandom = "0.4.3"
+gpui = { package = "gpui-pre", version = "=0.3.14" }
+gpui-component = "=0.11.0"
+gpui-kit-assets = "=0.11.0"
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit"] }
+hex = "0.4.3"
+hmac = "0.13.0"
+http-body = "1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+libc = "0.2.191"
+markdown = "1.0.0"
+p256 = { version = "0.14.0", features = ["ecdsa"] }
+qrcode = { version = "0.14.1", default-features = false }
+regex = "1"
+roxmltree = "0.21"
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+smallvec = "1.16.4"
+snap = "1"
+sys-locale = "0.3.2"
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = [
+  "fs",
+  "rt-multi-thread",
+  "process",
+  "time",
+  "net",
+  "sync",
+  "io-util",
+  "macros",
+] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
+url = "2"
+zip = { version = "8.6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = true
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+http-body-util = "0.1"
+prettyplease = "0.3.0"
+schemars = "0.8"
+syn = "3.0.9"
+typify = "0.10.0-alpha.3"
+
+[patch.crates-io]
+gpui-pre-bench-metrics = { path = "test-support/gpui-pre-bench-metrics" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+mac-usernotifications = "0.3.1"
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-user-notifications = { version = "0.3.2", features = ["UNUserNotificationCenter"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "objc2-app-kit",
+  "objc2-core-foundation",
+  "WKFrameInfo",
+  "WKNavigation",
+  "WKNavigationAction",
+  "WKNavigationDelegate",
+  "WKNavigationResponse",
+  "WKOpenPanelParameters",
+  "WKPreferences",
+  "WKSecurityOrigin",
+  "WKUIDelegate",
+  "WKURLSchemeHandler",
+  "WKURLSchemeTask",
+  "WKWebView",
+  "WKWebViewConfiguration",
+  "WKWebpagePreferences",
+  "WKWebsiteDataStore",
+  "block2",
+] }
+security-framework = "3.7.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }

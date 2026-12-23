@@ -155,7 +155,12 @@ function launcherFixture() {
   write(".gitignore", "node_modules/\nrecords/\n");
   write("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
   write("package.json", JSON.stringify({ type: "module" }));
-  write("packages/example/package.json", JSON.stringify({ name: "example" }));
+  write(
+    "packages/example/package.json",
+    JSON.stringify({ name: "example", scripts: { typecheck: "tsc --noEmit" } }),
+  );
+  write("packages/native/package.json", JSON.stringify({ name: "native" }));
+  write("packages/native/src/main.rs", "fn main() {}\n");
   write("packages/web/package.json", JSON.stringify({ name: "@t3tools/web" }));
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");

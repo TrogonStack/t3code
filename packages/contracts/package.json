@@ -14,6 +14,7 @@
     "./environmentConnectHttp": "./src/environmentConnectHttp.ts"
   },
   "scripts": {
+    "generate": "node scripts/export-rpc-json-schema.ts",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {

@@ -15,6 +15,10 @@ outputs:
     value: ${{ steps.detect.outputs.test_server }}
   rust:
     value: ${{ steps.detect.outputs.rust }}
+  desktop_gpui:
+    value: ${{ steps.detect.outputs.desktop_gpui }}
+  mobile_gpui:
+    value: ${{ steps.detect.outputs.mobile_gpui }}
   release_smoke:
     value: ${{ steps.detect.outputs.release_smoke }}
   mobile_native:
