@@ -2,11 +2,14 @@ use super::*;
 use crate::net::{
     context_file,
     media::Request,
-    transcript::{Extras, File, Media},
+    transcript::{Extras, File, Media, Run},
     uploads::Picked,
 };
 use draft::attachments::media as native;
+use gpui::RenderImage;
+use message_files::{Place, Source};
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::Arc,
@@ -15,17 +18,26 @@ use std::{
 #[derive(Default)]
 pub(super) struct State {
     pub(super) rows: HashMap<String, Extras>,
-    pub(super) zen: Option<(bool, Vec<Entry>)>,
-    lifetime: Rc<()>,
+    pub(super) runs: HashMap<String, Run>,
+    pub(super) lifetime: Rc<()>,
+    pub(super) clear: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     loading: Vec<String>,
     rendered: HashSet<String>,
     evicted: HashSet<String>,
-    thumbs: VecDeque<(String, Option<Arc<gpui::Image>>)>,
+    thumbs: VecDeque<(String, Option<Arc<RenderImage>>)>,
+    /// Kept after a preview is evicted, so its row does not change its height.
+    sizes: HashMap<String, (f32, f32)>,
+    unused: Vec<Arc<RenderImage>>,
     remote: VecDeque<(String, Option<Preview>)>,
     documents: VecDeque<(String, Option<artifact::Inline>)>,
     opening: Option<String>,
     failed: Option<String>,
+    pub(super) context: Option<context_sheet::Sheet>,
 }
+
+/// The longest side of the preview of a sent file, in pixels.
+const PREVIEW: f32 = 960.;
+const KEPT: usize = 24;
 
 struct Preview {
     original: Picked,
@@ -81,23 +93,68 @@ impl Item {
 impl State {
     // A single virtual row may contain more images than the cache holds. Allow
     // evicted previews to load again once they leave the rendered list or on tap.
-    pub(super) fn begin_frame(&mut self) {
+    pub(super) fn begin_frame(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        for image in self.unused.drain(..) {
+            cx.drop_image(image, Some(window));
+        }
         self.evicted.retain(|key| self.rendered.contains(key));
         self.rendered.clear();
     }
 
+    pub(super) fn clear(&mut self) {
+        let mut unused = std::mem::take(&mut self.unused);
+        unused.extend(self.thumbs.drain(..).filter_map(|(_, image)| image));
+        *self = Self {
+            unused,
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn opens(&self, key: &str) -> bool {
+        self.opening.as_deref() == Some(key)
+    }
+
+    pub(super) fn failed(&self, key: &str) -> bool {
+        self.failed.as_deref() == Some(key)
+    }
+
+    pub(super) fn loads(&self, key: &str) -> bool {
+        self.loading.iter().any(|id| id == key)
+    }
+
+    pub(super) fn size(&self, key: &str) -> Option<(f32, f32)> {
+        self.sizes.get(key).copied()
+    }
+
+    fn keep(&mut self, key: String, image: Option<Arc<RenderImage>>) {
+        while self.thumbs.len() >= KEPT {
+            let old = self
+                .thumbs
+                .iter()
+                .rposition(|(key, _)| !self.rendered.contains(key));
+            let Some((_, image)) = old.and_then(|old| self.thumbs.remove(old)) else {
+                break;
+            };
+            self.unused.extend(image);
+        }
+        self.thumbs.push_front((key, image));
+    }
+
     pub(super) fn receive(&mut self, media: Media) {
         if media.reset {
-            *self = Self::default();
+            self.clear();
         }
         for (id, extras) in media.changes {
             self.rows.insert(id, extras);
+        }
+        for run in media.runs {
+            self.runs.insert(run.id.clone(), run);
         }
     }
 }
 
 impl App {
-    fn media_scope(&self) -> Option<(&Environment, &str)> {
+    pub(super) fn media_scope(&self) -> Option<(&Environment, &str)> {
         let Screen::Thread { owner, id, .. } = &self.screen else {
             return None;
         };
@@ -108,7 +165,7 @@ impl App {
         Some((env, id))
     }
 
-    fn fetch_file(&self, file: &File) -> Option<async_channel::Receiver<Picked>> {
+    pub(super) fn fetch_file(&self, file: &File) -> Option<async_channel::Receiver<Picked>> {
         let (env, thread) = self.media_scope()?;
         let environment = env.info.as_ref()?.environment_id.as_deref()?;
         let (reply, rx) = async_channel::bounded(1);
@@ -126,40 +183,118 @@ impl App {
         Some(rx)
     }
 
-    fn thumbnail(&mut self, file: &File, cx: &Context<Self>) -> Option<Arc<gpui::Image>> {
+    pub(super) fn thumbnail(
+        &mut self,
+        file: &File,
+        cx: &Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        self.media.rendered.insert(file.id.clone());
         if let Some((_, image)) = self.media.thumbs.iter().find(|(id, _)| id == &file.id) {
             return image.clone();
         }
+        // The message was just sent from here, so its preview is already known.
+        let waiting = waiting_key(&file.name, file.size);
+        if let Some(thumb) = self.media.thumbs.iter_mut().find(|(id, _)| id == &waiting) {
+            thumb.0.clone_from(&file.id);
+            let image = thumb.1.clone();
+            if let Some(size) = self.media.size(&waiting) {
+                self.media.sizes.insert(file.id.clone(), size);
+            }
+            return image;
+        }
         if self.media.loading.len() >= 4
-            || self.media.loading.contains(&file.id)
+            || self.media.loads(&file.id)
             || file.size > 10 * 1024 * 1024
             || !(file.mime.starts_with("image/") || file.mime.starts_with("video/"))
         {
             return None;
         }
         let rx = self.fetch_file(file)?;
+        self.load_thumbnail(
+            file.id.clone(),
+            async move { rx.recv().await.ok().map(Arc::new) },
+            cx,
+        );
+        None
+    }
+
+    pub(super) fn waiting_thumbnail(
+        &mut self,
+        file: &Arc<Picked>,
+        cx: &Context<Self>,
+    ) -> Option<Arc<RenderImage>> {
+        let key = waiting_key(&file.name, file.size);
+        self.media.rendered.insert(key.clone());
+        if let Some((_, image)) = self.media.thumbs.iter().find(|(id, _)| id == &key) {
+            return image.clone();
+        }
+        if self.media.loading.len() < 4 && !self.media.loads(&key) {
+            let file = file.clone();
+            self.load_thumbnail(key, async move { Some(file) }, cx);
+        }
+        None
+    }
+
+    pub(super) fn preview_of(&self, file: &Picked) -> Option<Arc<RenderImage>> {
+        let key = waiting_key(&file.name, file.size);
+        let kept = self.media.thumbs.iter().find(|(id, _)| id == &key);
+        kept.and_then(|(_, image)| image.clone())
+    }
+
+    fn load_thumbnail(
+        &mut self,
+        key: String,
+        file: impl Future<Output = Option<Arc<Picked>>> + 'static,
+        cx: &Context<Self>,
+    ) {
         let lifetime = Rc::downgrade(&self.media.lifetime);
-        let id = file.id.clone();
-        self.media.loading.push(id.clone());
+        let renderer = cx.svg_renderer();
+        self.media.loading.push(key.clone());
         cx.spawn(async move |this, cx| {
-            let image = match rx.recv().await {
-                Ok(file) if lifetime.upgrade().is_some() => {
-                    native::thumbnail(&file).await.map(Arc::new)
+            let image = match file.await {
+                Some(file) if lifetime.upgrade().is_some() => {
+                    native::thumbnail(&file, PREVIEW).await
                 }
                 _ => None,
+            };
+            let image = match image {
+                Some(image) => {
+                    cx.background_executor()
+                        .spawn(async move { image.to_image_data(renderer).ok() })
+                        .await
+                }
+                None => None,
             };
             let _ = this.update(cx, |app, cx| {
                 if lifetime.upgrade().is_none() {
                     return;
                 }
-                app.media.loading.retain(|f| f != &id);
-                app.media.thumbs.truncate(47);
-                app.media.thumbs.push_front((id, image));
+                app.media.loading.retain(|id| id != &key);
+                if let Some(image) = &image {
+                    let size = image.size(0);
+                    let size = (size.width.0 as f32, size.height.0 as f32);
+                    if app.media.sizes.insert(key.clone(), size) != Some(size) {
+                        app.remeasure_file(&key);
+                    }
+                }
+                app.media.keep(key, image);
                 cx.notify();
             });
         })
         .detach();
-        None
+    }
+
+    fn remeasure_file(&self, key: &str) {
+        let row = self
+            .media
+            .rows
+            .iter()
+            .find(|(_, extras)| extras.files.iter().any(|file| file.id == key));
+        match row {
+            Some((row, _)) => self.remeasure_row(row),
+            None if self.has_waiting() => self.remeasure_tail(),
+            None => {}
+        }
     }
 
     fn remote_file(&self, url: &str) -> Option<async_channel::Receiver<Picked>> {
@@ -181,9 +316,16 @@ impl App {
         Some(rx)
     }
 
-    fn gallery_items(&mut self, index: usize) -> Vec<Item> {
-        let Some(entry) = self.transcript.as_ref().and_then(|t| t.get(index)) else {
-            return vec![];
+    fn gallery_items(&mut self, row: &str) -> Vec<Item> {
+        let entries = self.transcript.as_ref();
+        let Some(entry) = entries.and_then(|t| t.iter().find(|entry| entry.id == row)) else {
+            let queued = self.queue.row(row);
+            return queued
+                .into_iter()
+                .flat_map(|row| row.attachments.iter().filter_map(File::read))
+                .filter(|f| f.mime.starts_with("image/"))
+                .map(Item::Attachment)
+                .collect();
         };
         let files = self
             .media
@@ -195,7 +337,6 @@ impl App {
             .cloned()
             .map(Item::Attachment);
         let blocks = self.markdown.blocks(
-            index,
             entry,
             entry.kind != Kind::User && self.settings.prefs.appearance.math,
         );
@@ -208,18 +349,12 @@ impl App {
             .collect()
     }
 
-    fn show_gallery(
-        &mut self,
-        index: usize,
-        key: &str,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> bool {
+    fn show_gallery(&mut self, row: &str, key: &str, window: &Window, cx: &Context<Self>) -> bool {
         let Some((env, _)) = self.media_scope() else {
             return false;
         };
         let epoch = env.access.epoch;
-        let items = self.gallery_items(index);
+        let items = self.gallery_items(row);
         let Some(start) = items.iter().position(|i| i.key() == key) else {
             return false;
         };
@@ -272,7 +407,7 @@ impl App {
 
     pub(super) fn markdown_image(
         &mut self,
-        index: usize,
+        row: &SharedString,
         block: usize,
         url: &str,
         alt: &str,
@@ -328,6 +463,7 @@ impl App {
                 self.media.loading.push(url.clone());
                 let scope = Rc::downgrade(&self.media.lifetime);
                 let key = url.clone();
+                let row = row.clone();
                 cx.spawn(async move |this, cx| {
                     let preview = match rx.recv().await {
                         Ok(file) if scope.upgrade().is_some() => {
@@ -348,22 +484,21 @@ impl App {
                             app.media.evicted.insert(old);
                         }
                         app.media.remote.push_front((key, preview));
-                        if app.transcript.as_ref().is_some_and(|t| index < t.len()) {
-                            app.scroll.remeasure_items(index..index + 1)
-                        }
+                        app.remeasure_row(&row);
                         cx.notify();
                     });
                 })
                 .detach();
             }
         }
+        let row = row.clone();
         div().child(button.on_click(cx.listener(move |app, _, window, cx| {
             if failed || evicted {
                 app.media.evicted.remove(&url);
                 app.media.remote.retain(|(u, _)| u != &url);
                 cx.notify()
             } else {
-                app.show_gallery(index, &url, window, cx);
+                app.show_gallery(&row, &url, window, cx);
             }
         })))
     }
@@ -464,21 +599,21 @@ impl App {
             )
             .child(div().h(px(height)).flex_none().when_some(doc, |d, doc| {
                 d.debug_selector(|| "inline-html".into())
-                    .child(doc.element(height))
+                    .child(doc.element(height, self.media.clear.clone()))
             }))
     }
 
-    fn open_media(
+    pub(super) fn open_media(
         &mut self,
         file: File,
-        index: usize,
+        row: &SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.media.opening.is_some() {
             return;
         }
-        if file.mime.starts_with("image/") && self.show_gallery(index, &file.id, window, cx) {
+        if file.mime.starts_with("image/") && self.show_gallery(row, &file.id, window, cx) {
             return;
         }
         let Some((env, _)) = self.media_scope() else {
@@ -523,200 +658,141 @@ impl App {
         .detach();
     }
 
-    pub(super) fn media_button(
+    pub(super) fn open_source(
         &mut self,
-        file: File,
-        index: usize,
-        alone: bool,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
-        let p = self.settings.prefs.appearance.palette();
-        let image = self.thumbnail(&file, cx);
-        let pictorial = pictorial(&file);
-        let busy = self.media.opening.as_ref() == Some(&file.id);
-        let failed = self.media.failed.as_ref() == Some(&file.id);
-        let title = if busy {
-            self.local("Loading…")
-        } else if failed {
-            self.local("Retry")
-        } else {
-            self.local("Open file")
-        };
-        let id = format!("view-attachment-{}", file.id);
-        if pictorial {
-            let loading = busy || (image.is_none() && self.media.loading.contains(&file.id));
-            let (width, height) = if alone { (180., 140.) } else { (84., 84.) };
-            return div().child(
-                div()
-                    .id(id.clone())
-                    .debug_selector(move || id)
-                    .role(gpui::Role::Button)
-                    .aria_label(format!("{title} {}", file.name))
-                    .relative()
-                    .w(px(width))
-                    .h(px(height))
-                    .rounded(px(14.))
-                    .overflow_hidden()
-                    .bg(rgb(p.panel))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .map(|d| match image {
-                        Some(image) => d.child(
-                            gpui::img(image)
-                                .size_full()
-                                .object_fit(gpui::ObjectFit::Cover),
-                        ),
-                        None if loading => d,
-                        None => d.child(
-                            crate::icons::Icon::Projects.sized_symbol("photo", 20., p.muted),
-                        ),
-                    })
-                    .when(loading, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .size_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(self.spinner(20., p.muted, cx)),
-                        )
-                    })
-                    .when(failed, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .w_full()
-                                .py(px(4.))
-                                .flex()
-                                .justify_center()
-                                .bg(rgb(p.panel))
-                                .text_size(px(12.))
-                                .text_color(rgb(p.danger))
-                                .child(title),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_media(file.clone(), index, window, cx)
-                    })),
-            );
+        source: &Source,
+        row: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match source {
+            Source::Sent(file) => self.open_media(file.clone(), row, window, cx),
+            Source::Waiting(file) if self.show_pictures(file, window) => {}
+            Source::Waiting(file) => {
+                native::preview(window, file, &self.local("Could not display file preview."));
+            }
         }
-        div().min_w_0().child(
-            div()
-                .id(id.clone())
-                .debug_selector(move || id)
-                .role(gpui::Role::Button)
-                .aria_label(format!("{title} {}", file.name))
-                .flex()
-                .flex_col()
-                .rounded_lg()
-                .bg(rgb(p.panel))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .min_h(px(44.))
-                        .px_2()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .child(crate::icons::Icon::Projects.sized_symbol("doc", 16., p.muted))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(rgb(p.text))
-                                .child(file.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(if failed { p.danger } else { p.accent }))
-                                .child(title),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_media(file.clone(), index, window, cx)
-                })),
-        )
     }
 
+    pub(super) fn share_source(
+        &mut self,
+        source: &Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let file = match source {
+            Source::Sent(file) => file,
+            Source::Waiting(file) => {
+                native::share(window, file);
+                return;
+            }
+        };
+        if self.media.opening.is_some() {
+            return;
+        }
+        let Some(rx) = self.fetch_file(file) else {
+            return;
+        };
+        let lifetime = Rc::downgrade(&self.media.lifetime);
+        let key = file.id.clone();
+        self.media.opening = Some(key.clone());
+        self.media.failed = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let file = rx.recv().await.ok();
+            let _ = this.update_in(cx, |app, window, cx| {
+                if lifetime.upgrade().is_none() {
+                    return;
+                }
+                app.media.opening = None;
+                if !file.is_some_and(|file| native::share(window, &file)) {
+                    app.media.failed = Some(key);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What stands outside of the text of a message, and the text itself.
     pub(super) fn message_media(
         &mut self,
-        index: usize,
         entry: &Entry,
         body: gpui::Div,
+        place: Place,
         cx: &Context<Self>,
     ) -> (Option<gpui::Div>, Option<gpui::Div>) {
         let extras = self.media.rows.get(&entry.id);
-        let files = extras.map(|e| e.files.clone()).unwrap_or_default();
-        let context = extras.map(|e| e.context.clone()).unwrap_or_default();
-        let (pictures, others): (Vec<_>, Vec<_>) = files.into_iter().partition(pictorial);
         let quiet = extras.is_some_and(|e| e.only_files);
-        let silent = quiet && others.is_empty() && context.trim().is_empty();
-        let mut content = if quiet {
-            div().flex().flex_col().gap_2()
-        } else {
+        let context = extras.map(|e| e.context.clone()).unwrap_or_default();
+        let files = extras.map_or_else(Vec::new, |extras| {
+            let linked = |file: &File| !quiet && extras.linked.contains(&file.id);
+            let files = extras
+                .files
+                .iter()
+                .map(|f| (Source::Sent(f.clone()), linked(f)));
+            files
+                .filter(|(file, linked)| !linked || file.is_pictorial())
+                .map(|(file, _)| file)
+                .collect()
+        });
+        let row = SharedString::from(entry.id.clone());
+        let body = (!quiet).then(|| {
             let text = entry.text.clone();
             let select = cx.listener(move |_: &mut Self, _: &(), window, _| {
                 artifact::select_text(window, &text);
             });
-            body.relative().child(
-                gpui::canvas(
-                    |bounds, window, _| window.insert_hitbox(bounds, Default::default()),
-                    move |_, hit, window, _| {
-                        window.on_mouse_event(
-                            move |event: &gpui::LongPressEvent, phase, window, cx| {
-                                if phase == gpui::DispatchPhase::Bubble
-                                    && event.phase == gpui::TouchPhase::Started
-                                    && hit.is_hovered_at(event.start_position, window)
-                                {
-                                    window.prevent_default();
-                                    select(&(), window, cx);
-                                }
-                            },
-                        )
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
+            on_hold(body, select)
+        });
+        let context = (!context.trim().is_empty()).then(|| {
+            div()
+                .id("message-context")
+                .min_h(px(44.))
+                .flex()
+                .items_center()
+                .child(self.local("Context"))
+                .on_click(move |_, window, _| {
+                    artifact::select_text(window, &context);
+                })
+        });
+        let body = match (body, context) {
+            (None, None) => None,
+            (Some(body), None) => Some(body),
+            (body, context) => Some(div().flex().flex_col().children(body).children(context)),
         };
-        let alone = pictures.len() == 1;
-        let pictures: Vec<_> = pictures
-            .into_iter()
-            .map(|file| self.media_button(file, index, alone, cx))
-            .collect();
-        for file in others {
-            content = content.child(self.media_button(file, index, false, cx));
-        }
-        if !context.trim().is_empty() {
-            content = content.child(
-                div()
-                    .id("message-context")
-                    .min_h(px(44.))
-                    .flex()
-                    .items_center()
-                    .child(self.local("Context"))
-                    .on_click(move |_, window, _| {
-                        artifact::select_text(window, &context);
-                    }),
-            );
-        }
-        (
-            (!pictures.is_empty()).then(|| div().flex().flex_wrap().gap(px(7.)).children(pictures)),
-            (!silent).then_some(content),
-        )
+        self.with_files(files, body, &row, place, cx)
     }
 }
 
-fn pictorial(file: &File) -> bool {
-    file.size <= 10 * 1024 * 1024
-        && (file.mime.starts_with("image/") || file.mime.starts_with("video/"))
+pub(super) fn waiting_key(name: &str, size: u64) -> String {
+    format!("waiting:{name}:{size}")
+}
+
+/// Runs `action` when a finger rests on `body`.
+pub(super) fn on_hold(
+    body: gpui::Div,
+    action: impl Fn(&(), &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Div {
+    body.relative().child(
+        gpui::canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, Default::default()),
+            move |_, hit, window, _| {
+                window.on_mouse_event(move |event: &gpui::LongPressEvent, phase, window, cx| {
+                    if phase == gpui::DispatchPhase::Bubble
+                        && event.phase == gpui::TouchPhase::Started
+                        && hit.is_hovered_at(event.start_position, window)
+                    {
+                        window.prevent_default();
+                        action(&(), window, cx);
+                    }
+                })
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    )
 }
 
 #[cfg(test)]
@@ -756,7 +832,7 @@ mod tests {
         let mut seen = (false, false);
         let mut external = None;
         app.update(cx, |app, _| {
-            let items = app.gallery_items(0);
+            let items = app.gallery_items("m");
             assert_eq!(
                 items.iter().map(Item::key).collect::<Vec<_>>(),
                 ["right", "https://example.org/map.png"]
@@ -786,6 +862,7 @@ mod tests {
                         reply.try_send("<b>Report</b>".into()).unwrap();
                         seen.1 = true;
                     }
+                    Request::Item { .. } => {}
                 }
             }
         }

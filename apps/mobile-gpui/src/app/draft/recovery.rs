@@ -54,7 +54,6 @@ impl App {
         // Upload handles belong to the old environment. Only carry local bytes.
         if !files.is_empty() {
             self.draft.attachments = files;
-            self.load_thumbnails(0, cx);
             self.sync_draft_uploads();
         }
         if self.save_draft_checked(cx)
@@ -232,7 +231,6 @@ impl App {
                 ..Default::default()
             };
             self.draft.attachments = files;
-            self.load_thumbnails(0, cx);
         }
     }
 
@@ -242,9 +240,7 @@ impl App {
         if self.draft.recovery.ticket.is_some() {
             return Some(body.child(self.local(self.send_error.as_deref().unwrap_or("Queued"))));
         }
-        if !self.draft.attachments.is_empty() {
-            body = body.child(self.attachment_chips(cx));
-        }
+        body = body.children(self.draft_tiles(cx));
         let label = self.local("Queue");
         let p = self.settings.prefs.appearance.palette();
         Some(
@@ -443,6 +439,7 @@ impl App {
             Ok(Some(thread)) if thread == ticket.thread => {
                 if current {
                     self.open(owner, thread, "New thread".into(), cx);
+                    self.start_at_top();
                 } else {
                     ticket.finish(true);
                 }
@@ -706,6 +703,7 @@ impl App {
         {
             ticket.finish(true);
             self.open(owner, ticket.thread.clone(), "New thread".into(), cx);
+            self.start_at_top();
             return;
         }
         let draft = restored.draft;
@@ -723,7 +721,6 @@ impl App {
         self.draft.workspace_chosen = true;
         self.draft.options = Some(draft.options.clone());
         self.draft.attachments = draft.files;
-        self.load_thumbnails(0, cx);
         self.model = model;
         if restored.dispatched {
             self.send_error = Some("No confirmation. Check the thread before retrying.".into());

@@ -2,11 +2,42 @@
 
 use gpui::{
     App, Bounds, Context, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, GlobalElementId, LayoutId, MouseButton, MouseDownEvent, PaintQuad,
-    Pixels, ShapedLine, SharedString, Style, StyledText, TextLayout, TextRun, UTF16Selection,
-    UnderlineStyle, Window, canvas, div, fill, hsla, point, prelude::*, px, relative, rgb, size,
+    FocusHandle, Focusable, Global, GlobalElementId, LayoutId, MouseButton, MouseDownEvent,
+    PaintQuad, Pixels, ShapedLine, SharedString, Style, StyledText, TextLayout, TextRun,
+    UTF16Selection, UnderlineStyle, Window, canvas, div, fill, hsla, point, prelude::*, px,
+    relative, rgb, size,
 };
-use std::{ops::Range, sync::Arc, time::Instant};
+use std::{collections::HashMap, ops::Range, sync::Arc, time::Instant};
+
+/// The theme's color for the hint in an empty inline field.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Hint(pub u32);
+
+impl Global for Hint {}
+
+/// How a reference in the text is drawn: its symbol, its color and its size on disk.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Chip {
+    pub icon: ChipIcon,
+    pub color: u32,
+    pub detail: SharedString,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum ChipIcon {
+    Glyph(&'static str, &'static [u8]),
+    Picture(Arc<gpui::Image>),
+}
+
+const CHIP_TEXT: f32 = 16.;
+const CHIP_DETAIL: f32 = CHIP_TEXT * 0.84;
+const CHIP_PAD: f32 = 5.;
+
+struct ChipMark {
+    label: usize,
+    detail: usize,
+    chip: Chip,
+}
 
 pub struct Submit;
 pub struct Edited;
@@ -44,21 +75,37 @@ enum InputLayout {
 struct Chips(Vec<(Range<usize>, Range<usize>)>);
 
 impl Chips {
-    fn project(source: &str) -> (String, Self) {
+    /// The text to lay out. A chip leaves room for its icon and its size, which are painted later.
+    fn project(
+        source: &str,
+        looks: &HashMap<String, Chip>,
+        blanks: impl Fn(Option<&Chip>) -> (usize, usize),
+    ) -> (String, Self, Vec<ChipMark>) {
         let mut chips = Self::default();
+        let mut marks = Vec::new();
         let mut rendered = String::new();
         let mut offset = 0;
         for r in crate::composer_context::refs(source) {
             rendered.push_str(&source[offset..r.range.start]);
             let start = rendered.len();
-            rendered.push('\u{a0}');
-            rendered.push_str(if r.label.is_empty() { r.kind } else { r.label });
-            rendered.push('\u{a0}');
+            let look = looks.get(r.id);
+            let (before, after) = blanks(look);
+            rendered.extend(std::iter::repeat_n('\u{a0}', before));
+            let label = rendered.len();
+            let name = if r.label.is_empty() { r.kind } else { r.label };
+            rendered.push_str(&name.replace(' ', "\u{a0}"));
+            let detail = rendered.len();
+            rendered.extend(std::iter::repeat_n('\u{a0}', after));
+            marks.extend(look.map(|chip| ChipMark {
+                label,
+                detail,
+                chip: chip.clone(),
+            }));
             offset = r.range.end;
             chips.0.push((r.range, start..rendered.len()));
         }
         rendered.push_str(&source[offset..]);
-        (rendered, chips)
+        (rendered, chips, marks)
     }
     fn map(&self, index: usize, to_source: bool) -> usize {
         let mut previous = (0, 0);
@@ -96,9 +143,11 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     mode: InputMode,
     inline: bool,
+    prose: bool,
     last_layout: Option<InputLayout>,
     /// Set while the text needs a second line: the width the narrow row gave it.
     wraps: Option<Pixels>,
+    looks: HashMap<String, Chip>,
 }
 
 impl EventEmitter<Submit> for TextInput {}
@@ -193,6 +242,13 @@ impl TextInput {
         }
     }
 
+    pub(crate) fn set_looks(&mut self, looks: HashMap<String, Chip>, cx: &mut Context<Self>) {
+        if self.looks != looks {
+            self.looks = looks;
+            cx.notify();
+        }
+    }
+
     pub fn reference_at(&self, position: gpui::Point<Pixels>) -> Option<String> {
         let InputLayout::Wrapped(layout, _, chips) = self.last_layout.as_ref()? else {
             return None;
@@ -251,9 +307,17 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             wraps: None,
+            looks: HashMap::new(),
             mode: InputMode::SingleLine,
             inline: false,
+            prose: false,
         }
+    }
+
+    /// The keyboard corrects, capitalizes and suggests words.
+    pub fn prose(mut self) -> Self {
+        self.prose = true;
+        self
     }
 
     pub fn inline(mut self) -> Self {
@@ -541,6 +605,24 @@ impl EntityInputHandler for TextInput {
         self.selected_range = self.edit_range(self.range_from_utf16(&range_utf16));
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
+    }
+
+    fn text_input_configuration(
+        &mut self,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> gpui::TextInputConfiguration {
+        gpui::TextInputConfiguration {
+            autocorrect: self.prose,
+            autocapitalize: if self.prose {
+                gpui::Autocapitalize::Sentences
+            } else {
+                gpui::Autocapitalize::None
+            },
+            // Text the keyboard predicts inside the field would count as typed.
+            suggestions: false,
+            ..Default::default()
+        }
     }
 
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -887,11 +969,31 @@ impl Render for TextInput {
 
         let empty = self.content.is_empty();
         let mut chips = Chips::default();
+        let mut marks = Vec::new();
+        let font = window.text_style().font();
         let mut text = StyledText::new(if empty {
             self.placeholder.clone()
         } else if self.inline && self.content.contains("t3-context://v1/") {
-            let (rendered, tokens) = Chips::project(&self.content);
+            let measure = |text: &str, size: f32| chip_text(text, size, 0, &font, window).width;
+            let blank = measure("\u{a0}", CHIP_TEXT).max(px(1.));
+            let fill = |width: Pixels| (width / blank).ceil() as usize;
+            let (rendered, tokens, drawn) =
+                Chips::project(&self.content, &self.looks, |chip| match chip {
+                    Some(chip) => (
+                        fill(px(CHIP_PAD + CHIP_TEXT * 1.25)),
+                        fill(
+                            px(CHIP_PAD)
+                                + if chip.detail.is_empty() {
+                                    px(0.)
+                                } else {
+                                    measure(&format!(" {}", chip.detail), CHIP_DETAIL)
+                                },
+                        ),
+                    ),
+                    None => (1, 1),
+                });
             chips = tokens;
+            marks = drawn;
             rendered.into()
         } else {
             self.content.clone()
@@ -902,9 +1004,16 @@ impl Render for TextInput {
             .map(|(_, range)| {
                 (
                     range.clone(),
-                    gpui::HighlightStyle {
-                        background_color: Some(gpui::rgba(0x448aff38).into()),
-                        ..Default::default()
+                    match marks.iter().find(|mark| range.contains(&mark.label)) {
+                        Some(mark) => gpui::HighlightStyle {
+                            color: Some(rgb(mark.chip.color).into()),
+                            font_weight: Some(crate::MEDIUM),
+                            ..Default::default()
+                        },
+                        None => gpui::HighlightStyle {
+                            background_color: Some(gpui::rgba(0x448aff38).into()),
+                            ..Default::default()
+                        },
                     },
                 )
             })
@@ -951,7 +1060,7 @@ impl Render for TextInput {
             .whitespace_normal()
             .when(empty, |field| {
                 if self.inline {
-                    field.text_color(rgb(0x888888))
+                    field.text_color(rgb(cx.try_global().map_or(0x888888, |Hint(color)| *color)))
                 } else {
                     field.text_color(hsla(0., 0., 1., 0.35))
                 }
@@ -994,6 +1103,9 @@ impl Render for TextInput {
                         .restrict_scroll_to_axis()
                         .track_scroll(scroll)
                         .on_scroll(cx.listener(Self::on_scroll))
+                        .when(empty && self.inline, |d| {
+                            d.whitespace_nowrap().text_ellipsis()
+                        })
                         .child(text),
                 );
         } else {
@@ -1003,6 +1115,9 @@ impl Render for TextInput {
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 window.handle_input(&focus, ElementInputHandler::new(bounds, input.clone()), cx);
+                window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                    paint_chips(&marks, &layout, &font, window, cx);
+                });
                 if (focus.is_focused(window) || reveal.is_some())
                     && let Some(position) = layout.position_for_index(cursor)
                 {
@@ -1046,6 +1161,83 @@ impl Render for TextInput {
             },
         );
         field.child(overlay.absolute().inset_0())
+    }
+}
+
+fn chip_text(text: &str, size: f32, color: u32, font: &gpui::Font, window: &Window) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: gpui::Font {
+            weight: crate::MEDIUM,
+            ..font.clone()
+        },
+        color: rgb(color).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text.to_owned().into(), px(size), &[run], None)
+}
+
+fn paint_chips(
+    marks: &[ChipMark],
+    layout: &TextLayout,
+    font: &gpui::Font,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let row = layout.line_height();
+    for ChipMark {
+        label,
+        detail,
+        chip,
+    } in marks
+    {
+        if let Some(at) = layout.position_for_index(*label) {
+            let bounds = Bounds::new(
+                at + point(px(CHIP_TEXT * -1.25), (row - px(CHIP_TEXT)) / 2.),
+                size(px(CHIP_TEXT), px(CHIP_TEXT)),
+            );
+            match &chip.icon {
+                ChipIcon::Glyph(name, data) => {
+                    window
+                        .paint_svg(
+                            bounds,
+                            SharedString::from(format!("chip-{name}")),
+                            Some(data),
+                            gpui::TransformationMatrix::default(),
+                            rgb(chip.color).into(),
+                            cx,
+                        )
+                        .ok();
+                }
+                ChipIcon::Picture(image) => {
+                    if let Some(image) = Arc::clone(image).use_render_image(window, cx) {
+                        window
+                            .paint_image(bounds, bounds, Default::default(), image, 0, false)
+                            .ok();
+                    }
+                }
+            }
+        }
+        if !chip.detail.is_empty()
+            && let Some(at) = layout.position_for_index(*detail)
+        {
+            let text = format!(" {}", chip.detail);
+            // Both sizes stand on one baseline.
+            chip_text(&text, CHIP_DETAIL, chip.color, font, window)
+                .paint(
+                    at + point(px(0.), px((CHIP_TEXT - CHIP_DETAIL) * 0.36)),
+                    row,
+                    gpui::TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
+        }
     }
 }
 

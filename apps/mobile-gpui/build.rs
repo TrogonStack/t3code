@@ -41,9 +41,11 @@ fn catalog_plural(value: &serde_json::Value) -> Option<Vec<(&str, String)>> {
         .iter()
         .map(|(category, text)| {
             let (text, _) = catalog_label(text)?;
-            Some((category.as_str(), format!("{before}{text}{after}")))
+            let category = if category == "=1" { "one" } else { category };
+            Some((category, format!("{before}{text}{after}")))
         })
-        .collect()
+        .collect::<Option<std::collections::BTreeMap<_, _>>>()
+        .map(|forms| forms.into_iter().collect())
 }
 
 fn settings_labels() {
@@ -56,11 +58,23 @@ fn settings_labels() {
         "src/app/settings.rs",
         "src/app/messaging.rs",
         "src/app/transcript.rs",
+        "src/app/transcript/code.rs",
         "src/app/queue.rs",
+        "src/app/queue_sheet.rs",
+        "src/app/context_sheet.rs",
+        "src/app/mentions.rs",
+        "src/app/popup.rs",
+        "src/app/message_footer.rs",
         "src/app/work.rs",
+        "src/app/work/detail.rs",
+        "src/app/work/agents.rs",
+        "src/app/feed.rs",
+        "src/app/feed/summary.rs",
+        "src/app/feed/turns.rs",
         "src/app/outgoing.rs",
         "src/app/conversation.rs",
         "src/app/requests.rs",
+        "src/app/requests/question.rs",
         "src/app/media.rs",
         "src/net/media.rs",
         "src/app/draft.rs",
@@ -261,7 +275,58 @@ fn source_highlights() {
         .compile("t3_source_highlights");
 }
 
+/// The icon of a file by its name and extension, as the other clients choose it.
+fn file_icons() {
+    use std::{fmt::Write, fs, path::PathBuf};
+    let table = "../../packages/shared/src/markdownFileIcon.ts";
+    let images = fs::canonicalize("../mobile/assets/file-icons").unwrap();
+    println!("cargo:rerun-if-changed={table}");
+    println!("cargo:rerun-if-changed={}", images.display());
+    let source = fs::read_to_string(table).unwrap();
+    let mut code = String::new();
+    for (name, constant) in [
+        ("icon_by_name", "const FILE_ICON_BY_NAME"),
+        ("icon_by_extension", "const FILE_ICON_BY_EXTENSION"),
+    ] {
+        writeln!(
+            code,
+            "fn {name}(key: &str) -> Option<&'static str> {{ Some(match key {{"
+        )
+        .unwrap();
+        let (_, rows) = source.split_once(constant).unwrap();
+        let (_, rows) = rows.split_once(" = {").unwrap();
+        let (rows, _) = rows.split_once("};").unwrap();
+        for (key, icon) in rows
+            .split(',')
+            .filter_map(|row| row.trim().split_once(": "))
+        {
+            let [key, icon] = [key, icon].map(|text| text.trim().trim_matches('"'));
+            writeln!(code, "{key:?} => {icon:?},").unwrap();
+        }
+        code.push_str("_ => return None }) }\n");
+    }
+    code.push_str("static FILE_ICONS: &[(&str, &[u8])] = &[\n");
+    let mut files: Vec<_> = fs::read_dir(&images)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    files.sort();
+    for path in files {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        if let Some(name) = name.strip_prefix("pierre_") {
+            writeln!(code, "({name:?}, include_bytes!({path:?})),").unwrap();
+        }
+    }
+    code.push_str("];\n");
+    fs::write(
+        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("file_icons.rs"),
+        code,
+    )
+    .unwrap();
+}
+
 fn main() {
+    file_icons();
     source_highlights();
     settings_labels();
     println!("cargo:rerun-if-changed=src/filter_buttons.m");
@@ -307,6 +372,7 @@ fn main() {
         "WebKit",
         "PDFKit",
         "UniformTypeIdentifiers",
+        "Photos",
         "PhotosUI",
         "QuickLook",
         "ImageIO",

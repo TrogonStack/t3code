@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod appearance;
 mod artifact;
+mod context_sheet;
 mod controls;
 mod conversation;
 mod draft;
@@ -23,19 +24,25 @@ mod draft_uploads;
 mod draft_voice;
 mod environment_settings;
 mod favicons;
+mod feed;
 mod gallery;
 mod glass;
 #[cfg(all(test, target_os = "macos", feature = "headless-screenshots"))]
 mod headless_screenshots;
 mod inbox;
 mod media;
+mod mentions;
+mod message_files;
+mod message_footer;
 mod messaging;
 mod motion;
 #[cfg(all(target_os = "ios", not(test)))]
 mod native_controls;
 mod navigation;
 mod outgoing;
+mod popup;
 mod queue;
+mod queue_sheet;
 mod requests;
 mod scheduled;
 mod servers;
@@ -44,10 +51,12 @@ mod swipe;
 mod thread_empty;
 mod thread_filters;
 mod thread_header;
+mod tiles;
 mod transcript;
 mod usage_cards;
 mod usage_limit_cards;
 mod usage_screen;
+mod user_message;
 mod work;
 
 const PANEL: u32 = 0x1a2234;
@@ -192,12 +201,15 @@ pub struct App {
     environment_settings: environment_settings::State,
     usage: usage_screen::State,
     queue: queue::Editor,
+    popup: Option<popup::Popup>,
     requests: requests::State,
     conversation: conversation::State,
     outgoing: outgoing::State,
     follow_up: messaging::FollowUp,
     transcript: Option<Vec<Entry>>,
+    work: work::State,
     media: media::State,
+    shelf: tiles::Shelf,
     markdown: transcript::Cache,
     thread_error: Option<String>,
     scroll: ListState,
@@ -233,6 +245,8 @@ impl App {
         let token = launch_value("T3CODE_GPUI_PAIRING_TOKEN").unwrap_or_default();
         let url = cx.new(|cx| TextInput::new("Server URL", &url, cx));
         let token = cx.new(|cx| TextInput::new("Pairing token", &token, cx));
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             this.active = window.is_window_active();
             if this.active {
@@ -304,12 +318,15 @@ impl App {
             environment_settings: Default::default(),
             usage: usage_screen::State::default(),
             queue: Default::default(),
+            popup: None,
             requests: Default::default(),
             conversation: Default::default(),
             outgoing: Default::default(),
             follow_up: Default::default(),
             transcript: None,
+            work: Default::default(),
             media: Default::default(),
+            shelf: Default::default(),
             markdown: Default::default(),
             thread_error: None,
             scroll: ListState::new(1, ListAlignment::Bottom, px(300.)),
@@ -399,6 +416,7 @@ impl App {
                 {
                     self.queue.receive(state);
                     self.sync_requests(cx);
+                    self.follow_turn();
                 }
             }
             Update::Failed(message) => {
@@ -500,6 +518,14 @@ impl App {
             Update::DraftFiles(reply) => self.draft_files(owner, reply),
             Update::Inspect(reply) => self.receive_inspect(owner, *reply),
             Update::Archive(reply) => self.receive_archive(owner, reply, cx),
+            Update::Lifecycle(reply)
+                if matches!(
+                    reply.request.action,
+                    crate::net::lifecycle::Action::Fork { .. }
+                ) =>
+            {
+                self.forked(owner, reply, cx)
+            }
             Update::Lifecycle(reply) => self.receive_lifecycle(owner, reply, cx),
             Update::SettingSaved(success) => self.setting_saved(owner, success),
             Update::Scheduled(reply) => self.receive_scheduled(owner, reply, cx),
@@ -526,6 +552,7 @@ impl App {
                     Ok(launched) => {
                         if let Some(id) = launched {
                             self.open(owner, id, "New thread".into(), cx);
+                            self.start_at_top();
                         } else {
                             self.reset_input(cx);
                             self.prepare_next_reply();
@@ -609,15 +636,7 @@ impl App {
                         self.draft_voice = None;
                     }
                     title.clone_from(&row.title);
-                    if self
-                        .media
-                        .zen
-                        .as_ref()
-                        .is_some_and(|(running, _)| *running != row.running)
-                        && let Some((_, entries)) = self.media.zen.take()
-                    {
-                        self.present_entries(entries);
-                    }
+                    self.follow_turn();
                     self.restore_reply(cx);
                     self.record_visit(cx);
                 }
@@ -640,7 +659,12 @@ impl App {
                 if env.access.read
                     && matches!(&self.screen,Screen::Thread{owner:current,id,..} if *current==owner && id==&thread)
                 {
+                    let runs_only = media.changes.is_empty() && !media.runs.is_empty();
                     self.media.receive(media);
+                    if runs_only {
+                        self.refresh_feed();
+                        cx.notify();
+                    }
                 }
                 return;
             }
@@ -1138,6 +1162,10 @@ impl Render for App {
             }
         }
         let palette = self.settings.prefs.appearance.palette();
+        let hint = crate::input::Hint(palette.placeholder);
+        if cx.try_global() != Some(&hint) {
+            cx.set_global(hint);
+        }
         let size = self.settings.prefs.appearance.text_size();
         let font = self.settings.prefs.appearance.font();
         let screen = self.navigation_view(window, cx);

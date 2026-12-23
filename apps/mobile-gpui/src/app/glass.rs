@@ -25,6 +25,10 @@ pub(super) enum Layer {
         light: bool,
         tint: u32,
     },
+    ScrollEnd {
+        light: bool,
+        tint: u32,
+    },
     Back {
         light: bool,
         tint: u32,
@@ -226,6 +230,10 @@ pub(super) mod native {
                 Layer::Compose { light, tint } => {
                     t3_glass_surface(host, 1, x, y, w, h, light);
                     t3_glass_icon(host, 4, tint, x, y, w, h, 0., false);
+                }
+                Layer::ScrollEnd { light, tint } => {
+                    t3_glass_surface(host, 4, x, y, w, h, light);
+                    t3_glass_icon(host, 6, tint, x, y, w, h, 0., false);
                 }
                 Layer::Back { light, tint } => {
                     t3_glass_surface(host, 3, x, y, w, h, light);

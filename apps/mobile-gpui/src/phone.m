@@ -58,6 +58,16 @@ void t3_confirm(UIView *host, const char *title, const char *message,
     [parent presentViewController:alert animated:YES completion:nil];
 }
 
+void t3_share(UIView *host, const char *text) {
+    UIViewController *parent = host.window.rootViewController;
+    NSString *message = [NSString stringWithUTF8String:text];
+    if (!message || !parent.view.window || parent.presentedViewController) return;
+    UIActivityViewController *sheet = [[UIActivityViewController alloc]
+        initWithActivityItems:@[message] applicationActivities:nil];
+    sheet.popoverPresentationController.sourceView = parent.view;
+    [parent presentViewController:sheet animated:YES completion:nil];
+}
+
 // GPUI ignores a PNG's color profile, so a Display P3 raster would show the wrong colors.
 static UIGraphicsImageRendererFormat *T3PlainFormat(void) {
     UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];

@@ -1,12 +1,15 @@
 use super::*;
 use crate::app::appearance::{Palette, tint};
-use crate::icons::{self, Chevron};
+use crate::icons;
 use crate::net::{
     queue::{Action, Request},
     requests::{Answer, Approval, Draft, FullAccess, Question, UserInput, Visible, approval_text},
 };
 use gpui::{Div, ScrollHandle, Stateful};
 use std::{collections::HashMap, rc::Rc};
+use unicode_segmentation::UnicodeSegmentation;
+
+mod question;
 
 type Key = (Owner, String, String);
 
@@ -18,6 +21,8 @@ pub(super) struct State {
     failed: Option<String>,
     collapsed: Option<String>,
     why: Option<String>,
+    picking: bool,
+    unattached: Option<String>,
 }
 
 struct Form {
@@ -41,6 +46,8 @@ impl State {
         self.failed = None;
         self.collapsed = None;
         self.why = None;
+        self.picking = false;
+        self.unattached = None;
     }
 
     pub(super) fn disconnected(&mut self) {
@@ -75,19 +82,20 @@ fn action(id: String, title: String, tone: Tone, enabled: bool, p: Palette) -> S
         .items_center()
         .justify_center()
         .text_center()
-        .text_size(px(16.))
+        .text_size(px(14.))
+        .line_height(px(19.))
         .font_weight(crate::MEDIUM)
         .child(title);
     if tone == Tone::Text {
         return button.text_color(rgb(if enabled { p.accent } else { p.muted }));
     }
     if !enabled {
-        return button.bg(rgb(p.panel)).text_color(rgb(p.muted));
+        return button.bg(rgb(p.subtle_strong)).text_color(rgb(p.muted));
     }
     match tone {
         Tone::Primary => button.bg(rgb(p.accent)).text_color(rgb(p.on_accent())),
-        Tone::Danger => button.bg(tint(p.danger, 0.14)).text_color(rgb(p.danger)),
-        _ => button.bg(rgb(p.panel)).text_color(rgb(p.text)),
+        Tone::Danger => button.bg(rgb(p.danger_bg)).text_color(rgb(p.danger)),
+        _ => button.bg(rgb(p.subtle_strong)).text_color(rgb(p.text)),
     }
 }
 
@@ -102,23 +110,56 @@ fn card(p: Palette) -> Div {
         .rounded(px(20.))
         .border_1()
         .border_color(rgb(p.line))
-        .bg(rgb(p.card))
+        .bg(rgb(p.card_alt))
         .text_color(rgb(p.text))
 }
 
-fn eyebrow(label: String, p: Palette) -> Div {
-    div()
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(rgb(p.muted))
-        .child(label.to_uppercase())
+/// Letter spacing, which the text system has no setting for. Scripts that join or stack their
+/// letters are left whole.
+fn tracked(label: String, size: f32, space: f32, family: &'static str, cx: &gpui::App) -> Div {
+    let apart = |c: char| matches!(u32::from(c), 0..0x300 | 0x370..0x483 | 0x48a..0x530 | 0x1100..0x1200 | 0x2000..0x2070 | 0x3000..0xd7b0);
+    let line = div()
+        .flex()
+        .flex_wrap()
+        .text_size(px(size))
+        .font_weight(FontWeight::BOLD);
+    if !label.chars().all(apart) {
+        return line.child(div().min_w_0().child(label));
+    }
+    let run = gpui::TextRun {
+        len: label.len(),
+        font: gpui::font(family).bold(),
+        ..Default::default()
+    };
+    // A text element takes whole points, which would add up to half a point per letter.
+    let shaped = gpui::WindowTextSystem::new(cx.text_system().clone()).layout_line(
+        &label,
+        px(size),
+        &[run],
+        None,
+    );
+    line.children(label.split_word_bound_indices().map(|(start, word)| {
+        div()
+            .flex()
+            .flex_none()
+            .max_w_full()
+            .flex_wrap()
+            .children(word.grapheme_indices(true).map(|(at, letter)| {
+                let at = start + at;
+                let width = shaped.x_for_index(at + letter.len()) - shaped.x_for_index(at);
+                div()
+                    .flex_none()
+                    .w(width + px(space))
+                    .whitespace_nowrap()
+                    .child(letter.to_owned())
+            }))
+    }))
 }
 
 fn heading(label: String) -> Div {
     div()
         .text_size(px(18.))
-        .line_height(px(23.))
+        .line_height(px(23.33))
         .font_weight(FontWeight::BOLD)
         .child(label)
 }
@@ -231,9 +272,12 @@ impl App {
             if question.custom {
                 let initial = draft.custom.clone().unwrap_or_default();
                 let field = cx.new(|cx| {
-                    TextInput::new(&prompt, &initial, cx)
-                        .multiline(px(23.), px(138.))
-                        .inline()
+                    let field = TextInput::new(&prompt, &initial, cx).prose();
+                    if question.initial.is_some() {
+                        field.multiline(px(23.), px(138.)).inline()
+                    } else {
+                        field.inline()
+                    }
                 });
                 let (key, asked) = (key.clone(), question.clone());
                 cx.subscribe(&field, move |app, field, _: &Edited, cx| {
@@ -299,6 +343,7 @@ impl App {
         });
         self.commands.try_send((key.0, command)).ok()?;
         self.requests.failed = None;
+        self.requests.unattached = None;
         self.requests.sending = Some(key);
         Some(rx)
     }
@@ -442,21 +487,24 @@ impl App {
         true
     }
 
+    /// The approval, which scrolls as a whole, and the question, which scrolls inside its card.
     pub(super) fn request_cards(
         &mut self,
         width: f32,
         cx: &Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
+    ) -> (Vec<Div>, Option<Div>) {
         let Some(state) = self.queue.state.clone() else {
-            return vec![];
+            return (vec![], None);
         };
         let mut cards = vec![];
         if let Some(request) = state.requests.approvals.first() {
-            cards.push(self.approval_card(request, cx).into_any_element());
+            cards.push(self.approval_card(request, cx));
         }
-        if let Some(request) = state.requests.inputs.first() {
-            cards.push(self.question_card(request, width, cx).into_any_element());
-        }
+        let question = state
+            .requests
+            .inputs
+            .first()
+            .map(|request| self.question_card(request, width, cx));
         if state.requests.elsewhere {
             let p = self.settings.prefs.appearance.palette();
             cards.push(
@@ -466,14 +514,22 @@ impl App {
                     .child(small(
                         self.local("The agent needs an answer this app cannot give yet. Open this thread in the web or desktop app."),
                         p.muted,
-                    ))
-                    .into_any_element(),
+                    )),
             );
         }
-        cards
+        (cards, question)
     }
 
-    fn blocked_note(&self, copy: &str, p: Palette) -> Option<Div> {
+    fn stale_note(&self, p: Palette) -> Div {
+        small(
+            self.local("The provider process for this request is no longer available. Interrupt or restart the run to continue."),
+            p.muted,
+        )
+        .text_size(px(14.))
+        .line_height(px(20.))
+    }
+
+    fn blocked_note(&self, copy: &str, color: u32) -> Option<Div> {
         if self.may_answer() {
             return None;
         }
@@ -486,7 +542,7 @@ impl App {
             .any(|env| env.id == *owner && env.status == Status::Connected);
         Some(small(
             self.local(if online { copy } else { "Environment offline" }),
-            p.muted,
+            color,
         ))
     }
 
@@ -500,46 +556,59 @@ impl App {
         })
     }
 
+    fn eyebrow(&self, label: String, cx: &gpui::App) -> Div {
+        let a = &self.settings.prefs.appearance;
+        tracked(label.to_uppercase(), 12., 1.1, a.font(), cx)
+            .line_height(px(16.33))
+            .text_color(rgb(a.palette().muted))
+    }
+
     fn approval_card(&self, request: &Approval, cx: &Context<Self>) -> Div {
         let p = self.settings.prefs.appearance.palette();
         let mono = self.settings.prefs.appearance.mono();
         let mut body = card(p)
             .debug_selector(|| "approval-card".into())
-            .child(eyebrow(self.local("Approval needed"), p))
+            .child(self.eyebrow(self.local("Approval needed"), cx))
             .child(heading(if request.hooks.is_some() {
                 self.local("Run this repository's push hooks?")
             } else {
                 request.title.clone()
             }));
         if let Some(hooks) = &request.hooks {
-            let field = |label: &str, value: String| {
+            let field = |label: &str, name: &str, code: &str| {
+                let lead = if name.is_empty() {
+                    String::new()
+                } else {
+                    format!("{name}  ")
+                };
+                let start = lead.len();
+                let text = lead + code;
+                let end = text.len();
                 div()
                     .flex()
                     .flex_col()
+                    .gap(px(1.75))
                     .child(small(self.local(label), p.muted))
                     .child(
-                        div()
-                            .font_family(mono)
-                            .text_size(px(14.))
-                            .line_height(px(19.))
-                            .child(value),
+                        div().text_size(px(14.)).line_height(px(21.)).child(
+                            gpui::StyledText::new(text)
+                                .with_font_family_overrides([(start..end, mono.into())]),
+                        ),
                     )
             };
             body = body.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(5.))
-                    .child(field("Branch", hooks.branch.clone()))
+                    .gap(px(5.25))
+                    .child(field("Branch", "", &hooks.branch))
+                    .children(hooks.files.iter().map(|file| field("Hook file", "", file)))
                     .children(
                         hooks
-                            .files
+                            .commands
                             .iter()
-                            .map(|file| field("Hook file", file.clone())),
-                    )
-                    .children(hooks.commands.iter().map(|(name, command)| {
-                        field("Configured hook", format!("{name}  {command}"))
-                    })),
+                            .map(|(name, command)| field("Configured hook", name, command)),
+                    ),
             );
         } else if let Some(detail) = self
             .requests
@@ -553,7 +622,7 @@ impl App {
                     .max_h(px(140.))
                     .overflow_y_scroll()
                     .text_size(px(14.))
-                    .line_height(px(20.))
+                    .line_height(px(21.))
                     .text_color(rgb(p.muted))
                     .child(shown(text, p))
             };
@@ -566,45 +635,44 @@ impl App {
                         )
                         .replace("{count}", &hidden.to_string()),
                         p.warning,
-                    ))
+                    ).line_height(px(19.5)))
                     .child(scrolled("approval-ending", ending).track_scroll(&detail.scroll));
             }
         }
         if let Some(reason) = &request.reason {
-            body = body.child(small(reason.clone(), p.warning));
+            body = body.child(small(reason.clone(), p.warning).line_height(px(19.5)));
         }
         if let Some(kind) = request.full_access {
             let open = self.requests.why.as_deref() == Some(request.id.as_str());
             let id = request.id.clone();
+            let explanation = open.then(|| {
+                small(self.local(match kind {
+                    FullAccess::AskRule => "Full access skips approvals, but an ask rule in the agent's own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts.",
+                    FullAccess::ProviderCheck => "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. T3 Code can't turn these off, so check the request and approve it if it's what you expect.",
+                }), p.muted)
+                .mt(px(3.5))
+                .line_height(px(19.5))
+            });
             body = body.child(
-                small(self.local("Why am I being asked this?"), p.muted)
+                div()
                     .id("approval-why")
                     .debug_selector(|| "approval-why".into())
                     .role(gpui::Role::Button)
                     .aria_expanded(open)
-                    .font_weight(FontWeight::BOLD)
-                    .underline()
+                    .child(
+                        small(self.local("Why am I being asked this?"), p.muted)
+                            .font_weight(FontWeight::BOLD)
+                            .underline(),
+                    )
+                    .children(explanation)
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.requests.why = (!open).then(|| id.clone());
                         cx.notify();
                     })),
             );
-            if open {
-                body = body.child(small(self.local(match kind {
-                    FullAccess::AskRule => "Full access skips approvals, but an ask rule in the agent's own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts.",
-                    FullAccess::ProviderCheck => "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. T3 Code can't turn these off, so check the request and approve it if it's what you expect.",
-                }), p.muted));
-            }
         }
         if !request.live {
-            body = body.child(
-                small(
-                    self.local("The provider process for this request is no longer available. Interrupt or restart the run to continue."),
-                    p.muted,
-                )
-                .text_size(px(14.))
-                .line_height(px(20.)),
-            );
+            body = body.child(self.stale_note(p));
         }
         let defaults = [
             ("accept", "Allow once"),
@@ -618,7 +686,7 @@ impl App {
         });
         let choices = request.choices.as_deref().unwrap_or(&defaults);
         if let Some(warning) = choices.iter().find_map(|choice| choice.warning.clone()) {
-            body = body.child(small(warning, p.warning));
+            body = body.child(small(warning, p.warning).line_height(px(19.5)));
         }
         let enabled = request.live && self.requests.sending.is_none() && self.may_answer();
         body.child(
@@ -655,299 +723,6 @@ impl App {
                 })),
         )
         .children(self.failed_note(&request.id, p))
-        .children(self.blocked_note("This connection cannot respond to approvals.", p))
+        .children(self.blocked_note("This connection cannot respond to approvals.", p.muted))
     }
-
-    fn question_card(&mut self, request: &UserInput, width: f32, cx: &Context<Self>) -> Div {
-        let p = self.settings.prefs.appearance.palette();
-        let collapsed = self.requests.collapsed.as_deref() == Some(request.id.as_str());
-        let id = request.id.clone();
-        let toggle = cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
-            window.blur(cx);
-            window.dismiss_virtual_keyboard();
-            app.requests.collapsed = (!collapsed).then(|| id.clone());
-            cx.notify();
-        });
-        let title = self.local("User input needed");
-        if collapsed {
-            return div().child(
-                div()
-                    .id("expand-question")
-                    .debug_selector(|| "expand-question".into())
-                    .role(gpui::Role::Button)
-                    .aria_label(title.clone())
-                    .aria_expanded(false)
-                    .flex_none()
-                    .min_h(px(45.5))
-                    .pl(px(14.))
-                    .pr(px(14.))
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .bg(rgb(p.card))
-                    .child(eyebrow(title, p).flex_1().min_w_0().truncate())
-                    .child(small(
-                        self.local_count("{count} questions", request.questions.len() as i64),
-                        p.muted,
-                    ))
-                    .child(Chevron::Expand { expanded: true }.render(p.muted))
-                    .on_click(toggle),
-            );
-        }
-        let key = self.request_key(&request.id);
-        let Some((drafts, fields, prompts, previews)) = key
-            .as_ref()
-            .and_then(|key| self.requests.forms.get(key))
-            .map(|form| {
-                (
-                    form.drafts.clone(),
-                    form.fields.clone(),
-                    form.prompts.clone(),
-                    form.previews.clone(),
-                )
-            })
-        else {
-            return div();
-        };
-        let mut body = card(p).debug_selector(|| "question-card".into()).child(
-            div()
-                .flex()
-                .items_start()
-                .gap(px(8.75))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.5))
-                        .child(eyebrow(title, p))
-                        .child(heading(self.local("Fill in the pending answers"))),
-                )
-                .child(
-                    div()
-                        .id("collapse-question")
-                        .debug_selector(|| "collapse-question".into())
-                        .role(gpui::Role::Button)
-                        .aria_label(self.local("Collapse user input"))
-                        .size(px(28.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(rgb(p.panel))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(Chevron::Expand { expanded: false }.render(p.muted))
-                        .on_click(toggle),
-                )
-                .children(self.can_stop().then(|| {
-                    div()
-                        .id("stop-question")
-                        .debug_selector(|| "stop-question".into())
-                        .role(gpui::Role::Button)
-                        .aria_label(self.local("Stop"))
-                        .size(px(28.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(rgb(p.danger))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icons::stop(13., 0xffffff))
-                        .on_click(cx.listener(|app, _, window, cx| app.stop_run(window, cx)))
-                })),
-        );
-        if !request.answerable {
-            body = body.child(
-                small(
-                    self.local("The provider process for this request is no longer available. Interrupt or restart the run to continue."),
-                    p.muted,
-                )
-                .text_size(px(14.))
-                .line_height(px(20.)),
-            );
-        }
-        let idle = self.requests.sending.is_none() && self.may_answer();
-        let enabled = idle && request.answerable;
-        for (i, question) in request.questions.iter().enumerate() {
-            let draft = drafts.get(&question.id).cloned().unwrap_or_default();
-            let mut section = div().flex().flex_col().gap(px(7.)).pt(px(3.5)).when(
-                !question.header.is_empty(),
-                |d| {
-                    d.child(
-                        small(question.header.to_uppercase(), p.muted)
-                            .font_weight(FontWeight::BOLD),
-                    )
-                },
-            );
-            if let Some(blocks) = prompts.get(i) {
-                section = section.child(transcript::message(
-                    blocks,
-                    self,
-                    usize::MAX - i,
-                    false,
-                    width - 30.,
-                    cx,
-                ));
-            }
-            for (n, choice) in question.choices.iter().enumerate() {
-                let preview = previews
-                    .get(&(question.id.clone(), choice.value.clone()))
-                    .cloned()
-                    .map(|blocks| {
-                        div().px(px(12.25)).child(transcript::message(
-                            &blocks,
-                            self,
-                            usize::MAX - 100 - i * 32 - n,
-                            false,
-                            width - 55.,
-                            cx,
-                        ))
-                    });
-                let selected = question.selected(&draft, &choice.value);
-                let (key, asked, value) = (key.clone(), question.clone(), choice.value.clone());
-                section = section
-                    .child(
-                        choice_row(
-                            format!("question-{i}-choice-{n}"),
-                            question,
-                            choice,
-                            selected,
-                            p,
-                        )
-                        .when(!enabled, |d| d.opacity(0.6))
-                        .when(enabled, |d| {
-                            d.on_click(cx.listener(move |app, _, _, cx| {
-                                let Some(form) =
-                                    key.as_ref().and_then(|k| app.requests.forms.get_mut(k))
-                                else {
-                                    return;
-                                };
-                                asked.toggle(
-                                    form.drafts.entry(asked.id.clone()).or_default(),
-                                    &value,
-                                );
-                                if let Some(field) = form.fields.get(&asked.id) {
-                                    field.update(cx, |field, cx| field.reset("", cx));
-                                }
-                                cx.notify();
-                            }))
-                        }),
-                    )
-                    .children(preview);
-            }
-            if let Some(field) = fields.get(&question.id).filter(|_| enabled) {
-                section = section.child(
-                    div()
-                        .debug_selector(|| format!("question-{i}-custom"))
-                        .min_h(px(54.))
-                        .px(px(12.25))
-                        .py(px(14.5))
-                        .rounded(px(14.))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .bg(rgb(p.card))
-                        .text_size(px(16.))
-                        .line_height(px(23.))
-                        .child(field.clone()),
-                );
-            }
-            body = body.child(section);
-        }
-        let answers = request.answers(&drafts);
-        let ready = enabled && answers.is_some();
-        let id = request.id.clone();
-        body.when(request.answerable, |d| {
-            d.child(
-                action(
-                    "submit-answers".into(),
-                    self.local("Submit answers"),
-                    Tone::Primary,
-                    ready,
-                    p,
-                )
-                .when_some(answers.filter(|_| ready), |button, answers| {
-                    button.on_click(cx.listener(move |app, _, window, cx| {
-                        window.blur(cx);
-                        window.dismiss_virtual_keyboard();
-                        app.answer(&id, Answer::Submit(answers.clone()), cx);
-                    }))
-                }),
-            )
-        })
-        .when(request.dismissible, |d| {
-            let id = request.id.clone();
-            d.child(
-                action(
-                    "dismiss-question".into(),
-                    self.local("Dismiss without answering"),
-                    Tone::Text,
-                    idle,
-                    p,
-                )
-                .when(idle, |button| {
-                    button.on_click(
-                        cx.listener(move |app, _, _, cx| app.answer(&id, Answer::Dismiss, cx)),
-                    )
-                }),
-            )
-        })
-        .children(self.failed_note(&request.id, p))
-        .children(self.blocked_note("This connection cannot submit answers.", p))
-    }
-}
-
-fn choice_row(
-    id: String,
-    question: &Question,
-    choice: &crate::net::requests::QuestionChoice,
-    selected: bool,
-    p: Palette,
-) -> Stateful<Div> {
-    div()
-        .id(id.clone())
-        .debug_selector(|| id)
-        .role(if question.multiple {
-            gpui::Role::CheckBox
-        } else {
-            gpui::Role::RadioButton
-        })
-        .aria_label(choice.label.clone())
-        .aria_selected(selected)
-        .min_h(px(42.))
-        .px(px(12.25))
-        .py(px(10.5))
-        .flex()
-        .items_center()
-        .gap(px(8.75))
-        .rounded(px(14.))
-        .border_1()
-        .border_color(rgb(if selected { p.accent } else { p.line }))
-        .bg(if selected {
-            tint(p.accent, 0.1)
-        } else {
-            rgb(p.card)
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(14.))
-                .line_height(px(19.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(if selected { p.text } else { p.muted }))
-                        .child(choice.label.clone()),
-                )
-                .children(choice.description.clone().map(|text| {
-                    div()
-                        .line_height(px(20.))
-                        .text_color(rgb(p.muted))
-                        .child(text)
-                })),
-        )
 }

@@ -158,8 +158,6 @@ impl App {
                 .any(|(a, b)| !Arc::ptr_eq(a, b))
         {
             self.draft.attachments = frame.files;
-            self.draft.thumbnails.clear();
-            self.load_thumbnails(0, cx);
             self.sync_draft_uploads();
         }
         self.input

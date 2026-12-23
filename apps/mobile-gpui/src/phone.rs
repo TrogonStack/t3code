@@ -15,6 +15,7 @@ mod native {
             context: *mut c_void,
             finish: extern "C" fn(*mut c_void, bool),
         );
+        fn t3_share(host: *mut c_void, text: *const c_char);
         fn t3_activity_alert();
         fn t3_selection_tick();
         fn t3_reduce_motion() -> bool;
@@ -59,6 +60,11 @@ mod native {
             }
         }
         rx
+    }
+    pub fn share(host: *mut c_void, text: &str) {
+        if let Ok(text) = CString::new(text.replace('\0', "")) {
+            unsafe { t3_share(host, text.as_ptr()) }
+        }
     }
     pub fn authorize() -> async_channel::Receiver<bool> {
         let (tx, rx) = async_channel::bounded(1);

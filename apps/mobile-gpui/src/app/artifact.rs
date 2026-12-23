@@ -1,4 +1,5 @@
 use gpui::{Bounds, IntoElement, Pixels, Styled, Window, canvas, px};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -44,12 +45,19 @@ impl Inline {
         }
     }
 
-    pub(super) fn element(&self, height: f32) -> impl IntoElement + use<> {
+    /// UIKit draws the page above everything GPUI paints, so `clear` is the part of the feed that
+    /// no header, composer or sheet covers.
+    pub(super) fn element(
+        &self,
+        height: f32,
+        clear: Rc<Cell<Bounds<Pixels>>>,
+    ) -> impl IntoElement + use<> {
         let doc = self.0.clone();
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                let Some(rects) = geometry(bounds, window.content_mask().bounds) else {
+                let mask = window.content_mask().bounds.intersect(&clear.get());
+                let Some(rects) = geometry(bounds, mask) else {
                     return;
                 };
                 #[cfg(all(target_os = "ios", not(test)))]

@@ -193,13 +193,32 @@ fn message(text: &str) -> Result<(&str, String), String> {
     if text.is_empty() {
         return Err("Enter a message.".into());
     }
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = normalized.chars();
+    Ok((text, title(text)))
+}
+
+/// The start of the message as people read it: chips by name, pictures left out.
+pub(crate) fn title(text: &str) -> String {
+    let found = crate::composer_context::refs(text);
+    let mut prose = text.to_owned();
+    for item in found.iter().rev() {
+        let name = if item.kind == "image" { "" } else { item.label };
+        prose.replace_range(item.range.clone(), name);
+    }
+    let words = prose.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() {
+        let mut pictures: Vec<_> = found.iter().map(|item| item.id).collect();
+        pictures.sort_unstable();
+        pictures.dedup();
+        let plural = if pictures.len() == 1 { "" } else { "s" };
+        return format!("Attached image{plural}");
+    }
+    let mut chars = words.chars();
     let mut title: String = chars.by_ref().take(50).collect();
     if chars.next().is_some() {
+        title.truncate(title.trim_end().len());
         title.push_str("...");
     }
-    Ok((text, title))
+    title
 }
 
 pub fn launch(
@@ -341,6 +360,9 @@ mod tests {
         assert_eq!(payload["threadId"], plan.thread_id);
         assert_eq!(payload["projectId"], "project");
         assert_eq!(payload["title"], "Hello world!");
+        let chips = "Fix [main.rs](t3-context://v1/file/a) ![x.png](t3-context://v1/image/b) now";
+        assert_eq!(title(chips), "Fix main.rs now");
+        assert_eq!(title("![x.png](t3-context://v1/image/b)"), "Attached image");
         assert_eq!(payload["initialMessage"]["text"], "Hello\n world!");
         assert_eq!(payload["creationSource"], "mobile");
         assert_eq!(payload["runtimeMode"], "approval-required");

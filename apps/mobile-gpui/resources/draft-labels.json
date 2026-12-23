@@ -382,5 +382,29 @@
     "pl": "Nie można połączyć się z tym serwerem.",
     "ru": "Не удаётся связаться с этим сервером.",
     "sv": "Det går inte att nå den här servern."
+  },
+  "Lines {start}–{end}": {
+    "es": "Líneas {start}–{end}",
+    "zh": "第 {start}–{end} 行",
+    "pt-BR": "Linhas {start}–{end}",
+    "fr": "Lignes {start}–{end}",
+    "de": "Zeilen {start}–{end}",
+    "ja": "{start}–{end} 行目",
+    "ko": "{start}–{end}번째 줄",
+    "pl": "Linie {start}–{end}",
+    "ru": "Строки {start}–{end}",
+    "sv": "Rad {start}–{end}"
+  },
+  "Open pull request": {
+    "es": "Abrir la pull request",
+    "zh": "打开 PR",
+    "pt-BR": "Abrir o pull request",
+    "fr": "Ouvrir la pull request",
+    "de": "Pull Request öffnen",
+    "ja": "プルリクエストを開く",
+    "ko": "풀 리퀘스트 열기",
+    "pl": "Otwórz pull requesta",
+    "ru": "Открыть пул-реквест",
+    "sv": "Öppna pull request"
   }
 }

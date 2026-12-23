@@ -1,0 +1,178 @@
+use super::*;
+use crate::composer_context::{refs, thread_link};
+use crate::net::transcript::Mention;
+use crate::net::uploads::Picked;
+
+fn escaped(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    for c in label.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+impl App {
+    /// The text with every chip named and typed after what it refers to.
+    pub(super) fn with_mentions(&self, text: &str, mentions: &[Mention]) -> Option<String> {
+        let found = refs(text);
+        if found.is_empty() {
+            return None;
+        }
+        let mut shown = text.to_owned();
+        for item in found.iter().rev() {
+            let (look, label) = match mentions.iter().find(|own| own.id == item.id) {
+                Some(Mention {
+                    look,
+                    label,
+                    size: Some(size),
+                    ..
+                }) => {
+                    let size = message_files::readable_size(*size);
+                    (look.as_str(), format!("{label} · {size}"))
+                }
+                Some(own) => (own.look.as_str(), item.label.to_owned()),
+                None => {
+                    let label = self.local("{label} (unavailable)");
+                    ("missing", label.replace("{label}", item.label))
+                }
+            };
+            let chip = format!("[{}](t3-context://v1/{look}/{})", escaped(&label), item.id);
+            shown.replace_range(item.range.clone(), &chip);
+        }
+        Some(shown)
+    }
+
+    pub(super) fn named_entry(&self, entry: &Entry) -> Entry {
+        let mentions = self.media.rows.get(&entry.id).map(|row| &row.mentions[..]);
+        let named = self.with_mentions(&entry.text, mentions.unwrap_or_default());
+        let text = named.map_or_else(|| entry.text.clone(), Into::into);
+        self.linked_entry(&Entry {
+            text,
+            ..entry.clone()
+        })
+    }
+
+    /// The entry with every link to a thread written with the current title of that thread.
+    pub(super) fn linked_entry(&self, entry: &Entry) -> Entry {
+        use pulldown_cmark::{Event, Parser, Tag};
+        let mut entry = entry.clone();
+        if !crate::composer_context::links_threads(&entry.text) {
+            return entry;
+        }
+        let mut shown = entry.text.to_string();
+        let links: Vec<_> = Parser::new(&entry.text)
+            .into_offset_iter()
+            .filter_map(|(event, span)| match event {
+                Event::Start(Tag::Link { dest_url, .. }) => Some((dest_url, span)),
+                _ => None,
+            })
+            .collect();
+        for (url, span) in links.into_iter().rev() {
+            let Some((environment, thread)) = thread_link(&url) else {
+                continue;
+            };
+            let known = self.known_thread(environment.as_deref(), &thread);
+            if let Some((_, title)) = known
+                && !title.trim().is_empty()
+            {
+                shown.replace_range(span, &format!("[{}]({url})", escaped(title.trim())));
+            }
+        }
+        entry.text = shown.into();
+        entry
+    }
+
+    pub(super) fn waiting_blocks(
+        &self,
+        text: &str,
+        context: &[serde_json::Value],
+        files: &[std::sync::Arc<Picked>],
+    ) -> std::rc::Rc<[transcript::Block]> {
+        let own = files.iter().filter_map(|file| {
+            Some(Mention {
+                id: file.reference.clone()?,
+                look: match file.mime.split('/').next() {
+                    Some(kind @ ("image" | "video")) => kind.into(),
+                    _ => "file".into(),
+                },
+                label: file.name.clone(),
+                size: Some(file.size),
+                record: Default::default(),
+                file: None,
+                thread: None,
+            })
+        });
+        let known = context.iter().filter_map(Mention::read);
+        let mentions: Vec<_> = own.chain(known).collect();
+        let named = self.with_mentions(text, &mentions);
+        transcript::blocks(named.as_deref().unwrap_or(text))
+    }
+
+    pub(super) fn follow_link(
+        &mut self,
+        url: &str,
+        row: &SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((environment, thread)) = thread_link(url) {
+            let known = self.open_known_thread(environment.as_deref(), &thread, cx);
+            if !known && !url.starts_with("t3-") {
+                cx.open_url(url);
+            }
+            return;
+        }
+        if !url.starts_with("t3-") {
+            cx.open_url(url);
+            return;
+        }
+        let Some((_, id)) = url
+            .strip_prefix("t3-context://v1/")
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            return;
+        };
+        let Some(extras) = self.media.rows.get(row.as_ref()) else {
+            return;
+        };
+        let Some(own) = extras.mentions.iter().find(|own| own.id == id) else {
+            let entry = self.transcript.iter().flat_map(|entries| entries.iter());
+            let label = entry
+                .filter(|entry| entry.id == row.as_ref())
+                .find_map(|entry| {
+                    let found = refs(&entry.text);
+                    Some(found.iter().find(|item| item.id == id)?.label.to_owned())
+                });
+            self.open_context(label.unwrap_or_default(), None, window, cx);
+            return;
+        };
+        let file = extras
+            .files
+            .iter()
+            .find(|file| Some(&file.id) == own.file.as_ref());
+        if let Some(file) = file.cloned() {
+            self.open_media(file, row, window, cx);
+        } else if let Some((environment, thread)) = own.thread.clone() {
+            self.open_known_thread(Some(&environment), &thread, cx);
+        } else {
+            let (label, record) = (own.label.clone(), own.record.clone());
+            self.open_context(label, Some(&record), window, cx);
+        }
+    }
+
+    fn open_known_thread(
+        &mut self,
+        environment: Option<&str>,
+        thread: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let known = self.known_thread(environment, thread);
+        if let Some((owner, title)) = known.clone() {
+            self.open(owner, thread.to_owned(), title, cx);
+        }
+        known.is_some()
+    }
+}

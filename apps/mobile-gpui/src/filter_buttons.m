@@ -19,9 +19,36 @@ void t3_complete_options(void *completion, const char *json) {
 @property(nonatomic) NSUInteger presentation;
 @property(nonatomic) BOOL filtered;
 - (void)configureMenu:(NSString *)heading slot:(int)slot;
+- (NSArray<UIMenuElement *> *)actions:(NSArray<NSDictionary *> *)rows slot:(int)slot;
 @end
 
 @implementation T3MenuButton
+- (NSArray<UIMenuElement *> *)actions:(NSArray<NSDictionary *> *)rows slot:(int)slot {
+    __weak T3MenuButton *weakButton = self;
+    __weak UIView *weakHost = self.superview;
+    NSUInteger presentation = self.presentation;
+    NSMutableArray *actions = [NSMutableArray arrayWithCapacity:rows.count];
+    for (NSDictionary *row in rows) {
+        NSString *key = row[@"id"];
+        NSString *symbol = [row[@"icon"] isKindOfClass:NSString.class] ? row[@"icon"] : nil;
+        UIAction *action = [UIAction actionWithTitle:row[@"label"]
+            image:symbol ? [UIImage systemImageNamed:symbol] : nil identifier:nil
+            handler:^(__unused UIAction *action) {
+                T3MenuButton *button = weakButton;
+                UIView *view = weakHost;
+                if (!view || button.superview != view || button.presentation != presentation) return;
+                button->_didChoose = YES;
+                t3_choose_option((__bridge void *)view, slot, key.UTF8String);
+            }];
+        if ([row[@"subtitle"] isKindOfClass:NSString.class]) action.subtitle = row[@"subtitle"];
+        if ([row[@"danger"] boolValue]) action.attributes |= UIMenuElementAttributesDestructive;
+        if ([row[@"disabled"] boolValue]) action.attributes |= UIMenuElementAttributesDisabled;
+        action.state = [row[@"selected"] boolValue] ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [actions addObject:action];
+    }
+    return actions;
+}
+
 - (void)configureMenu:(NSString *)heading slot:(int)slot {
     if ([self.menu.title isEqualToString:heading]) return;
     self.accessibilityLabel = heading;
@@ -41,22 +68,7 @@ void t3_complete_options(void *completion, const char *json) {
                     complete(@[]);
                     return;
                 }
-                NSMutableArray *actions = [NSMutableArray arrayWithCapacity:rows.count];
-                for (NSDictionary *row in rows) {
-                    NSString *key = row[@"id"];
-                    UIAction *action = [UIAction actionWithTitle:row[@"label"] image:nil identifier:nil
-                        handler:^(__unused UIAction *action) {
-                            T3MenuButton *button = weakButton;
-                            UIView *view = weakHost;
-                            if (!view || button.superview != view || button.presentation != presentation) return;
-                            button->_didChoose = YES;
-                            t3_choose_option((__bridge void *)view, slot, key.UTF8String);
-                        }];
-                    if ([row[@"subtitle"] isKindOfClass:NSString.class]) action.subtitle = row[@"subtitle"];
-                    action.state = [row[@"selected"] boolValue] ? UIMenuElementStateOn : UIMenuElementStateOff;
-                    [actions addObject:action];
-                }
-                complete(actions);
+                complete([weakButton actions:rows slot:slot]);
             };
             // Rust returns this retained block once, even if the screen closes before delivery.
             t3_request_options((__bridge void *)host, slot, (__bridge_retained void *)[finish copy]);
@@ -162,7 +174,7 @@ void t3_complete_options(void *completion, const char *json) {
 }
 @end
 
-enum { T3UsageSlot = 2, T3MenuSlotCount };
+enum { T3UsageSlot = 2, T3MenuSlotCount, T3PopupSlot = T3MenuSlotCount };
 static char filterKeys[T3MenuSlotCount];
 
 void t3_filter_button(void *host, int slot, float x, float y, float w, float h,
@@ -253,6 +265,7 @@ void t3_filter_hide(void *host, int slot, bool preserve) {
 @property(nonatomic) UIVisualEffectView *blur;
 @property(nonatomic) UIView *line;
 @property(nonatomic) UILabel *title;
+@property(nonatomic) UILabel *subtitle;
 @property(nonatomic) UIViewPropertyAnimator *strength;
 @property(nonatomic) BOOL covered;
 @end
@@ -292,12 +305,16 @@ void t3_filter_hide(void *host, int slot, bool preserve) {
 }
 @end
 
-static char usageHeaderKey;
+static char usageHeaderKey, threadHeaderKey;
 
-void t3_usage_header(void *host, float w, float h, float top, bool light, bool covered,
-                     const char *title) {
-    UIView *view = (__bridge UIView *)host;
-    T3UsageHeader *header = objc_getAssociatedObject(view, &usageHeaderKey);
+static UIColor *T3Color(uint32_t rgb) {
+    return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0 green:((rgb >> 8) & 255) / 255.0
+                            blue:(rgb & 255) / 255.0 alpha:1];
+}
+
+static T3UsageHeader *T3PlaceHeader(UIView *view, const void *key, float w, float h, bool light,
+                                    bool covered) {
+    T3UsageHeader *header = objc_getAssociatedObject(view, key);
     BOOL created = !header;
     if (created) {
         header = [T3UsageHeader new];
@@ -307,33 +324,26 @@ void t3_usage_header(void *host, float w, float h, float top, bool light, bool c
         header.line = [UIView new];
         header.line.backgroundColor = UIColor.separatorColor;
         header.title = [UILabel new];
-        header.title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
         header.title.accessibilityTraits = UIAccessibilityTraitHeader;
         header.cover.alpha = 0;
         [header.cover addSubview:header.blur];
         [header.cover addSubview:header.line];
         [header addSubview:header.cover];
         [header addSubview:header.title];
-        objc_setAssociatedObject(view, &usageHeaderKey, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        UIView *button = objc_getAssociatedObject(view, &filterKeys[T3UsageSlot]);
-        if (button) [view insertSubview:header belowSubview:button];
-        else [view addSubview:header];
+        objc_setAssociatedObject(view, key, header, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     CGRect frame = CGRectMake(0, 0, w, h);
-    if (!CGRectEqualToRect(header.frame, frame) || header.title.frame.origin.y != top) {
+    if (!CGRectEqualToRect(header.frame, frame)) {
         CGFloat hairline = 1 / MAX(view.traitCollection.displayScale, 1);
         header.frame = frame;
         header.cover.frame = header.blur.frame = frame;
         header.line.frame = CGRectMake(0, h - hairline, w, hairline);
-        header.title.frame = CGRectMake(20, top, MAX(w - 104, 0), 44);
     }
     UIUserInterfaceStyle style = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
     if (header.overrideUserInterfaceStyle != style) {
         header.overrideUserInterfaceStyle = style;
         [header weaken];
     }
-    NSString *text = [NSString stringWithUTF8String:title];
-    if (![header.title.text isEqualToString:text]) header.title.text = text;
     if (header.covered != covered) {
         header.covered = covered;
         [UIView animateWithDuration:created ? 0 : 0.15 delay:0
@@ -341,10 +351,116 @@ void t3_usage_header(void *host, float w, float h, float top, bool light, bool c
                 header.cover.alpha = covered ? 1 : 0;
             } completion:nil];
     }
+    return header;
 }
 
-void t3_usage_header_hide(void *host) {
+static void T3SetText(UILabel *label, const char *text) {
+    NSString *value = [NSString stringWithUTF8String:text];
+    if (![label.text isEqualToString:value]) label.text = value;
+}
+
+void t3_usage_header(void *host, float w, float h, float top, bool light, bool covered,
+                     const char *title) {
     UIView *view = (__bridge UIView *)host;
-    [(UIView *)objc_getAssociatedObject(view, &usageHeaderKey) removeFromSuperview];
-    objc_setAssociatedObject(view, &usageHeaderKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    T3UsageHeader *header = T3PlaceHeader(view, &usageHeaderKey, w, h, light, covered);
+    if (!header.superview) {
+        header.title.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        UIView *button = objc_getAssociatedObject(view, &filterKeys[T3UsageSlot]);
+        if (button) [view insertSubview:header belowSubview:button];
+        else [view addSubview:header];
+    }
+    header.title.frame = CGRectMake(20, top, MAX(w - 104, 0), 44);
+    T3SetText(header.title, title);
+}
+
+void t3_thread_header(void *host, float w, float h, float top, bool light, bool covered,
+                      uint32_t ink, uint32_t tint, const char *title, const char *subtitle) {
+    UIView *view = (__bridge UIView *)host;
+    T3UsageHeader *header = T3PlaceHeader(view, &threadHeaderKey, w, h, light, covered);
+    if (!header.superview) {
+        header.title.font = [UIFont systemFontOfSize:18 weight:UIFontWeightHeavy];
+        header.subtitle = [UILabel new];
+        header.subtitle.font = [UIFont systemFontOfSize:13];
+        [header addSubview:header.subtitle];
+        // The glass back button is a sibling and stays above the blur.
+        [view insertSubview:header atIndex:0];
+    }
+    CGFloat left = 20 + 44 + 12.5, width = MAX(w - left - 20, 0);
+    header.title.frame = CGRectMake(left, top + 2, width, 23);
+    header.subtitle.frame = CGRectMake(left, top + 25, width, 17);
+    header.title.textColor = T3Color(ink);
+    header.subtitle.textColor = T3Color(tint);
+    T3SetText(header.title, title);
+    T3SetText(header.subtitle, subtitle);
+}
+
+static void T3RemoveHeader(void *host, const void *key) {
+    UIView *view = (__bridge UIView *)host;
+    [(UIView *)objc_getAssociatedObject(view, key) removeFromSuperview];
+    objc_setAssociatedObject(view, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void t3_usage_header_hide(void *host) { T3RemoveHeader(host, &usageHeaderKey); }
+void t3_thread_header_hide(void *host) { T3RemoveHeader(host, &threadHeaderKey); }
+
+// A menu that GPUI opens itself: an invisible button stands where the pressed control is,
+// shows its menu and leaves with it.
+@interface T3PopupButton : T3MenuButton
+@property(nonatomic) BOOL shown;
+@end
+
+@implementation T3PopupButton
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction
+    willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)configuration
+    animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:interaction willDisplayMenuForConfiguration:configuration animator:animator];
+    _shown = YES;
+}
+
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction
+    willEndForConfiguration:(UIContextMenuConfiguration *)configuration
+    animator:(id<UIContextMenuInteractionAnimating>)animator {
+    [super contextMenuInteraction:interaction willEndForConfiguration:configuration animator:animator];
+    __weak T3PopupButton *weakButton = self;
+    void (^leave)(void) = ^{
+        T3PopupButton *button = weakButton;
+        UIView *view = button.superview;
+        if (!view) return;
+        BOOL chose = button->_didChoose;
+        [button removeFromSuperview];
+        if (!chose) t3_choose_option((__bridge void *)view, T3PopupSlot, "");
+    };
+    if (animator) [animator addCompletion:leave];
+    else leave();
+}
+@end
+
+static char popupKey;
+
+bool t3_present_menu(void *host, float x, float y, float w, float h, bool light, const char *json) {
+    if (@available(iOS 17.4, *)) {
+        UIView *view = (__bridge UIView *)host;
+        NSData *data = [NSData dataWithBytes:json length:strlen(json)];
+        id rows = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![rows isKindOfClass:NSArray.class]) return false;
+        T3PopupButton *old = objc_getAssociatedObject(view, &popupKey);
+        old.presentation++;
+        [old removeFromSuperview];
+        T3PopupButton *button = [[T3PopupButton alloc] initWithFrame:CGRectMake(x, y, w, h)];
+        button.overrideUserInterfaceStyle = light ? UIUserInterfaceStyleLight : UIUserInterfaceStyleDark;
+        button.accessibilityElementsHidden = YES;
+        objc_setAssociatedObject(view, &popupKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [view addSubview:button];
+        button.menu = [UIMenu menuWithTitle:@"" children:[button actions:rows slot:T3PopupSlot]];
+        button.showsMenuAsPrimaryAction = YES;
+        dispatch_async(dispatch_get_main_queue(), ^{ [button performPrimaryAction]; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 400 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            UIView *parent = button.superview;
+            if (button.shown || !parent) return;
+            [button removeFromSuperview];
+            t3_choose_option((__bridge void *)parent, T3PopupSlot, "!");
+        });
+        return true;
+    }
+    return false;
 }

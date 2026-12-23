@@ -18,9 +18,12 @@ pub(in crate::app) mod media {
             name: *const c_char,
             failure: *const c_char,
         ) -> bool;
+        fn t3_attachment_share(host: *mut c_void, path: *const c_char, name: *const c_char)
+        -> bool;
         fn t3_attachment_thumbnail(
             path: *const c_char,
             video: bool,
+            longest: f32,
             context: *mut c_void,
             send: extern "C" fn(*mut c_void, *const u8, usize),
         );
@@ -36,7 +39,18 @@ pub(in crate::app) mod media {
         };
         unsafe { t3_attachment_preview(host, path.as_ptr(), name.as_ptr(), failure.as_ptr()) }
     }
-    pub(in crate::app) async fn thumbnail(file: &Picked) -> Option<gpui::Image> {
+    pub(in crate::app) fn share(window: &Window, file: &Picked) -> bool {
+        let (Some(host), Ok(path), Ok(name)) = (
+            glass::native::host(window),
+            CString::new(file.path.as_os_str().as_bytes()),
+            CString::new(file.name.as_str()),
+        ) else {
+            return false;
+        };
+        unsafe { t3_attachment_share(host, path.as_ptr(), name.as_ptr()) }
+    }
+    /// A preview whose longest side has at most `longest` pixels.
+    pub(in crate::app) async fn thumbnail(file: &Picked, longest: f32) -> Option<gpui::Image> {
         extern "C" fn send(ctx: *mut c_void, bytes: *const u8, len: usize) {
             let tx = unsafe { Box::from_raw(ctx.cast::<async_channel::Sender<Vec<u8>>>()) };
             if !bytes.is_null() && len > 0 {
@@ -49,6 +63,7 @@ pub(in crate::app) mod media {
             t3_attachment_thumbnail(
                 path.as_ptr(),
                 file.mime.starts_with("video/"),
+                longest,
                 Box::into_raw(Box::new(tx)).cast(),
                 send,
             )
@@ -66,14 +81,17 @@ pub(in crate::app) mod media {
     pub(in crate::app) fn preview(_: &Window, _: &Picked, _: &str) -> bool {
         false
     }
-    pub(in crate::app) async fn thumbnail(_: &Picked) -> Option<gpui::Image> {
+    pub(in crate::app) fn share(_: &Window, _: &Picked) -> bool {
+        false
+    }
+    pub(in crate::app) async fn thumbnail(_: &Picked, _: f32) -> Option<gpui::Image> {
         None
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub(super) enum Source {
+pub(in crate::app) enum Source {
     Camera,
     Library,
     Documents,
@@ -82,7 +100,7 @@ pub(super) enum Source {
 }
 
 #[derive(Default)]
-struct Selection {
+pub(in crate::app) struct Selection {
     fragment: Option<String>,
     records: Vec<serde_json::Value>,
     files: Vec<Picked>,
@@ -103,7 +121,11 @@ fn paste_name(files: &uploads::Files) -> String {
     name
 }
 
-fn append(files: &mut uploads::Files, selection: Selection, limit: u64) -> Option<&'static str> {
+pub(in crate::app) fn append(
+    files: &mut uploads::Files,
+    selection: Selection,
+    limit: u64,
+) -> Option<&'static str> {
     let mut error = selection.error;
     for mut file in selection.files {
         if file.is_pasted_text {
@@ -119,7 +141,7 @@ fn append(files: &mut uploads::Files, selection: Selection, limit: u64) -> Optio
 }
 
 #[cfg(all(target_os = "ios", not(test)))]
-use native_picker::picker;
+pub(in crate::app) use native_picker::picker;
 
 #[cfg(all(target_os = "ios", not(test)))]
 mod native_picker {
@@ -326,7 +348,7 @@ mod native_picker {
         }
     }
 
-    pub(super) fn picker(
+    pub(in crate::app) fn picker(
         window: &Window,
         source: Source,
         slots: usize,
@@ -355,7 +377,7 @@ mod native_picker {
     }
 }
 #[cfg(any(not(target_os = "ios"), test))]
-fn picker(
+pub(in crate::app) fn picker(
     _: &Window,
     source: Source,
     _: usize,
@@ -388,23 +410,15 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(file) = self
-            .draft
-            .attachments
-            .iter()
-            .find(|file| file.reference.as_deref() == Some(id))
-        else {
+        let mut files = self.draft.attachments.iter();
+        let Some(file) = files.find(|file| file.reference.as_deref() == Some(id)) else {
             return false;
         };
-        window.dismiss_virtual_keyboard();
-        let failure = self.local("Could not display file preview.");
-        if !media::preview(window, file, &failure) {
-            self.send_error = Some(failure);
-            cx.notify();
-        }
+        let file = file.clone();
+        self.preview_picked(&file, window, cx);
         true
     }
-    pub(super) fn pick_attachment(
+    pub(in crate::app) fn pick_attachment(
         &mut self,
         source: Source,
         window: &mut Window,
@@ -645,7 +659,6 @@ impl App {
                     app.record_draft_action(before);
                 }
                 if app.draft.attachments.len() > count {
-                    app.load_thumbnails(count, cx);
                     app.sync_draft_uploads();
                     app.save_draft(cx);
                 }
@@ -677,159 +690,68 @@ impl App {
             })
         });
         if count != self.draft.attachments.len() {
-            self.draft
-                .thumbnails
-                .retain(|path, _| self.draft.attachments.iter().any(|file| &file.path == path));
             self.sync_draft_uploads();
         }
     }
 
-    pub(super) fn load_thumbnails(&self, start: usize, cx: &mut Context<Self>) {
-        let media = self.draft.attachments[start..]
-            .iter()
-            .filter(|f| f.mime.starts_with("image/") || f.mime.starts_with("video/"))
-            .map(Arc::downgrade)
-            .collect::<Vec<_>>();
-        if media.is_empty() {
+    pub(in crate::app) fn preview_picked(
+        &mut self,
+        file: &Picked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.dismiss_virtual_keyboard();
+        window.blur(cx);
+        if self.show_pictures(file, window) {
             return;
         }
-        cx.spawn(async move |this, cx| {
-            for item in media {
-                let Some(file) = item.upgrade() else { continue };
-                let Some(image) = media::thumbnail(&file).await else {
-                    continue;
-                };
-                if this
-                    .update(cx, |app, cx| {
-                        if app
-                            .draft
-                            .attachments
-                            .iter()
-                            .any(|current| Arc::ptr_eq(current, &file))
-                        {
-                            app.draft
-                                .thumbnails
-                                .insert(file.path.clone(), Arc::new(image));
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let failure = self.local("Could not display file preview.");
+        if !media::preview(window, file, &failure) {
+            self.send_error = Some(failure);
+            cx.notify();
+        }
     }
 
-    pub(super) fn attachment_chips(&self, cx: &Context<Self>) -> Stateful<Div> {
-        let p = self.settings.prefs.appearance.palette();
-        let mut strip = row()
-            .id("draft-attachments")
-            .overflow_x_scroll()
-            .gap(px(6.))
-            .h(px(44.))
-            .flex_none();
-        for (i, file) in self.draft.attachments.iter().enumerate() {
-            strip = strip.child(self.upload_indicator(i, file, cx));
-            let symbol = if file.image() {
-                "photo"
-            } else if file.mime.starts_with("video/") {
-                "video"
-            } else {
-                "doc"
-            };
-            let picked = Arc::clone(file);
-            let preview = Arc::clone(file);
-            let label = format!("{} {}", self.local("Remove from draft"), file.name);
-            let mut open = button(
-                format!("preview-attachment-{i}"),
-                format!("{} {}", self.local("Open file"), file.name),
-            )
-            .pl(px(6.))
-            .gap(px(5.))
-            .max_w(px(148.))
-            .min_w_0();
-            open = if let Some(image) = self.draft.thumbnails.get(&file.path) {
-                open.child(
-                    gpui::img(image.clone())
-                        .size(px(36.))
-                        .rounded(px(8.))
-                        .object_fit(gpui::ObjectFit::Cover),
-                )
-            } else {
-                open.child(Icon::Projects.sized_symbol(symbol, 16., p.muted))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(14.))
-                            .child(file.name.clone()),
-                    )
-            };
-            strip = strip.child(
-                row()
-                    .flex_none()
-                    .rounded(px(12.))
-                    .bg(rgb(p.panel))
-                    .child(open.on_click(cx.listener(move |app, _, window, cx| {
-                        if !app
-                            .draft
-                            .attachments
-                            .iter()
-                            .any(|f| Arc::ptr_eq(f, &preview))
-                        {
-                            return;
-                        }
-                        window.dismiss_virtual_keyboard();
-                        let failure = app.local("Could not display file preview.");
-                        if !media::preview(window, &preview, &failure) {
-                            app.send_error = Some(failure);
-                            cx.notify();
-                        }
-                    })))
-                    .child(
-                        button(format!("remove-attachment-{i}"), label)
-                            .w(px(44.))
-                            .flex_none()
-                            .child(Icon::Close.sized_symbol("xmark.circle.fill", 17., p.muted))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if this.pending.is_none() {
-                                    let before = this.draft_frame(cx);
-                                    this.record_draft_action(before);
-                                    this.draft.attachments.retain(|f| !Arc::ptr_eq(f, &picked));
-                                    if let Some(id) = &picked.reference {
-                                        if let Some(options) = &mut this.draft.options {
-                                            for record in &mut options.context {
-                                                if record["screenshotContextId"] == id.as_str()
-                                                    && let Some(obj) = record.as_object_mut()
-                                                {
-                                                    obj.remove("screenshotContextId");
-                                                }
-                                            }
-                                        }
-                                        this.input.update(cx, |input, cx| {
-                                            input.grouped(|input| {
-                                                input.remove_reference(id, window, cx)
-                                            })
-                                        });
-                                    }
-                                    this.draft.thumbnails.remove(&picked.path);
-                                    this.sync_draft_uploads();
-                                    this.send_error = None;
-                                    this.save_draft(cx);
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            );
+    pub(in crate::app) fn remove_attachment(
+        &mut self,
+        file: &Arc<Picked>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending.is_some() {
+            return;
         }
-        strip
+        let before = self.draft_frame(cx);
+        self.record_draft_action(before);
+        self.draft.attachments.retain(|f| !Arc::ptr_eq(f, file));
+        if let Some(id) = &file.reference {
+            if let Some(options) = &mut self.draft.options {
+                for record in &mut options.context {
+                    if record["screenshotContextId"] == id.as_str()
+                        && let Some(obj) = record.as_object_mut()
+                    {
+                        obj.remove("screenshotContextId");
+                    }
+                }
+            }
+            self.input.update(cx, |input, cx| {
+                input.grouped(|input| input.remove_reference(id, window, cx))
+            });
+        }
+        self.sync_draft_uploads();
+        self.send_error = None;
+        self.save_draft(cx);
+        cx.notify();
     }
 }
 
 impl App {
-    pub(in crate::app) fn pick_queue_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app) fn pick_queue_files(
+        &mut self,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Ok((owner, epoch, _)) = self.destination(false) else {
             return;
         };
@@ -842,7 +764,7 @@ impl App {
         let Some(edit) = self.queue.edit.as_mut() else {
             return;
         };
-        if edit.picking {
+        if edit.picking || (source == Source::Documents && limit == 0) {
             return;
         }
         let original = self
@@ -855,17 +777,12 @@ impl App {
             });
         let slots = 100usize.saturating_sub(original + edit.files.len());
         if slots == 0 {
-            self.send_error = Some(self.local("Too many attachments"));
+            self.send_error = Some(self.local("Too many attachments."));
             cx.notify();
             return;
         }
         edit.picking = true;
         let field = edit.field.entity_id();
-        let source = if limit == 0 {
-            Source::Library
-        } else {
-            Source::Documents
-        };
         window.dismiss_virtual_keyboard();
         window.blur(cx);
         let rx = picker(window, source, slots, limit, 0);

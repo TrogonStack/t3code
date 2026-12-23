@@ -88,6 +88,10 @@ pub(super) fn safe_area(window: &Window, _cx: &gpui::App) -> gpui::Edges<gpui::P
     window.insets().safe_area
 }
 
+pub(super) fn bottom_inset(window: &Window, cx: &gpui::App) -> gpui::Pixels {
+    safe_area(window, cx).bottom.max(window.insets().ime.bottom)
+}
+
 pub(super) fn reduce_motion(cx: &gpui::App) -> bool {
     cx.reduce_motion() || crate::phone::reduce_motion()
 }
@@ -333,9 +337,16 @@ impl App {
             .as_ref()
             .filter(|motion| matches!(motion.phase, Phase::Tab(_)))
             .map(|motion| (&motion.behind, tab_offset.abs()));
-        // Usage scrolls under the status bar and the home indicator. Its dock and menus stay inside.
-        let full_bleed = matches!(screen, Screen::Usage | Screen::UsageAccount(_));
+        // These scroll under the status bar and the home indicator. Usage keeps its dock and menus inside.
+        let full_bleed = matches!(
+            screen,
+            Screen::Usage | Screen::UsageAccount(_) | Screen::Thread { .. }
+        );
         let safe = safe_area(window, cx);
+        let below = match screen {
+            Screen::Thread { .. } => bottom_inset(window, cx),
+            _ => safe.bottom,
+        };
         let over = |d: gpui::Stateful<Div>, child: gpui::AnyElement| {
             if full_bleed {
                 d.child(
@@ -358,7 +369,7 @@ impl App {
             .overflow_hidden()
             .map(|d| {
                 if full_bleed {
-                    d.top(-safe.top).bottom(-safe.bottom).w_full()
+                    d.top(-safe.top).bottom(-below).w_full()
                 } else {
                     d.top_0().size_full()
                 }
@@ -386,7 +397,8 @@ impl App {
     }
 
     pub(super) fn navigation_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        self.media.begin_frame();
+        self.media.begin_frame(window, cx);
+        self.fill_shelf(window, cx);
         self.swipe.resize(f32::from(window.viewport_size().width));
         if self.swipe.moving() {
             cx.on_next_frame(window, Self::advance_swipes);
@@ -410,6 +422,10 @@ impl App {
         #[cfg(all(target_os = "ios", not(test)))]
         if !self.shows_native_usage_header() {
             native_controls::hide_usage_header(window);
+        }
+        #[cfg(all(target_os = "ios", not(test)))]
+        if !self.shows_native_thread_header() {
+            native_controls::hide_thread_header(window);
         }
         let mut root = div()
             .relative()
@@ -449,6 +465,7 @@ impl App {
         // A UIKit overlay would cover the incoming page during a slide or a GPUI popup.
         let glass = !sliding
             && !(self.screen == Screen::Usage && self.usage.picker)
+            && !self.covers_thread()
             && glass::available(window, cx);
         let native_tabs = self.dock_interactive() && glass::native_tabs(window, cx);
         #[cfg(all(target_os = "ios", not(test)))]
@@ -465,6 +482,13 @@ impl App {
                 cx,
             )
             .left(offset);
+        let overlays = [
+            self.queue_sheet(window, cx),
+            self.context_sheet(window, cx),
+            self.popup_view(window, cx),
+        ];
+        let covered = overlays.iter().any(Option::is_some);
+        let (above, below) = (safe_area(window, cx).top, bottom_inset(window, cx));
         // GPUI hit-tests the original edge point on every event. Keep the listener stationary.
         root.child(self.swipe_listener(cx))
             .child(front)
@@ -482,12 +506,24 @@ impl App {
                     )
                 } else if (self.screen != Screen::List || self.search.is_some())
                     && self.pending.is_none()
+                    && !covered
                     && !(self.screen == Screen::Connect && self.environments.is_empty())
                 {
                     d.on_back_gesture(cx.listener(Self::back_gesture))
                 } else {
                     d
                 }
+            })
+            .when(covered, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(-above)
+                        .bottom(-below)
+                        .left_0()
+                        .w_full()
+                        .children(overlays.into_iter().flatten()),
+                )
             })
     }
 }

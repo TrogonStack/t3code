@@ -1,3 +1,5 @@
+mod feed;
+
 use super::tests::{TestServerFile, advance_motion, draw, tap};
 use super::*;
 use crate::environment_settings::Info;
@@ -1001,6 +1003,8 @@ fn thread_requests() {
         phone.shot("thread--question");
         phone.tap("question-0-choice-0");
         phone.shot("thread--question-partly-answered");
+        phone.tap("collapse-question");
+        phone.shot("thread--question-collapsed");
     });
     capture(&[], |phone| {
         phone.short_thread();
@@ -1023,6 +1027,7 @@ fn queued(id: &str, text: &str) -> queue_wire::Row {
         editable: true,
         own_turn: false,
         follows_thread: true,
+        sender: None,
     }
 }
 
@@ -1044,7 +1049,7 @@ fn thread_running() {
         phone.type_text("Use the metric units by default");
         phone.long_press("send");
         phone.shot("composer--follow-up-menu");
-        phone.tap("cancel-follow-up");
+        phone.tap("popup-dismiss");
         let state = |held: bool| {
             Update::Queue(
                 "working".into(),
@@ -1064,12 +1069,24 @@ fn thread_running() {
         phone.apply(1, state(false));
         phone.shot("thread--queued");
         phone.tap("show-queue");
+        phone.settle();
         phone.shot("thread--queue-open");
+        phone.long_press("edit-queued-0");
+        phone.shot("thread--queue-row-menu");
+        phone.tap("popup-dismiss");
         phone.tap("edit-queued-0");
+        phone.settle();
         phone.shot("thread--queue-edit");
         phone.tap("cancel-queue-edit");
         phone.apply(1, state(true));
         phone.shot("thread--queue-held");
+        phone.tap("show-queue");
+        phone.settle();
+        phone.shot("thread--queue-held-open");
+        phone.tap("close-queue");
+        phone.settle();
+        phone.tap("draft-options");
+        phone.shot("composer--attach-menu");
     });
 }
 

@@ -5,6 +5,17 @@
 #import <WebKit/WebKit.h>
 #import <ImageIO/ImageIO.h>
 
+// Quick Look replaces its bar buttons while it loads a file.
+@interface T3QuickLook : QLPreviewController
+@property(nonatomic, strong) UIBarButtonItem *done;
+@end
+@implementation T3QuickLook
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    if (self.navigationItem.leftBarButtonItem != self.done) self.navigationItem.leftBarButtonItem = self.done;
+}
+@end
+
 @interface T3DraftPreview : UIViewController <QLPreviewControllerDataSource, QLPreviewControllerDelegate, QLPreviewItem, NSURLSessionDataDelegate, AVAssetResourceLoaderDelegate, WKNavigationDelegate>
 @property(nonatomic, strong) NSURL *previewItemURL;
 @property(nonatomic, strong) NSString *previewItemTitle;
@@ -68,12 +79,12 @@
         self.message.text = self.failure;
         return;
     }
-    QLPreviewController *preview = [QLPreviewController new];
+    T3QuickLook *preview = [T3QuickLook new];
+    preview.done = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closePreview)];
     preview.dataSource = self;
     preview.delegate = self;
     [self.navigationController pushViewController:preview animated:NO];
     preview.navigationItem.hidesBackButton = YES;
-    preview.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:self action:@selector(closePreview)];
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
@@ -240,17 +251,53 @@ bool t3_attachment_preview(UIView *host, const char *path, const char *name, con
     return true;
 }
 
+bool t3_attachment_share(UIView *host, const char *path, const char *name) {
+    UIViewController *root = host.window.rootViewController;
+    if (!root.view.window || root.presentedViewController) return false;
+    NSString *title = [[NSString stringWithUTF8String:name] stringByReplacingOccurrencesOfString:@"/" withString:@":"];
+    if (!title.length || [title hasPrefix:@"."] || strlen(title.fileSystemRepresentation) > 200) {
+        title = [@"file" stringByAppendingPathExtension:title.pathExtension.length ? title.pathExtension : @"txt"];
+    }
+    NSURL *folder = draftFile(@"txt").URLByDeletingLastPathComponent;
+    if (!folder) return false;
+    NSURL *source = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+    NSURL *file = [folder URLByAppendingPathComponent:title isDirectory:NO];
+    NSFileManager *manager = NSFileManager.defaultManager;
+    if (![manager linkItemAtURL:source toURL:file error:nil]) {
+        [manager removeItemAtURL:folder error:nil];
+        return false;
+    }
+    UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
+    sheet.popoverPresentationController.sourceView = root.view;
+    sheet.completionWithItemsHandler = ^(__unused UIActivityType type, BOOL completed, __unused NSArray *items, __unused NSError *error) {
+        // Closing one activity returns to the sheet, which still needs the file.
+        if (completed || !type) [manager removeItemAtURL:folder error:nil];
+    };
+    [root presentViewController:sheet animated:YES completion:nil];
+    return true;
+}
 typedef void (*T3Thumbnail)(void *, const uint8_t *, size_t);
 static void sendThumbnail(CGImageRef image, void *context, T3Thumbnail send) {
-    NSData *png = image ? UIImagePNGRepresentation([UIImage imageWithCGImage:image]) : nil;
+    NSData *png = nil;
+    if (image) {
+        // GPUI ignores the color profile of a PNG, so convert the pixels to sRGB.
+        UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat new];
+        format.scale = 1;
+        format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+        CGRect whole = CGRectMake(0, 0, CGImageGetWidth(image), CGImageGetHeight(image));
+        png = [[[UIGraphicsImageRenderer alloc] initWithSize:whole.size format:format]
+            PNGDataWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+                [[UIImage imageWithCGImage:image] drawInRect:whole];
+            }];
+    }
     send(context, png.bytes, png.length);
 }
 
-void t3_attachment_thumbnail(const char *path, bool video, void *context, T3Thumbnail send) {
+void t3_attachment_thumbnail(const char *path, bool video, float longest, void *context, T3Thumbnail send) {
     NSURL *file = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
     if (video) {
         AVAssetImageGenerator *generator = [[AVAssetImageGenerator alloc] initWithAsset:[AVURLAsset URLAssetWithURL:file options:nil]];
-        generator.maximumSize = CGSizeMake(108,108);
+        generator.maximumSize = CGSizeMake(longest,longest);
         generator.appliesPreferredTrackTransform = YES;
         [generator generateCGImagesAsynchronouslyForTimes:@[[NSValue valueWithCMTime:kCMTimeZero]]
             completionHandler:^(CMTime requested, CGImageRef image, CMTime actual, AVAssetImageGeneratorResult result, NSError *error) {
@@ -266,7 +313,7 @@ void t3_attachment_thumbnail(const char *path, bool video, void *context, T3Thum
             CGImageSourceRef source = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
             NSDictionary *options = @{(__bridge NSString *)kCGImageSourceCreateThumbnailFromImageAlways:@YES,
                                       (__bridge NSString *)kCGImageSourceCreateThumbnailWithTransform:@YES,
-                                      (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize:@108};
+                                      (__bridge NSString *)kCGImageSourceThumbnailMaxPixelSize:@(longest)};
             CGImageRef image = source ? CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options) : NULL;
             sendThumbnail(image, context, send);
             if (image) CGImageRelease(image);

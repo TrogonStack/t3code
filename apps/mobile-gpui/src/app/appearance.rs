@@ -5,7 +5,16 @@ use gpui::{Div, TouchPhase, canvas, linear_color_stop, linear_gradient, relative
 use serde::{Deserialize, Serialize};
 mod rows;
 
+const SF_MONO: &str = ".AppleSystemUIFontMonospaced";
+static HAS_SF_MONO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 pub(super) fn register_fonts(_cx: &mut Context<App>) {
+    HAS_SF_MONO.get_or_init(|| {
+        let text = _cx.text_system();
+        let id = text.resolve_font(&gpui::font(SF_MONO));
+        let em = |ch| text.advance(id, px(100.), ch).map(|size| size.width);
+        matches!((em('i'), em('m')), (Ok(i), Ok(m)) if i == m)
+    });
     #[cfg(not(test))]
     {
         use std::borrow::Cow;
@@ -54,6 +63,8 @@ pub(super) enum Tools {
 
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
+    pub(super) card_alt: u32,
+    pub(super) input_border: u32,
     pub(super) bubble: u32,
     pub(super) bubble_text: u32,
     pub(super) code_bg: u32,
@@ -64,6 +75,7 @@ pub(super) struct Palette {
     pub(super) panel: u32,
     pub(super) text: u32,
     pub(super) muted: u32,
+    pub(super) placeholder: u32,
     pub(super) line: u32,
     pub(super) accent: u32,
     pub(super) tertiary: u32,
@@ -90,6 +102,14 @@ pub(super) fn tint(color: u32, alpha: f32) -> gpui::Rgba {
     gpui::rgba((color << 8) | (alpha * 255.).round() as u32)
 }
 
+pub(super) fn mix(base: u32, over: u32, part: f32) -> u32 {
+    [16, 8, 0].into_iter().fold(0, |color, shift| {
+        let channel = |color: u32| (color >> shift & 0xff) as f32;
+        let mixed = channel(base) * (1. - part) + channel(over) * part;
+        color | (mixed.round() as u32) << shift
+    })
+}
+
 impl Palette {
     pub(super) fn sky(&self) -> u32 {
         if self.light { 0x0084d1 } else { 0x00bcff }
@@ -107,6 +127,11 @@ impl Palette {
     /// UIKit's label color, which native headers use instead of the theme's text color.
     pub(super) fn label(&self) -> u32 {
         if self.light { 0x000000 } else { 0xffffff }
+    }
+
+    /// UIKit's secondary label color, as it looks on the page background.
+    pub(super) fn secondary_label(&self) -> u32 {
+        mix(self.bg, if self.light { 0x3c3c43 } else { 0xebebf5 }, 0.6)
     }
 
     pub(super) fn on_accent(&self) -> u32 {
@@ -160,6 +185,19 @@ impl Theme {
                 0x1d1929, 0x2d2643, 0xfffaff, 0xa19cab, 0x4d4366, 0xf099d8, 0x9d7df2,
             ],
         };
+        let placeholder = match (self, light) {
+            (Self::Code, _) => muted,
+            (Self::Chat, true) => 0x714e76,
+            (Self::Chat, false) => 0x9d94a5,
+            (Self::Grove, true) => 0x6f686f,
+            (Self::Grove, false) => 0xafb1b1,
+            (Self::Ocean, true) => 0x706870,
+            (Self::Ocean, false) => 0xa6a6ad,
+            (Self::Ember, true) => 0x726870,
+            (Self::Ember, false) => 0xaca5a6,
+            (Self::Iris, true) => 0x716871,
+            (Self::Iris, false) => 0xa29ea8,
+        };
         let [tertiary, warning, danger] = match (self, light) {
             (Self::Code, true) => [0x71717b, 0xbb4d00, 0xc10007],
             (Self::Code, false) => [0x818181, 0xffb900, 0xff6467],
@@ -187,6 +225,20 @@ impl Theme {
             (Self::Ember, false) => [0x704b34, 0xfffaff, 0x362b27, 0xfffaff, 0xf78a7a],
             (Self::Iris, true) => [0xe0d9ee, 0x241523, 0xf2f1f4, 0x241523, 0xa82c87],
             (Self::Iris, false) => [0x4b3d72, 0xfffaff, 0x2a2736, 0xfffaff, 0xf099d8],
+        };
+        let [card_alt, input_border] = match (self, light) {
+            (Self::Code, true) => [0xfcfcfc, 0xd4d4d8],
+            (Self::Code, false) => [0x111111, 0x1e1e1e],
+            (Self::Chat, true) => [0xfdfafd, 0xe7c1dc],
+            (Self::Chat, false) => [0x2c2631, 0x302029],
+            (Self::Grove, true) => [0xecefed, 0xbecbc5],
+            (Self::Grove, false) => [0x36413c, 0x4f725f],
+            (Self::Ocean, true) => [0xedeff1, 0xc0c9d4],
+            (Self::Ocean, false) => [0x333b45, 0x4f677b],
+            (Self::Ember, true) => [0xf1efee, 0xd4c6c1],
+            (Self::Ember, false) => [0x433835, 0x7a5d4d],
+            (Self::Iris, true) => [0xf0eff2, 0xccc5d6],
+            (Self::Iris, false) => [0x383443, 0x5d527b],
         };
         let [
             divider_card,
@@ -253,6 +305,8 @@ impl Theme {
             ],
         };
         Palette {
+            card_alt,
+            input_border,
             divider_card,
             divider,
             subtle,
@@ -286,6 +340,7 @@ impl Theme {
             panel,
             text,
             muted,
+            placeholder,
             line,
             accent,
             orb,
@@ -430,10 +485,8 @@ impl Preferences {
         self.size.clamp(11, 22) as f32
     }
     pub(super) fn transcript_code_size(&self) -> f32 {
-        self.code.map_or_else(
-            || (13. * self.text_size() / 16.).round().max(10.),
-            f32::from,
-        )
+        self.code
+            .map_or_else(|| (0.9 * self.text_size()).max(10.), f32::from)
     }
     pub(super) fn wrap_code(&self) -> bool {
         self.word_break
@@ -446,7 +499,13 @@ impl Preferences {
         }
     }
     pub(super) fn mono(&self) -> &'static str {
-        if self.meslo { "MesloLGS NF" } else { "Menlo" }
+        if self.meslo {
+            "MesloLGS NF"
+        } else if HAS_SF_MONO.get() == Some(&true) {
+            SF_MONO
+        } else {
+            "Menlo"
+        }
     }
     fn move_field(&mut self, to: usize) {
         let Some((lane, index)) = self.moving.take() else {
@@ -1099,7 +1158,8 @@ impl App {
                         d.child(crate::icons::Icon::Check.render().text_color(rgb(p.accent)))
                     })
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.appearance_change(cx, |p| p.tools = choice)
+                        app.appearance_change(cx, |p| p.tools = choice);
+                        app.refresh_feed();
                     }))
             }),
         );

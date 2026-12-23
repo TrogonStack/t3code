@@ -1,11 +1,11 @@
 use super::*;
 use crate::{
     compose::LaunchOptions,
-    icons::Icon,
     net::uploads::Files,
     outbox::{Reply, Slot, Snapshot, Ticket},
 };
 use gpui::Div;
+use message_files::{Place, Source};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -134,11 +134,15 @@ impl App {
             cx.notify();
             return;
         };
+        if self.transcript.as_ref().is_some_and(Vec::is_empty) && !self.has_waiting() {
+            self.start_at_top();
+        }
+        self.follow_end();
         self.outgoing.messages.push(Waiting {
             owner,
             reply,
             ticket,
-            blocks: transcript::blocks(&text),
+            blocks: self.waiting_blocks(&text, &context, &files),
             text,
             files,
             context,
@@ -180,11 +184,16 @@ impl App {
             let (Some(reply), Some(ticket)) = (saved.reply, saved.ticket) else {
                 continue;
             };
+            let blocks = self.waiting_blocks(
+                &saved.draft.text,
+                &saved.draft.options.context,
+                &saved.draft.files,
+            );
             self.outgoing.messages.push(Waiting {
                 owner,
                 reply,
                 ticket,
-                blocks: transcript::blocks(&saved.draft.text),
+                blocks,
                 text: saved.draft.text,
                 files: saved.draft.files,
                 context: saved.draft.options.context,
@@ -373,7 +382,7 @@ impl App {
             let blocks = message.blocks.clone();
             let id = message.ticket.thread.clone();
             let text = message.text.clone();
-            let names: Vec<_> = message.files.iter().map(|f| f.name.clone()).collect();
+            let files = message.files.iter().cloned().map(Source::Waiting).collect();
             let failure = match &message.progress {
                 Progress::Failed(error) => Some(self.local(error)),
                 _ => None,
@@ -381,15 +390,13 @@ impl App {
             let sending = message.progress == Progress::Sending;
             let editable = !sending && (failure.is_some() || !message.sent);
             let measure = conversation::bubble_measure(width);
-            let body = transcript::message(&blocks, self, usize::MAX - index, true, measure, cx)
-                .children(names.into_iter().map(|name| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(Icon::Projects.sized_symbol("doc", 14., p.bubble_text))
-                        .child(div().min_w_0().truncate().child(name))
-                }));
+            let row = SharedString::from(id.clone());
+            let body = (!text.trim().is_empty()).then(|| {
+                transcript::message(&blocks, self, &Default::default(), true, measure, cx)
+            });
+            let place = Place::Above(width * conversation::BUBBLE_PART);
+            let (files, body) = self.with_files(files, body, &row, place, cx);
+            let above = body.is_some();
             let status = if failure.is_some() {
                 "Not sent"
             } else if sending {
@@ -428,6 +435,7 @@ impl App {
                         self.local("Edit pending message"),
                         crate::icons::pencil(14., p.muted),
                     )
+                    .size(px(24.5))
                     .on_click(cx.listener(move |app, _, _, cx| app.edit_reply(&ticket, cx))),
                 );
             }
@@ -441,7 +449,8 @@ impl App {
                     .flex()
                     .flex_col()
                     .items_end()
-                    .child(conversation::user_bubble(body, p))
+                    .children(files.map(|d| d.when(above, |d| d.mb(px(7.)))))
+                    .children(body.map(|body| conversation::user_bubble(body, p)))
                     .child(meta)
                     .children(failure.map(|error| {
                         div()

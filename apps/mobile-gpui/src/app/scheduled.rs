@@ -127,8 +127,11 @@ impl Draft {
         let task = original.as_ref();
         let schedule = task.map(|t| &t.schedule).unwrap_or(&Value::Null);
         let mode = schedule["type"].as_str().unwrap_or("fixed_time");
-        let title =
-            cx.new(|cx| TextInput::new("Task name", task.map_or("", |t| &t.title), cx).wrapping());
+        let title = cx.new(|cx| {
+            TextInput::new("Task name", task.map_or("", |t| &t.title), cx)
+                .prose()
+                .wrapping()
+        });
         let prompt = cx.new(|cx| {
             // ScheduledTaskPromptField uses min-h-24 and max-h-40 with a 14-point rem.
             TextInput::new(
@@ -136,6 +139,7 @@ impl Draft {
                 task.map_or("", |t| &t.prompt),
                 cx,
             )
+            .prose()
             .multiline(px(84.), px(140.))
         });
         let mut input = |hint: &str, value: &str| cx.new(|cx| TextInput::new(hint, value, cx));

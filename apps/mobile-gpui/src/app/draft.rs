@@ -1,3 +1,4 @@
+use super::popup::Kind;
 use super::*;
 use crate::{
     compose::LaunchOptions,
@@ -45,7 +46,6 @@ pub(super) struct Draft {
     recovery: recovery::Recovery,
     paste_menu: bool,
     pub(super) attachments: crate::net::uploads::Files,
-    thumbnails: std::collections::HashMap<std::path::PathBuf, std::sync::Arc<gpui::Image>>,
     pub(super) picking: bool,
     pub(super) uploads: Vec<(
         std::sync::Arc<crate::net::uploads::Picked>,
@@ -220,7 +220,6 @@ impl App {
             ..Default::default()
         });
         self.draft.attachments = reply.files;
-        self.load_thumbnails(0, cx);
         if self.transcript.is_some() && !self.draft.attachments.is_empty() {
             self.sync_draft_uploads();
         }
@@ -254,7 +253,6 @@ impl App {
             self.input.update(cx, |input, cx| input.reset(&current, cx));
             return false;
         }
-        self.load_thumbnails(0, cx);
         self.sync_draft_uploads();
         true
     }
@@ -1264,10 +1262,6 @@ impl App {
     pub(super) fn thread_editor(&self, env: &Environment, cx: &Context<Self>) -> Div {
         column()
             .flex_none()
-            .when(
-                self.draft_voice.is_none() && !self.draft.attachments.is_empty(),
-                |d| d.child(self.attachment_chips(cx)),
-            )
             .when(self.draft.paste_menu && self.draft_voice.is_none(), |d| {
                 d.child(self.edit_menu(cx))
             })
@@ -1283,7 +1277,7 @@ impl App {
     }
 
     // The thread keeps its own model; the draft's applies to threads not started yet.
-    fn chosen_model(&self, env: &Environment) -> Option<Model> {
+    pub(super) fn chosen_model(&self, env: &Environment) -> Option<Model> {
         if matches!(self.screen, Screen::New { .. }) {
             return self
                 .model
@@ -1313,7 +1307,12 @@ impl App {
     ) -> Stateful<Div> {
         let light = self.settings.prefs.appearance.is_light();
         let p = self.settings.prefs.appearance.palette();
-        let model = self.chosen_model(env);
+        let edited = self.queue.edited();
+        let model = match edited {
+            Some((_, draft)) if draft.model.is_some() => draft.model.clone(),
+            Some((row, _)) if !row.follows_thread => self.queued_model(row),
+            _ => self.chosen_model(env),
+        };
         let driver = model.as_ref().map(|m| {
             env.info
                 .as_ref()
@@ -1331,10 +1330,26 @@ impl App {
         let short = name
             .split_once(" · ")
             .map_or(name.clone(), |(_, model)| model.into());
-        self.menu_button("pick-model", name.clone(), Menu::Models, cx)
-            .when(!expanded, |d| d.w(px(44.)).flex_none().pr(px(6.)))
-            .when(expanded, |d| d.min_w_0().max_w(px(190.)).px(px(6.)))
-            .gap(px(5.))
+        let control = if edited.is_some() {
+            self.opens_popup(
+                button("queue-model", name.clone()),
+                Kind::QueueModel,
+                false,
+                cx,
+            )
+        } else {
+            self.menu_button("pick-model", name.clone(), Menu::Models, cx)
+        };
+        control
+            .px(px(7.))
+            .gap(px(7.))
+            .map(|d| {
+                if expanded {
+                    d.min_w_0().max_w(px(190.))
+                } else {
+                    d.flex_none()
+                }
+            })
             .child(if let Some(driver) = driver {
                 icons::provider_sized(driver, light, 16.)
             } else {
@@ -1351,7 +1366,7 @@ impl App {
                         .child(short),
                 )
             })
-            .child(Chevron::Chip.render(p.muted))
+            .child(Chevron::Chip.render(p.text))
     }
 
     pub(super) fn composer_blocked(&self) -> bool {
@@ -1377,19 +1392,53 @@ impl App {
                 .justify_center()
                 .bg(fill)
         };
+        let idle = appearance::tint(p.text, 0.12);
+        let action = |symbol, enabled: bool| {
+            circle(if enabled { rgb(p.accent) } else { idle }).child(
+                icons::composer_action(symbol, 16., if enabled { p.on_accent() } else { p.text })
+                    .when(!enabled, |d| d.opacity(0.38)),
+            )
+        };
+        if !new && self.queue.edited().is_some() {
+            let ready = self.queue_edit_ready(cx) && self.destination(false).is_ok();
+            let saving = self.queue.pending;
+            return button("save-queue-edit", self.local("Update queued message"))
+                .w(px(40.))
+                .flex_none()
+                .child(if saving {
+                    circle(idle).child(self.spinner(16., p.muted, cx))
+                } else {
+                    action("checkmark", ready)
+                })
+                .when(ready, |d| {
+                    d.on_click(cx.listener(|app, _, window, cx| app.save_queue_edit(window, cx)))
+                });
+        }
         if !new && empty && self.stoppable() {
             let enabled = self.can_stop();
             return button("stop-run", self.local("Stop agent"))
                 .w(px(40.))
                 .flex_none()
-                .child(circle(rgb(p.danger)).child(icons::composer_action(
+                .child(circle(rgb(p.danger_bg)).child(icons::composer_action(
                     "stop.fill",
-                    13.,
-                    0xffffff,
+                    16.,
+                    p.danger,
                 )))
                 .when(!enabled, |d| d.opacity(0.4))
                 .when(enabled, |d| {
                     d.on_click(cx.listener(|app, _, window, cx| app.stop_run(window, cx)))
+                });
+        }
+        if !new && empty && self.queue.waits() {
+            let enabled = !self.queue.pending && self.destination(false).is_ok();
+            return button("resume-thread", self.local("Resume thread"))
+                .w(px(40.))
+                .flex_none()
+                .child(action("play", enabled))
+                .when(enabled, |d| {
+                    d.on_click(cx.listener(|app, _, window, cx| {
+                        app.control_queue(crate::net::queue::Action::Resume, window, cx)
+                    }))
                 });
         }
         let running = !new && self.running_turn();
@@ -1407,7 +1456,7 @@ impl App {
                 ("Steer", "arrow.turn.left.up")
             }
         } else if self.draft_uploading() || env.status != Status::Connected {
-            ("Queued message", "tray.and.arrow.up")
+            ("Queue", "tray.and.arrow.up")
         } else {
             ("Send", "arrow.up")
         };
@@ -1416,24 +1465,16 @@ impl App {
             .w(px(40.))
             .flex_none()
             .child(if sending {
-                circle(appearance::tint(p.text, 0.12)).child(self.spinner(16., p.muted, cx))
+                circle(idle).child(self.spinner(16., p.muted, cx))
             } else {
-                circle(if enabled {
-                    rgb(p.accent)
-                } else {
-                    appearance::tint(p.text, 0.12)
-                })
-                .child(icons::composer_action(
-                    symbol,
-                    15.,
-                    if enabled { p.on_accent() } else { p.tertiary },
-                ))
+                action(symbol, enabled)
             })
             .when(enabled, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| this.send(queue, window, cx)))
             })
             .when(enabled && running && !self.must_queue(), |d| {
-                self.with_follow_up_choice(d, cx)
+                self.opens_popup(d, Kind::Send, true, cx)
+                    .aria_description(self.local("Choose how to send this message"))
             })
     }
 
@@ -1445,17 +1486,20 @@ impl App {
         let p = a.palette();
         let light = a.is_light();
         let new = matches!(self.screen, Screen::New { .. });
-        let locked = !new && self.pending.is_some();
-        let expanded = self.input.read(cx).wraps();
-        let options = new || self.composer_env().is_some();
+        let edited = (!new).then(|| self.queue.edited()).flatten();
+        let editing = edited.is_some();
+        let field = edited.map_or_else(|| self.input.clone(), |(_, draft)| draft.field.clone());
+        let typed = field.clone();
+        let locked = !new && (self.pending.is_some() || (editing && self.queue.pending));
+        let expanded = field.read(cx).wraps();
         let live = env.status == Status::Connected && env.access.operate && env.access.read;
         let editor = div()
             .min_w_0()
             .map(|d| {
                 if expanded {
-                    d.w_full().px(px(12.)).py(px(8.))
+                    d.w_full().pl(px(12.25)).pr(px(7.)).pt(px(8.)).pb(px(8.5))
                 } else {
-                    d.flex_1().pl(px(4.)).py(px(10.))
+                    d.flex_1().pl(px(6.)).py(px(10.))
                 }
             })
             .debug_selector(|| "message-input".into())
@@ -1464,25 +1508,26 @@ impl App {
             } else {
                 "thread-input"
             })
-            .when(!options && !expanded, |d| d.pl(px(14.)))
-            .on_click(cx.listener(|app, event: &gpui::ClickEvent, window, cx| {
-                let Some(id) = app.input.read(cx).reference_at(event.position()) else {
-                    return;
-                };
-                if !app.preview_reference(&id, window, cx) {
-                    app.draft.focused_context = id;
-                    app.open_draft_menu(Menu::Context, window, cx);
-                }
-            }))
+            .when(!editing, |d| {
+                d.on_click(cx.listener(|app, event: &gpui::ClickEvent, window, cx| {
+                    let Some(id) = app.input.read(cx).reference_at(event.position()) else {
+                        return;
+                    };
+                    if !app.preview_reference(&id, window, cx) {
+                        app.draft.focused_context = id;
+                        app.open_draft_menu(Menu::Context, window, cx);
+                    }
+                }))
+            })
             .relative()
-            .child(self.input.clone())
+            .child(field)
             .map(|d| {
                 #[cfg(all(target_os = "ios", not(test)))]
                 let d = d.children(self.drop_target(cx));
                 d
             })
             .when(
-                env.access.operate && env.access.read && !self.draft.picking,
+                !editing && env.access.operate && env.access.read && !self.draft.picking,
                 |d| {
                     let show = cx.listener(|app, event: &gpui::LongPressEvent, window, cx| {
                         app.show_edit_menu(event.start_position, window, cx);
@@ -1511,11 +1556,21 @@ impl App {
                     )
                 },
             );
-        let plus = self
-            .menu_button("draft-options", self.local("Options"), Menu::Options, cx)
-            .w(px(40.))
-            .flex_none()
-            .child(Icon::Plus.sized_symbol("plus", 18., p.text));
+        let plus = if new {
+            self.menu_button("draft-options", self.local("Options"), Menu::Options, cx)
+        } else {
+            let attach = live && !self.draft.picking && self.composer_env().is_some();
+            self.opens_popup(
+                button("draft-options", self.local("Add attachment")),
+                Kind::Attach,
+                false,
+                cx,
+            )
+            .when(!attach, |d| d.opacity(0.5))
+        }
+        .w(px(40.))
+        .flex_none()
+        .child(Icon::Plus.sized_symbol("plus", 20., p.text));
         let controls = row()
             .flex_shrink_0()
             .max_w_full()
@@ -1529,7 +1584,7 @@ impl App {
                 },
             )
             .when(
-                crate::dictation::available() && !self.composer_blocked(),
+                !editing && crate::dictation::available() && !self.composer_blocked(),
                 |d| d.child(self.draft_mic(cx)),
             )
             .child(self.send_slot(env, cx));
@@ -1537,12 +1592,21 @@ impl App {
             .relative()
             .flex_none()
             .flex()
+            .flex_col()
             .min_h(px(48.))
             .p(px(1.))
             .rounded(px(27.))
             .border_1()
-            .border_color(rgb(if light { 0xe4e4e7 } else { 0x3c3c3d }))
-            .bg(rgb(if light { 0xffffff } else { 0x292929 }))
+            .border_color(rgb(if light { 0xffffff } else { 0x3c3c3d }))
+            .bg(if light {
+                gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(rgb(0xf8f8f8), 0.),
+                    gpui::linear_color_stop(rgb(0xfcfcfc), 0.6),
+                )
+            } else {
+                rgb(0x292929).into()
+            })
             .shadow(vec![gpui::BoxShadow {
                 color: appearance::tint(0, if light { 0.15 } else { 0.35 }).into(),
                 offset: gpui::point(px(0.), px(6.)),
@@ -1550,51 +1614,80 @@ impl App {
                 spread_radius: px(0.),
                 inset: false,
             }])
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let key = &event.keystroke;
-                if !this.input.read(cx).focus_handle(cx).is_focused(window) {
-                    return;
-                }
-                if let Some(edit) = edit_menu::Edit::shortcut(key) {
+            .on_key_down(
+                cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if !typed.read(cx).focus_handle(cx).is_focused(window) {
+                        return;
+                    }
+                    if !editing && let Some(edit) = edit_menu::Edit::shortcut(key) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        if !event.is_held {
+                            this.perform_edit(edit, window, cx);
+                        }
+                        return;
+                    }
+                    if key.key != "enter" {
+                        return;
+                    }
                     window.prevent_default();
                     cx.stop_propagation();
-                    if !event.is_held {
-                        this.perform_edit(edit, window, cx);
+                    if key.modifiers.platform
+                        || (!key.modifiers.shift && !this.settings.prefs.newline)
+                    {
+                        if editing && !event.is_held {
+                            this.save_queue_edit(window, cx);
+                        } else if !event.is_held {
+                            let queue = matches!(this.screen, Screen::Thread { .. })
+                                && this.settings.prefs.queue;
+                            let alternate = key.modifiers.platform && this.running_turn();
+                            this.send(queue ^ alternate, window, cx);
+                        }
+                    } else {
+                        typed.update(cx, |input, cx| input.newline(window, cx));
                     }
-                    return;
-                }
-                if key.key != "enter" {
-                    return;
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-                if key.modifiers.platform || (!key.modifiers.shift && !this.settings.prefs.newline)
-                {
-                    if !event.is_held {
-                        let queue = matches!(this.screen, Screen::Thread { .. })
-                            && this.settings.prefs.queue;
-                        let alternate = key.modifiers.platform && this.running_turn();
-                        this.send(queue ^ alternate, window, cx);
-                    }
-                } else {
-                    this.input.update(cx, |input, cx| input.newline(window, cx));
-                }
-            }));
+                }),
+            );
+        let shelf: Vec<_> = if !self.shelf.open {
+            vec![]
+        } else if editing {
+            self.queue_edit_files(cx)
+        } else {
+            self.draft_tiles(cx).into_iter().collect()
+        };
+        let small = (!self.shelf.open).then(|| self.small_tiles(cx)).flatten();
+        let surface = surface
+            .when(!shelf.is_empty(), |d| {
+                d.child(
+                    column()
+                        .flex_none()
+                        .px(px(12.))
+                        .pt(px(6.5))
+                        .pb(px(8.75))
+                        .gap(px(7.))
+                        .children(shelf),
+                )
+            })
+            .children((!editing).then(|| self.failed_upload_note()).flatten());
         let surface = if expanded {
-            surface.flex_col().child(editor).child(
+            surface.child(editor).child(
                 row()
                     .mt(px(4.))
                     .h(px(44.))
-                    .when(options, |d| d.child(plus))
+                    .child(plus)
+                    .children(small)
                     .child(div().flex_1())
                     .child(controls),
             )
         } else {
-            surface
-                .items_center()
-                .when(options, |d| d.child(plus))
-                .child(editor)
-                .child(controls)
+            surface.child(
+                row()
+                    .child(plus)
+                    .child(editor)
+                    .children(small)
+                    .child(controls),
+            )
         };
         // Success clears the editor, so typing into it before the answer would be lost.
         surface.when(locked, |d| {
@@ -1702,9 +1795,6 @@ impl App {
         }
         if self.draft_voice.is_none() {
             bottom = bottom.child(self.draft_toolbar(env, &o, cx));
-            if !self.draft.attachments.is_empty() {
-                bottom = bottom.child(self.attachment_chips(cx));
-            }
         }
         // Extra workspace rows and attachments can exceed the space above a landscape keyboard.
         // Keep the editor at the bottom and let the context controls scroll independently.
@@ -1977,6 +2067,11 @@ app
         tap(cx, "draft-project");
         tap(cx, "draft-project-1-a");
         assert!(cx.debug_bounds("preview-attachment-0").is_some());
+        assert!(cx.debug_bounds("remove-attachment-0").is_none());
+        view.update_in(cx, |app, window, cx| {
+            app.input.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        draw(cx);
         tap(cx, "remove-attachment-0");
         assert!(cx.debug_bounds("preview-attachment-0").is_none());
         view.update(cx, |app, cx| {

@@ -582,6 +582,7 @@ impl Write {
     }
 }
 
+pub(crate) mod activity;
 pub(crate) mod archive;
 pub(crate) mod branches;
 pub(crate) mod context_file;
@@ -591,6 +592,7 @@ pub(crate) mod inspect;
 pub(crate) mod lifecycle;
 pub(crate) mod queue;
 pub(crate) mod requests;
+mod t3_tools;
 mod thread_peers;
 pub(crate) mod uploads;
 mod usage_access;
@@ -887,6 +889,9 @@ impl Calls {
                     text
                 };
                 let mut plan = compose::launch(&project, &model, &options, text)?;
+                if text == uploads::ONLY_FILES {
+                    plan.payload["title"] = json!(uploads::title(files.iter()));
+                }
                 if !files.is_empty() {
                     return Ok(self.upload.submit(
                         session,
@@ -1554,8 +1559,11 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                         {
                                             if let Some(state) = thread.queue.apply(&value) { link.emit(Update::Queue(thread.id.clone(), state)).await; }
                                             let media = transcript::Media::read(&value);
-                                            if transcript::apply(&mut thread.state,value) {
-                                                if let Some(media)=media {link.emit(Update::Media(thread.id.clone(),media)).await;}
+                                            let changed = transcript::apply(&mut thread.state, value);
+                                            if let Some(media) = media && (changed || !media.runs.is_empty()) {
+                                                link.emit(Update::Media(thread.id.clone(), media)).await;
+                                            }
+                                            if changed {
                                                 link.emit(Update::Transcript(thread.id.clone(), thread.state.entries())).await;
                                             }
                                         }

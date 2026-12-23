@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <ImageIO/ImageIO.h>
+#import <Photos/Photos.h>
 
 static NSTimeInterval T3FrameDelay(CGImageSourceRef source, size_t index) {
     NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, index, NULL));
@@ -132,6 +133,8 @@ static UIImage *T3Animation(CGImageSourceRef source, NSOperation *operation) {
 @property(nonatomic,strong) UIScrollView *pager;
 @property(nonatomic,strong) NSArray<T3GalleryPage *> *pages;
 @property(nonatomic,strong) NSOperationQueue *queue;
+@property(nonatomic,strong) UIBarButtonItem *saveItem;
+@property(nonatomic,strong) UIBarButtonItem *shareItem;
 @end
 
 static __weak T3Gallery *currentGallery;
@@ -162,8 +165,12 @@ static __weak T3Gallery *currentGallery;
     _pages = pages;
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+    _saveItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"square.and.arrow.down"]
+        style:UIBarButtonItemStylePlain target:self action:@selector(save)];
+    _saveItem.accessibilityLabel = @"Save to Photos";
+    _shareItem = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemAction target:self action:@selector(share)];
+    self.toolbarItems = @[UIBarButtonItem.flexibleSpaceItem, _saveItem, _shareItem];
     UITapGestureRecognizer *single = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(toggleBars)];
     UITapGestureRecognizer *twice = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(zoom:)];
     twice.numberOfTapsRequired = 2;
@@ -208,7 +215,7 @@ static __weak T3Gallery *currentGallery;
         if (@available(iOS 26.0, *)) self.navigationItem.subtitle = count;
         else self.title = [NSString stringWithFormat:@"%@  ·  %@", self.title, count];
     }
-    self.navigationItem.rightBarButtonItem.enabled = _pages[_index].picture.image != nil;
+    [self refreshActions];
     for (NSUInteger i = 0; i < _pages.count; i++) {
         T3GalleryPage *page = _pages[i];
         if (i + 1 < _index || i > _index + 1) {
@@ -253,7 +260,7 @@ static __weak T3Gallery *currentGallery;
                 if (page.picture.image && display) page.picture.image = display;
                 else [page finish:display];
                 if (selected && page.needsAnimation && display) [gallery refresh];
-                gallery.navigationItem.rightBarButtonItem.enabled = gallery.pages[gallery.index].picture.image != nil;
+                [gallery refreshActions];
             });
         }];
         page.decode = operation;
@@ -261,8 +268,16 @@ static __weak T3Gallery *currentGallery;
     }
 }
 
+- (void)refreshActions {
+    BOOL ready = _pages[_index].picture.image != nil;
+    _saveItem.enabled = ready;
+    _shareItem.enabled = ready;
+}
+
 - (void)toggleBars {
-    [self.navigationController setNavigationBarHidden:!self.navigationController.navigationBarHidden animated:YES];
+    BOOL hidden = !self.navigationController.navigationBarHidden;
+    [self.navigationController setNavigationBarHidden:hidden animated:YES];
+    [self.navigationController setToolbarHidden:hidden animated:YES];
 }
 
 - (void)zoom:(UITapGestureRecognizer *)gesture {
@@ -286,11 +301,64 @@ static __weak T3Gallery *currentGallery;
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 
+- (void)save {
+    NSURL *file = _pages[_index].file;
+    if (!file) return;
+    // Closing the viewer deletes its files, possibly before Photos has read them.
+    NSFileManager *manager = NSFileManager.defaultManager;
+    NSURL *copy = [manager.temporaryDirectory URLByAppendingPathComponent:
+        [NSString stringWithFormat:@"t3-save-%@.%@", NSUUID.UUID.UUIDString, file.pathExtension]];
+    NSError *error = nil;
+    if (![manager copyItemAtURL:file toURL:copy error:&error]) {
+        [self showSaveError:error.localizedDescription];
+        return;
+    }
+    PHAssetResourceCreationOptions *options = [PHAssetResourceCreationOptions new];
+    options.originalFilename = _names[_index];
+    __weak T3Gallery *viewer = self;
+    [PHPhotoLibrary requestAuthorizationForAccessLevel:PHAccessLevelAddOnly handler:^(PHAuthorizationStatus status) {
+        if (status != PHAuthorizationStatusAuthorized && status != PHAuthorizationStatusLimited) {
+            [manager removeItemAtURL:copy error:nil];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [viewer showSaveError:@"Allow T3 Code to add photos in Settings."];
+            });
+            return;
+        }
+        [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
+            [[PHAssetCreationRequest creationRequestForAsset] addResourceWithType:PHAssetResourceTypePhoto
+                fileURL:copy options:options];
+        } completionHandler:^(BOOL saved, NSError *failure) {
+            [manager removeItemAtURL:copy error:nil];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (saved) [viewer confirmSaved];
+                else [viewer showSaveError:failure.localizedDescription];
+            });
+        }];
+    }];
+}
+
+- (void)confirmSaved {
+    [[UINotificationFeedbackGenerator new] notificationOccurred:UINotificationFeedbackTypeSuccess];
+    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, @"Saved to Photos");
+    _saveItem.image = [UIImage systemImageNamed:@"checkmark"];
+    __weak T3Gallery *viewer = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        viewer.saveItem.image = [UIImage systemImageNamed:@"square.and.arrow.down"];
+    });
+}
+
+- (void)showSaveError:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Could not save image"
+        message:message ?: @"Photos could not save this image." preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)share {
     NSURL *file = _pages[_index].file;
     if (!file) return;
     UIActivityViewController *sheet = [[UIActivityViewController alloc] initWithActivityItems:@[file] applicationActivities:nil];
-    sheet.popoverPresentationController.barButtonItem = self.navigationItem.rightBarButtonItem;
+    sheet.popoverPresentationController.barButtonItem = _shareItem;
     [self presentViewController:sheet animated:YES completion:nil];
 }
 @end
@@ -323,6 +391,7 @@ uint64_t t3_gallery_open(UIView *host, const uint8_t *names, size_t len, size_t 
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:viewer];
     nav.modalPresentationStyle = UIModalPresentationFullScreen;
     nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    nav.toolbarHidden = NO;
     [viewer loadViewIfNeeded];
     [root presentViewController:nav animated:YES completion:nil];
     return viewer.identifier;
