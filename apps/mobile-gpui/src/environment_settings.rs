@@ -9,6 +9,9 @@ pub struct Info {
     pub settles: bool,
     pub fresh_context: bool,
     pub snoozes: bool,
+    pub force_stops: bool,
+    pub ends_threads: bool,
+    pub opens_devin: bool,
     pub snooze_presets: Vec<crate::snooze::Preset>,
     pub threads: crate::thread_controls::Values,
     pub catalog: crate::model_catalog::Catalog,
@@ -43,13 +46,65 @@ pub struct Provider {
     pub continuation: Option<String>,
     /// Compacts a conversation left idle before it goes on.
     pub compacts_idle: bool,
+    efforts: Vec<(String, String)>,
 }
 
 /// What sets a model apart beyond its name.
 pub struct ModelNote {
     pub slug: String,
+    pub name: String,
     pub backend: Option<String>,
     pub legacy: bool,
+}
+
+impl Provider {
+    pub fn model_name<'a>(&'a self, slug: &'a str) -> &'a str {
+        self.models
+            .iter()
+            .find(|model| model.slug == slug)
+            .map_or(slug, |model| &model.name)
+    }
+
+    pub fn effort_name(&self, effort: &str) -> Option<&str> {
+        label(&self.efforts, effort)
+    }
+}
+
+fn label<'a>(labels: &'a [(String, String)], id: &str) -> Option<&'a str> {
+    labels
+        .iter()
+        .find(|(known, _)| known == id)
+        .map(|(_, label)| label.as_str())
+}
+
+fn efforts(model: &Value) -> impl Iterator<Item = (String, String)> {
+    model["capabilities"]["optionDescriptors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|option| {
+            option["type"] == "select"
+                && (option["role"] == "reasoning"
+                    || matches!(
+                        option["id"].as_str(),
+                        Some(
+                            "reasoningEffort"
+                                | "effort"
+                                | "reasoning"
+                                | "variant"
+                                | "reasoning_effort"
+                                | "thinking_level"
+                                | "thought_level"
+                        )
+                    ))
+        })
+        .flat_map(|option| option["options"].as_array().into_iter().flatten())
+        .filter_map(|choice| {
+            Some((
+                choice["id"].as_str()?.to_owned(),
+                choice["label"].as_str()?.to_owned(),
+            ))
+        })
 }
 
 pub struct ProviderBadge {
@@ -236,7 +291,12 @@ impl Info {
                         && other["instanceId"] != instance
                         && (p["enabled"] == false || other["enabled"] != false)
                 });
+                let models = || p["models"].as_array().into_iter().flatten();
+                let mut levels: Vec<(String, String)> = models().flat_map(efforts).collect();
+                levels.sort();
+                levels.dedup_by(|a, b| a.0 == b.0);
                 Some(Provider {
+                    efforts: levels,
                     instance: instance.to_owned(),
                     driver: driver.to_owned(),
                     badge: (colors.is_some() || shared).then(|| ProviderBadge {
@@ -254,13 +314,12 @@ impl Info {
                         && p["auth"]["status"] != "unauthenticated"
                         && p["availability"] != "unavailable",
                     offer: crate::provider_commands::Offer::read(p),
-                    models: p["models"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
+                    models: models()
                         .filter_map(|model| {
+                            let slug = text(&model["slug"])?;
                             Some(ModelNote {
-                                slug: text(&model["slug"])?.to_owned(),
+                                slug: slug.to_owned(),
+                                name: text(&model["name"]).unwrap_or(slug).to_owned(),
                                 backend: text(&model["subProvider"]).map(str::to_owned),
                                 legacy: model["isLegacy"] == true,
                             })
@@ -287,6 +346,11 @@ impl Info {
             settles: environment["capabilities"]["threadSettlement"] == true,
             fresh_context: environment["capabilities"]["freshContext"] == true,
             snoozes: environment["capabilities"]["threadSnooze"] == true,
+            force_stops: environment["capabilities"]["threadForceStop"] == true,
+            ends_threads: environment["capabilities"]["threadStop"] == true,
+            opens_devin: config["availableEditors"]
+                .as_array()
+                .is_some_and(|editors| editors.iter().any(|editor| editor == "devin")),
             snooze_presets: crate::snooze::presets(&config["settings"]),
             threads: crate::thread_controls::Values::decode(config),
             catalog: crate::model_catalog::Catalog::decode(config),

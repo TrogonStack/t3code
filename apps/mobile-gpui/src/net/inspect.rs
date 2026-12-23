@@ -167,9 +167,11 @@ pub struct Request {
     pub sequence: u64,
     pub operation: Operation,
 }
+#[derive(Clone)]
 pub struct Entry {
     pub path: String,
     pub directory: bool,
+    pub ignored: bool,
 }
 pub enum Data {
     Entries(Vec<Entry>, bool),
@@ -346,6 +348,11 @@ impl Request {
             result: None,
         })
     }
+    /// Files of a thread's folder, which a draft may not know about.
+    fn of_thread(&self, shell: &Shell) -> bool {
+        !self.operation.git()
+            && shell.thread_in(&self.project, &self.root, self.worktree.as_deref())
+    }
     fn decode(&self, v: &Value) -> Option<Data> {
         Some(match &self.operation {
             Operation::List(_) | Operation::Search(_) => {
@@ -365,6 +372,7 @@ impl Request {
                         Some(Entry {
                             path: path.to_string(),
                             directory,
+                            ignored: e["ignored"] == true,
                         })
                     })
                     .collect::<Vec<_>>();
@@ -429,6 +437,16 @@ impl Calls {
                 .filter_map(|b| Some((r.project.clone(), r.generation, b.worktree.clone()?))),
         );
     }
+    fn drafts(&self, shell: &Shell, request: &Request) -> bool {
+        shell.draft_project_root(&request.project) == Some(request.root.as_str())
+            && request.worktree.as_ref().is_none_or(|path| {
+                self.worktrees.contains(&(
+                    request.project.clone(),
+                    request.generation,
+                    path.clone(),
+                ))
+            })
+    }
     pub(super) fn start(
         &mut self,
         rpc: &mut Session,
@@ -439,14 +457,7 @@ impl Calls {
         let failed = || request.clone().failed();
         if !access.read
             || access.epoch != request.epoch
-            || shell.draft_project_root(&request.project) != Some(request.root.as_str())
-            || request.worktree.as_ref().is_some_and(|path| {
-                !self.worktrees.contains(&(
-                    request.project.clone(),
-                    request.generation,
-                    path.clone(),
-                ))
-            })
+            || !(self.drafts(shell, &request) || request.of_thread(shell))
             || self.pending.len() + self.downloads.len() >= 8
             || (!request.operation.git() && !access.files_read)
         {
@@ -512,9 +523,10 @@ impl Calls {
             action_id,
             ..
         } = self.pending.remove(id)?;
-        let Some(value) = value
-            .filter(|_| shell.draft_project_root(&request.project) == Some(request.root.as_str()))
-        else {
+        let Some(value) = value.filter(|_| {
+            shell.draft_project_root(&request.project) == Some(request.root.as_str())
+                || request.of_thread(shell)
+        }) else {
             return Some(request.failed());
         };
         if matches!(request.operation, Operation::Web(_)) {

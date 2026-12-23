@@ -112,22 +112,69 @@ impl App {
             self.inspect_request(Operation::List(String::new()));
         }
     }
-    fn inspect_request(&mut self, operation: Operation) {
-        let Some((env, p)) = self.draft_env() else {
-            return;
-        };
+    /// The draft's folder, or that of the open thread while its files show.
+    fn inspect_place(&self) -> Option<(&Environment, &Project, Option<&str>)> {
+        if !self.shows_thread_sheet(thread_sheet::Kind::Files) {
+            let (env, project) = self.draft_env()?;
+            return Some((env, project, self.draft_worktree()));
+        }
+        let facts = &self.thread_detail()?.facts;
+        let env = self.thread_env()?;
+        let project = env.projects.iter().find(|p| p.id == facts.project)?;
+        Some((env, project, facts.worktree.as_deref()))
+    }
+    fn inspects(&self, owner: Owner, r: &Request) -> bool {
+        r.generation == self.draft.generation
+            && self.inspect_place().is_some_and(|(env, p, worktree)| {
+                env.id == owner
+                    && env.access.epoch == r.epoch
+                    && env.access.read
+                    && (r.operation.git() || env.access.files_read)
+                    && p.id == r.project
+                    && p.root == r.root
+                    && worktree == r.worktree.as_deref()
+            })
+    }
+    fn inspect_at(&mut self, operation: Operation) -> Option<(Owner, Request)> {
+        let (env, p, worktree) = self.inspect_place()?;
         let owner = env.id;
         let request = Request {
             project: p.id.clone(),
             root: p.root.clone(),
-            worktree: self.draft_worktree().map(str::to_owned),
+            worktree: worktree.map(str::to_owned),
             epoch: env.access.epoch,
             generation: self.draft.generation,
             sequence: self.draft.inspector.sequence.wrapping_add(1),
             operation,
         };
+        self.draft.inspector.sequence = request.sequence;
+        Some((owner, request))
+    }
+    /// Asks for a listing in the open thread's folder and gives its sequence.
+    pub(in crate::app) fn ask_workspace(&mut self, operation: Operation) -> Option<u64> {
+        let (owner, request) = self.inspect_at(operation)?;
+        let sequence = request.sequence;
+        self.commands
+            .try_send((owner, Command::Inspect(Box::new(request))))
+            .ok()
+            .map(|()| sequence)
+    }
+    pub(in crate::app) fn open_workspace_file(&mut self, path: String) {
+        self.draft.inspector.history.clear();
+        self.draft.inspector.current = None;
+        self.inspect_request(Operation::File(path));
+    }
+    pub(in crate::app) fn workspace_file(&self, cx: &Context<Self>) -> Div {
+        match self.inspect_place() {
+            Some((env, project, _)) => self.inspector_list(Menu::Browser, env, project, cx),
+            None => div().child(self.local("Project unavailable")),
+        }
+    }
+    fn inspect_request(&mut self, operation: Operation) {
+        let Some((owner, request)) = self.inspect_at(operation) else {
+            return;
+        };
         let inspector = &mut self.draft.inspector;
-        inspector.sequence = request.sequence;
         inspector.member = None;
         inspector.confirming = None;
         inspector.visible = 100;
@@ -171,20 +218,20 @@ impl App {
         } else {
             false
         };
-        if self.current_request(owner, r.epoch, &r.project, r.generation)
-            && self.draft.inspector.current.as_ref() == Some(&r)
-            && self.draft_worktree() == r.worktree.as_deref()
-            && self.draft_env().is_some_and(|(env, p)| {
-                p.root == r.root && (r.operation.git() || env.access.files_read)
-            })
-        {
+        if !self.inspects(owner, &r) {
+            return;
+        }
+        let Some(result) = self.receive_files(&r, reply.result) else {
+            return;
+        };
+        if self.draft.inspector.current.as_ref() == Some(&r) {
             if web {
-                self.draft.inspector.web = Some(match reply.result {
+                self.draft.inspector.web = Some(match result {
                     Some(Data::Asset(url)) => Ok(url),
                     _ => Err(()),
                 });
             } else {
-                self.draft.inspector.result = Some(reply.result);
+                self.draft.inspector.result = Some(result);
             }
         }
     }
@@ -202,9 +249,7 @@ impl App {
         let Some(r) = inspector.current.as_ref().filter(|r| {
             r.project == project.id
                 && r.root == project.root
-                && r.worktree.as_deref() == self.draft_worktree()
-                && r.epoch == env.access.epoch
-                && env.access.read
+                && self.inspects(env.id, r)
                 && r.operation.git() == (menu == Menu::Git)
         }) else {
             return list.child(self.local("Project unavailable"));
@@ -340,20 +385,13 @@ impl App {
             let expected_member = inspector.member.as_ref().map(|m| m.0.clone());
             list = list.child(action_button("draft-native-preview", if rich {"Show preview"} else {"Open file"}).on_click(
                 cx.listener(move |this, _, window, cx| {
-                    if this.draft.menu != Some(Menu::Browser)
-                        || !this.current_request(
-                            owner,
-                            expected.epoch,
-                            &expected.project,
-                            expected.generation,
-                        )
+                    if (this.draft.menu != Some(Menu::Browser)
+                        && !this.shows_thread_sheet(thread_sheet::Kind::Files))
                         || this.draft.inspector.current.as_ref() != Some(&expected)
-                        || this.draft_worktree() != expected.worktree.as_deref()
-                        || !this.draft_env().is_some_and(|(e, p)| {
-                            e.access.files_read
-                                && e.status == Status::Connected
-                                && p.root == expected.root
-                        })
+                        || !this.inspects(owner, &expected)
+                        || !this
+                            .inspect_place()
+                            .is_some_and(|(e, _, _)| e.status == Status::Connected)
                     {
                         return;
                     }

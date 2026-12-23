@@ -160,6 +160,8 @@ pub enum Command {
     Archive(archive::Request),
     Lifecycle(lifecycle::Request),
     ModelSettings(model_settings::Request),
+    ThreadAction(thread_actions::Request),
+    ThreadGit(thread_git::Request),
     Branches(branches::Request),
     DraftDefaults(branches::Defaults),
     DraftFolders(branches::Folders),
@@ -232,6 +234,10 @@ pub enum Update {
     Archive(archive::Reply),
     Lifecycle(lifecycle::Reply),
     ModelSettings(model_settings::Reply),
+    ThreadAction(thread_actions::Reply),
+    ThreadGit(thread_git::News),
+    Detail(String, std::sync::Arc<thread_detail::Detail>),
+    Pressure(Vec<host_pressure::Culprit>),
     Branches(branches::Reply),
     DraftDefaults(branches::ReadReply<branches::Defaults>),
     DraftFolders(branches::ReadReply<branches::Folders>),
@@ -263,6 +269,7 @@ pub enum Update {
     Failed(String),
     Threads(Vec<Project>, Vec<ThreadRow>),
     Transcript(String, Vec<Entry>),
+    ThreadDeleted(String),
     ThreadFailed(String, String),
 }
 
@@ -305,6 +312,8 @@ impl Link {
                     Ok(Command::Archive(request)) => self.emit(Update::Archive(request.failed())).await,
                     Ok(Command::Lifecycle(request)) => self.emit(Update::Lifecycle(request.failed())).await,
                     Ok(Command::ModelSettings(request)) => self.emit(Update::ModelSettings(request.failed())).await,
+                    Ok(Command::ThreadAction(request)) => self.emit(Update::ThreadAction(request.failed())).await,
+                    Ok(Command::ThreadGit(request)) => self.emit(Update::ThreadGit(request.failed())).await,
                     Ok(Command::Branches(request)) => self.emit(Update::Branches(request.failed())).await,
                     Ok(Command::DraftDefaults(request)) => self.emit(Update::DraftDefaults(branches::ReadReply::failed(request))).await,
                     Ok(Command::DraftFolders(request)) => self.emit(Update::DraftFolders(branches::ReadReply::failed(request))).await,
@@ -539,6 +548,19 @@ struct OpenThread {
     id: String,
     request_id: String,
     state: ThreadState,
+    detail: thread_detail::Projection,
+}
+
+impl OpenThread {
+    fn folder(&self) -> Option<(&str, &str)> {
+        Some((&self.id, self.detail.workspace()?))
+    }
+
+    async fn describe(&mut self, shell: &Shell, link: &Link) {
+        if let Some(detail) = self.detail.update(&self.id, shell) {
+            link.emit(Update::Detail(self.id.clone(), detail)).await;
+        }
+    }
 }
 
 fn may_manage_providers(session: &Value) -> bool {
@@ -625,12 +647,16 @@ pub(crate) mod context_file;
 pub(crate) mod context_usage;
 pub(crate) mod draft_files;
 pub(crate) mod favicons;
+pub(crate) mod host_pressure;
 pub(crate) mod inspect;
 pub(crate) mod lifecycle;
 pub(crate) mod model_settings;
 pub(crate) mod queue;
 pub(crate) mod requests;
 mod t3_tools;
+pub(crate) mod thread_actions;
+pub(crate) mod thread_detail;
+pub(crate) mod thread_git;
 mod thread_mode;
 mod thread_peers;
 pub(crate) mod uploads;
@@ -1170,6 +1196,9 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mut archive = archive::Calls::default();
     let mut lifecycle = lifecycle::Calls::default();
     let mut model_settings = model_settings::Calls::default();
+    let mut actions = thread_actions::Calls::default();
+    let mut git = thread_git::Git::default();
+    let mut pressure = host_pressure::Watch::default();
     let mut branches = branches::Calls::default();
     let mut defaults = branches::Reads::<branches::Defaults>::default();
     let mut folders = branches::Reads::<branches::Folders>::default();
@@ -1235,7 +1264,11 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             request_id,
                             state: ThreadState::default(),
                             queue: Default::default(),
+                            detail: Default::default(),
                         });
+                        if let Some(thread) = open.as_mut() {
+                            thread.describe(&shell, link).await;
+                        }
                     }
                     Err(error) => return Ended::Stop(error),
                 }
@@ -1245,6 +1278,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             .drive_uploads(&mut rpc, &shell, link, access.epoch)
             .into_iter()
             .chain(calls.drive_edit(&mut rpc, &shell, link, access, open.as_ref()))
+            .chain(git.drive(&mut rpc, access, open.as_ref().and_then(OpenThread::folder)))
         {
             if let Err(error) = sink.send(Message::text(frame)).await {
                 return Ended::Stop(error.to_string());
@@ -1308,6 +1342,14 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         }
                         if let Some((id,reply))=archive.expire(Instant::now()) {
                             link.emit(Update::Archive(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        while let Some((id,reply))=actions.expire(Instant::now()) {
+                            link.emit(Update::ThreadAction(reply)).await;
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
+                        }
+                        while let Some((id,news))=git.expire(Instant::now()) {
+                            link.emit(Update::ThreadGit(news)).await;
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await {return Ended::Stop(error.to_string());}
                         }
                         while let Some((id,reply))=model_settings.expire(Instant::now()) {
@@ -1397,6 +1439,16 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         Ok(Command::Archive(request)) => match archive.start(&mut rpc, access, &shell, request) {
                             Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
                             Err(reply) => link.emit(Update::Archive(reply)).await,
+                        },
+                        Ok(Command::ThreadAction(request)) => match actions.start(&mut rpc, access, &shell, request) {
+                            Ok(frames) => for frame in frames {
+                                if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());}
+                            },
+                            Err(reply) => link.emit(Update::ThreadAction(*reply)).await,
+                        },
+                        Ok(Command::ThreadGit(request)) => match git.start(&mut rpc, access, &shell, request) {
+                            Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
+                            Err(news) => link.emit(Update::ThreadGit(news)).await,
                         },
                         Ok(Command::ModelSettings(request)) => match model_settings.start(&mut rpc, access, request) {
                             Ok(frame) => if let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());},
@@ -1663,6 +1715,16 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                 if let Some(reply)=inspector.receive(&event,&shell){link.emit(Update::Inspect(reply)).await;continue;}
                                 if let Some(reply)=archive.receive(&event,&shell){link.emit(Update::Archive(reply)).await;continue;}
                                 if let Some(reply)=model_settings.receive(&event){link.emit(Update::ModelSettings(reply)).await;continue;}
+                                if let Some(reply)=actions.receive(&event){link.emit(Update::ThreadAction(reply)).await;continue;}
+                                if let Some((frame,news))=git.receive(&mut rpc,access,&shell,&event){
+                                    if let Some(news)=news {link.emit(Update::ThreadGit(news)).await;}
+                                    if let Some(frame)=frame && let Err(error)=sink.send(Message::text(frame)).await {return Ended::Stop(error.to_string());}
+                                    continue;
+                                }
+                                if let Some(change)=pressure.receive(&event){
+                                    if let Some(culprits)=change {link.emit(Update::Pressure(culprits)).await;}
+                                    continue;
+                                }
                                 if let Some(reply)=lifecycle.receive(&event){link.emit(Update::Lifecycle(reply)).await;continue;}
                                 if let Some(reply)=branches.receive(&event,&shell){
                                     inspector.remember_refs(&reply);
@@ -1706,6 +1768,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                     Event::Item { request_id, value } if shell_request.as_ref() == Some(&request_id) => {
                                         if shell.apply(&value) {
                                             link.emit(Update::Threads(shell.projects(), shell.rows())).await;
+                                            if let Some(thread) = open.as_mut() { thread.describe(&shell, link).await; }
                                         }
                                     }
                                     Event::Item { request_id, value } => {
@@ -1713,7 +1776,12 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                             link.emit(update).await;
                                         } else if let Some(thread) = open.as_mut().filter(|t| t.request_id == request_id)
                                         {
+                                            if value["event"]["type"] == "thread.deleted" {
+                                                link.emit(Update::ThreadDeleted(thread.id.clone())).await;
+                                                continue;
+                                            }
                                             if let Some(state) = thread.queue.apply(&value) { link.emit(Update::Queue(thread.id.clone(), state)).await; }
+                                            if thread.detail.apply(&value) { thread.describe(&shell, link).await; }
                                             let media = transcript::Media::read(&value);
                                             let changed = transcript::apply(&mut thread.state, value);
                                             if let Some(media) = media && (changed || !media.runs.is_empty()) {
@@ -1741,6 +1809,11 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                                 .is_some_and(|id| shell.set_environment_id(id.to_owned()));
                                             if shell.set_inbox_settings(&value["settings"]) || changed {
                                                 link.emit(Update::Threads(shell.projects(), shell.rows())).await;
+                                            }
+                                            if let Some(frame) = pressure.start(&mut rpc, &value)
+                                                && let Err(error) = sink.send(Message::text(frame)).await
+                                            {
+                                                return Ended::Stop(error.to_string());
                                             }
                                         }
                                         if calls.saves_usage(&request_id, &value) {

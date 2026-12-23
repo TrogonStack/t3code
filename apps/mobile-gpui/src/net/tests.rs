@@ -111,6 +111,7 @@ async fn scoped_socket_confirms_writes_and_ignores_old_connection_commands() {
         assert!(matches!(rx.recv().await,Ok((4,Update::Matches(9,Ok(_))))));
         tx.try_send(Command::Open("t".into())).unwrap();
         request(&mut peer,"orchestration.subscribeThread").await;
+        assert!(matches!(rx.recv().await,Ok((4,Update::Detail(id,_))) if id=="t"));
         for (epoch,id) in [(1,"t"),(2,"wrong"),(2,"t")] {
             tx.try_send(Command::Visit(Visit { epoch,id:id.into(),at:1234,previous:None,opened:true })).unwrap();
         }

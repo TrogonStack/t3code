@@ -932,7 +932,7 @@ impl App {
                     .px(px(GUTTER))
                     .when(slim, |d| d.min_h(px(44.)).items_center())
                     .when(!slim, |d| d.py(px(8.75)))
-                    .child(self.thread_row_content(row, env, now, slim)),
+                    .child(self.thread_row_content(row, env, now, slim, cx)),
             )
             .when(!slim && !last, |d| {
                 d.child(

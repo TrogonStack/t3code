@@ -55,6 +55,7 @@ unsafe extern "C" {
         covered: bool,
         ink: u32,
         tint: u32,
+        trailing: f32,
         title: *const c_char,
         subtitle: *const c_char,
     );
@@ -269,6 +270,7 @@ pub(super) struct ThreadHeader {
     pub(super) ink: u32,
     pub(super) tint: u32,
     pub(super) top: gpui::Pixels,
+    pub(super) trailing: f32,
     pub(super) light: bool,
     pub(super) covered: bool,
 }
@@ -291,6 +293,7 @@ impl ThreadHeader {
                         self.covered,
                         self.ink,
                         self.tint,
+                        self.trailing,
                         title.as_ptr(),
                         subtitle.as_ptr(),
                     );
@@ -307,9 +310,9 @@ pub(super) fn present_menu(
     window: &Window,
     from: gpui::Bounds<gpui::Pixels>,
     light: bool,
-    rows: String,
+    menu: String,
 ) -> bool {
-    let (Some(view), Ok(rows)) = (host(window), CString::new(rows)) else {
+    let (Some(view), Ok(menu)) = (host(window), CString::new(menu)) else {
         return false;
     };
     unsafe {
@@ -320,7 +323,7 @@ pub(super) fn present_menu(
             from.size.width.into(),
             from.size.height.into(),
             light,
-            rows.as_ptr(),
+            menu.as_ptr(),
         )
     }
 }

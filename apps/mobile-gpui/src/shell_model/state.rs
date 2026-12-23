@@ -7,14 +7,14 @@ pub(crate) enum Ask {
     Approval,
 }
 
-fn tasks(thread: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn tasks(thread: &Value) -> impl Iterator<Item = &Value> {
     thread["pendingBackgroundTasks"]
         .as_array()
         .into_iter()
         .flatten()
 }
 
-fn pending(thread: &Value) -> Option<Ask> {
+pub(super) fn pending(thread: &Value) -> Option<Ask> {
     match text(&thread["pendingRuntimeRequest"], "kind") {
         Some("user_input") => Some(Ask::Input),
         None | Some("auth_refresh") => None,
@@ -22,7 +22,7 @@ fn pending(thread: &Value) -> Option<Ask> {
     }
 }
 
-fn child(thread: &Value) -> bool {
+pub(super) fn child(thread: &Value) -> bool {
     let lineage = &thread["lineage"];
     lineage["relationshipToParent"] == "subagent" || lineage["sideChat"] == true
 }

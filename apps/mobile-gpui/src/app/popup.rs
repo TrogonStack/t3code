@@ -21,19 +21,20 @@ pub(super) enum Kind {
     Queued(String),
     ModelFilters,
     ModelProviders,
+    Git,
 }
 
 #[derive(Default)]
 pub(super) struct Item {
-    id: String,
-    label: String,
-    detail: Option<String>,
-    icon: Option<&'static str>,
-    danger: bool,
-    selected: bool,
-    disabled: bool,
+    pub(super) id: String,
+    pub(super) label: String,
+    pub(super) detail: Option<String>,
+    pub(super) icon: Option<&'static str>,
+    pub(super) danger: bool,
+    pub(super) selected: bool,
+    pub(super) disabled: bool,
     /// Opens as a menu of its own.
-    children: Vec<Item>,
+    pub(super) children: Vec<Item>,
 }
 
 impl Item {
@@ -80,6 +81,7 @@ impl App {
         self.queue.sheet.is_some()
             || self.media.context.is_some()
             || self.thread_settings.sheet.is_some()
+            || self.open_thread.sheet.is_some()
             || self.popup.as_ref().is_some_and(|popup| !popup.native)
     }
 
@@ -174,6 +176,15 @@ impl App {
                 items
             }
             Kind::ModelFilters | Kind::ModelProviders => vec![],
+            Kind::Git => self.git_items(),
+        }
+    }
+
+    fn popup_title(&self, kind: &Kind) -> Option<String> {
+        match kind {
+            Kind::Git => Some(self.local("Git controls")),
+            Kind::ModelFilters => Some(self.local("Model filters")),
+            _ => None,
         }
     }
 
@@ -188,10 +199,7 @@ impl App {
         if items.is_empty() {
             return;
         }
-        let heading = match kind {
-            Kind::ModelFilters => self.local("Model filters"),
-            _ => String::new(),
-        };
+        let heading = self.popup_title(&kind).unwrap_or_default();
         let native = self.present_native(&heading, &items, anchor, window);
         if !native {
             window.dismiss_virtual_keyboard();
@@ -270,6 +278,7 @@ impl App {
                     self.control_queue(Action::Remove(run), window, cx);
                 }
             },
+            Kind::Git => self.choose_git(id, window, cx),
             Kind::ModelFilters if id == "provider" => {
                 self.open_popup(Kind::ModelProviders, popup.anchor, window, cx)
             }
@@ -336,6 +345,7 @@ impl App {
             self.popup = None;
             return None;
         }
+        let title = self.popup_title(&kind);
         let popup = self.popup.as_ref().filter(|popup| !popup.native)?;
         let p = self.settings.prefs.appearance.palette();
         let view = window.viewport_size();
@@ -429,6 +439,15 @@ impl App {
                         }])
                         .text_size(px(16.))
                         .line_height(px(21.))
+                        .children(title.map(|title| {
+                            div()
+                                .px(px(16.))
+                                .py(px(6.))
+                                .text_size(px(13.))
+                                .line_height(px(18.))
+                                .text_color(rgb(p.muted))
+                                .child(title)
+                        }))
                         .children(rows),
                 ),
         )

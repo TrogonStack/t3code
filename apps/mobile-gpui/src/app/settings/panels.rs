@@ -125,6 +125,26 @@ impl App {
             .unwrap_or(label)
             .replace("{count}", &count.to_string())
     }
+    /// Like `local_count`, for an amount that may have a fraction.
+    pub(in crate::app) fn local_amount(&self, label: &str, count: f64) -> String {
+        if count.fract() == 0. {
+            return self.local_count(label, count as i64);
+        }
+        let lang = self.settings.prefs.language.as_str();
+        let lang = if lang.is_empty() {
+            crate::phone::language()
+        } else {
+            lang
+        };
+        let category = match lang {
+            "fr" | "pt-BR" => plural_category(lang, count as i64),
+            _ => "other",
+        };
+        plural(lang, category, label)
+            .or_else(|| plural("en", "other", label))
+            .unwrap_or(label)
+            .replace("{count}", &count.to_string())
+    }
     fn pref(
         &self,
         row: Stateful<Div>,

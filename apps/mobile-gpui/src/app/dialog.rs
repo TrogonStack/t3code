@@ -1,4 +1,5 @@
 use super::*;
+use std::future::Future;
 
 impl App {
     /// A message with a single "OK" button.
@@ -23,26 +24,82 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let ok = self.local("OK");
-        #[cfg(all(target_os = "ios", not(test)))]
-        {
-            let _ = cx;
-            if let Some(host) = glass::native::host(window) {
-                let _ = crate::phone::confirm(host, [title, message, "", &ok]);
+        let answer = present([title, message, "", &ok], false, window, cx);
+        cx.background_spawn(async move {
+            answer.await;
+        })
+        .detach();
+    }
+
+    /// Asks before something that cannot be undone. `Cancel` and a dismissed alert both say no.
+    pub(super) fn ask(
+        &self,
+        title: &str,
+        message: &str,
+        accept: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = bool> + use<> {
+        present(
+            [title, message, &self.local("Cancel"), accept],
+            true,
+            window,
+            cx,
+        )
+    }
+
+    pub(super) fn report(&self, title: String, message: String, cx: &mut Context<Self>) {
+        let ok = self.local("OK");
+        cx.spawn(async move |_, cx| {
+            let answer = cx.update(|cx| {
+                let window = *cx.windows().first()?;
+                window
+                    .update(cx, |_, window, cx| {
+                        present([&title, &message, "", &ok], false, window, cx)
+                    })
+                    .ok()
+            });
+            if let Some(answer) = answer {
+                answer.await;
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg_attr(all(target_os = "ios", not(test)), allow(unused_variables))]
+fn present(
+    labels: [&str; 4],
+    danger: bool,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> impl Future<Output = bool> + use<> {
+    #[cfg(all(target_os = "ios", not(test)))]
+    {
+        let answer =
+            glass::native::host(window).map(|host| crate::phone::alert(host, labels, danger));
+        async move {
+            match answer {
+                Some(answer) => answer.recv().await.unwrap_or(false),
+                None => false,
             }
         }
-        #[cfg(any(not(target_os = "ios"), test))]
-        {
-            let answer = window.prompt(
-                gpui::PromptLevel::Warning,
-                title,
-                Some(message),
-                &[ok.as_str()],
-                cx,
-            );
-            cx.spawn(async move |_, _| {
-                let _ = answer.await;
-            })
-            .detach();
-        }
+    }
+    #[cfg(any(not(target_os = "ios"), test))]
+    {
+        let [title, message, cancel, accept] = labels;
+        let level = if danger {
+            gpui::PromptLevel::Critical
+        } else {
+            gpui::PromptLevel::Info
+        };
+        let answers: Vec<&str> = [cancel, accept]
+            .into_iter()
+            .filter(|label| !label.is_empty())
+            .collect();
+        let accepted = answers.len() - 1;
+        let message = Some(message).filter(|message| !message.is_empty());
+        let answer = window.prompt(level, title, message, &answers, cx);
+        async move { answer.await == Ok(accepted) }
     }
 }

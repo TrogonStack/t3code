@@ -8,6 +8,7 @@ mod native {
             message: *const c_char,
             cancel: *const c_char,
             accept: *const c_char,
+            danger: bool,
             context: *mut c_void,
             finish: extern "C" fn(*mut c_void, bool),
         );
@@ -18,6 +19,7 @@ mod native {
         fn t3_share(host: *mut c_void, text: *const c_char);
         fn t3_activity_alert();
         fn t3_selection_tick();
+        fn t3_outcome(success: bool);
         fn t3_reduce_motion() -> bool;
         fn t3_twelve_hour() -> bool;
         fn t3_day_pattern(year: bool) -> *const c_char;
@@ -59,6 +61,14 @@ mod native {
         let _ = tx.try_send(allowed);
     }
     pub fn confirm(host: *mut c_void, labels: [&str; 4]) -> async_channel::Receiver<bool> {
+        alert(host, labels, false)
+    }
+    /// An empty cancel label leaves one button.
+    pub fn alert(
+        host: *mut c_void,
+        labels: [&str; 4],
+        danger: bool,
+    ) -> async_channel::Receiver<bool> {
         let (tx, rx) = async_channel::bounded(1);
         if let [Ok(title), Ok(message), Ok(cancel), Ok(accept)] = labels.map(CString::new) {
             unsafe {
@@ -68,6 +78,7 @@ mod native {
                     message.as_ptr(),
                     cancel.as_ptr(),
                     accept.as_ptr(),
+                    danger,
                     Box::into_raw(Box::new(tx)).cast(),
                     finish,
                 );
@@ -95,6 +106,9 @@ mod native {
     pub fn selection_tick() {
         unsafe { t3_selection_tick() }
     }
+    pub fn outcome(success: bool) {
+        unsafe { t3_outcome(success) }
+    }
 }
 #[cfg(any(not(target_os = "ios"), test))]
 mod native {
@@ -115,6 +129,7 @@ mod native {
     }
     pub fn notify() {}
     pub fn selection_tick() {}
+    pub fn outcome(_: bool) {}
 }
 pub use native::*;
 
