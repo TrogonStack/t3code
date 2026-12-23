@@ -542,7 +542,7 @@ pub fn settings_text(source: &str) -> String {
     let key = match source {
         "About" => "b9048fe222bb7936",
         "Actions" => "b61178c878fa19de",
-        "Add action" => "3b893da0373ab50e",
+        "Add action" => "f551cf1d56d50a62",
         "Added" => "21e94917129d1ec8",
         "Advanced" => "caba0d2991f8a230",
         "Allowed" => "1c683ad0ce1116f0",
@@ -901,7 +901,7 @@ mod tests {
             Some("Thread „Mein Projekt“ löschen?")
         );
         assert_eq!(
-            format_in("de", "d0f1c09ce8cffc05", &[], &["gestern", "heute"]).as_deref(),
+            format_in("de", "5792186af998d39a", &[], &["gestern", "heute"]).as_deref(),
             Some("Archiviert gestern · Erstellt heute")
         );
         assert_eq!(

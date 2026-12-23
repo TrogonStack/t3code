@@ -580,7 +580,7 @@ fn picture_choice(
                 12.,
                 true,
                 0xffffff,
-                include_bytes!("../../../mobile-nitro/src/ui/icons/android/check.svg"),
+                include_bytes!("../../resources/icons/check.svg"),
             ))
         })
         .when(!selected, |d| d.border_1().border_color(rgb(p.tertiary)));
@@ -635,11 +635,7 @@ impl SettingIcon {
                     22.,
                     false,
                     p.text,
-                    include_bytes!(concat!(
-                        "../../../mobile-nitro/src/ui/icons/android/",
-                        $fallback,
-                        ".svg"
-                    )),
+                    include_bytes!(concat!("../../resources/icons/", $fallback, ".svg")),
                 )
             };
         }
@@ -1235,9 +1231,7 @@ impl App {
                     14.,
                     false,
                     tint,
-                    include_bytes!(
-                        "../../../mobile-nitro/src/ui/icons/android/arrows-left-right.svg"
-                    ),
+                    include_bytes!("../../resources/icons/arrows-left-right.svg"),
                 )),
                 Field::PullRequest | Field::Issues => {
                     let glyph: &'static [u8] = if field == Field::PullRequest {
@@ -1378,9 +1372,7 @@ impl App {
                             14.,
                             false,
                             p.tertiary,
-                            include_bytes!(
-                                "../../../mobile-nitro/src/ui/icons/android/device-laptop.svg"
-                            ),
+                            include_bytes!("../../resources/icons/device-laptop.svg"),
                         ),
                         "Studio Mac",
                     )
@@ -1430,7 +1422,7 @@ impl App {
                         16.,
                         true,
                         p.text,
-                        include_bytes!("../../../mobile-nitro/src/ui/icons/android/x.svg"),
+                        include_bytes!("../../resources/icons/x.svg"),
                     ))
                     .on_click(cx.listener(close)),
             );

@@ -145,7 +145,7 @@
      "maxItems": 32
     },
     "authAction": {
-     "$ref": "#/$defs/Action"
+     "$ref": "#/$defs/Action2"
     },
     "threadId": {
      "type": "string"
@@ -159,7 +159,7 @@
    ],
    "additionalProperties": true
   },
-  "Action": {
+  "Action2": {
    "type": "object",
    "properties": {
     "elicitationId": {
@@ -1736,7 +1736,7 @@
     "action": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Action"
+       "$ref": "#/$defs/Action2"
       },
       {
        "type": "null"
@@ -1787,6 +1787,16 @@
      "anyOf": [
       {
        "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "endpointUnknown": {
+     "anyOf": [
+      {
+       "type": "boolean"
       },
       {
        "type": "null"
@@ -2039,6 +2049,14 @@
       "conflict",
       "unavailable",
       "invalid-receipt"
+     ]
+    },
+    "cause": {
+     "anyOf": [
+      {},
+      {
+       "type": "null"
+      }
      ]
     }
    },
@@ -2737,6 +2755,37 @@
    ],
    "additionalProperties": true
   },
+  "CodexMcpToolApprovals": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "projectId": {
+      "type": "string"
+     },
+     "instanceId": {
+      "type": "string"
+     },
+     "server": {
+      "type": "string",
+      "enum": [
+       "t3-code",
+       "t3-code-direct"
+      ]
+     },
+     "tool": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "projectId",
+     "instanceId",
+     "server",
+     "tool"
+    ],
+    "additionalProperties": true
+   }
+  },
   "Command": {
    "anyOf": [
     {
@@ -2776,6 +2825,7 @@
       "theme.select",
       "appearance.cycle",
       "themeEditor.toggle",
+      "shortcuts.toggle",
       "composer.stash",
       "composer.sendAlternate",
       "composer.sendBackground",
@@ -2795,6 +2845,7 @@
       "chat.newLocal",
       "chat.newWithoutProject",
       "chat.find",
+      "chat.citeSelection",
       "editor.openFavorite",
       "usage.cost",
       "usage.tokens",
@@ -2820,9 +2871,15 @@
       "thread.editQueuedMessage",
       "thread.previous",
       "thread.next",
+      "thread.previousTurn",
+      "thread.nextTurn",
+      "thread.recent.next",
+      "thread.recent.previous",
       "thread.copyReference",
+      "thread.toggleRead",
       "thread.settle",
       "thread.pin",
+      "thread.popout",
       "thread.regenerateTitle",
       "thread.undo",
       "thread.jump.1",
@@ -3065,6 +3122,14 @@
     },
     "message": {
      "type": "string"
+    },
+    "cause": {
+     "anyOf": [
+      {},
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -3244,6 +3309,26 @@
              }
             ]
            },
+           "usageLimitResume": {
+            "anyOf": [
+             {
+              "type": "boolean"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "compactionCommand": {
+            "anyOf": [
+             {
+              "type": "boolean"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
            "threadId": {
             "type": "string"
            },
@@ -3304,6 +3389,44 @@
            "type": "array",
            "items": {
             "type": "string"
+           }
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "omittedRuns": {
+         "anyOf": [
+          {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "properties": {
+             "runId": {
+              "type": "string"
+             },
+             "throughOrdinal": {
+              "anyOf": [
+               {
+                "type": "number"
+               },
+               {
+                "type": "string",
+                "enum": [
+                 "Infinity",
+                 "-Infinity",
+                 "NaN"
+                ]
+               }
+              ]
+             }
+            },
+            "required": [
+             "runId",
+             "throughOrdinal"
+            ],
+            "additionalProperties": true
            }
           },
           {
@@ -3376,6 +3499,19 @@
         "itemIds"
        ],
        "additionalProperties": true
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "bodyOmitted": {
+     "anyOf": [
+      {
+       "type": "boolean",
+       "enum": [
+        true
+       ]
       },
       {
        "type": "null"
@@ -6041,6 +6177,179 @@
     "devin"
    ]
   },
+  "ElementsEntry": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "text"
+     ]
+    },
+    "text": {
+     "type": "string"
+    },
+    "style": {
+     "type": "string",
+     "enum": [
+      "title",
+      "body",
+      "caption",
+      "metric"
+     ],
+     "description": "`metric` is a large number or short value. Default `body`."
+    },
+    "tone": {
+     "type": "string",
+     "enum": [
+      "primary",
+      "secondary",
+      "accent",
+      "success",
+      "warning",
+      "danger"
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "text"
+   ],
+   "additionalProperties": true
+  },
+  "ElementsEntry2": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "gauge"
+     ]
+    },
+    "label": {
+     "type": "string"
+    },
+    "value": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 1,
+     "description": "Fill from 0 to 1."
+    },
+    "valueText": {
+     "type": "string"
+    },
+    "tone": {
+     "type": "string",
+     "enum": [
+      "primary",
+      "secondary",
+      "accent",
+      "success",
+      "warning",
+      "danger"
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "label",
+    "value"
+   ],
+   "additionalProperties": true
+  },
+  "ElementsEntry3": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "button"
+     ]
+    },
+    "label": {
+     "type": "string"
+    },
+    "action": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "type": {
+         "type": "string",
+         "enum": [
+          "url"
+         ]
+        },
+        "url": {
+         "type": "string",
+         "maxLength": 2000
+        }
+       },
+       "required": [
+        "type",
+        "url"
+       ],
+       "additionalProperties": true
+      },
+      {
+       "type": "object",
+       "properties": {
+        "type": {
+         "type": "string",
+         "enum": [
+          "prompt"
+         ]
+        },
+        "text": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "type",
+        "text"
+       ],
+       "additionalProperties": true
+      },
+      {
+       "type": "object",
+       "properties": {
+        "type": {
+         "type": "string",
+         "enum": [
+          "runTask"
+         ]
+        },
+        "scheduledTaskId": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "type",
+        "scheduledTaskId"
+       ],
+       "additionalProperties": true
+      }
+     ]
+    },
+    "tone": {
+     "type": "string",
+     "enum": [
+      "primary",
+      "secondary",
+      "accent",
+      "success",
+      "warning",
+      "danger"
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "label",
+    "action"
+   ],
+   "additionalProperties": true
+  },
   "EndedWatch": {
    "type": "object",
    "properties": {
@@ -6099,16 +6408,6 @@
        "items": {
         "type": "string"
        }
-      },
-      {
-       "type": "null"
-      }
-     ]
-    },
-    "approvalAnnounced": {
-     "anyOf": [
-      {
-       "type": "boolean"
       },
       {
        "type": "null"
@@ -6196,6 +6495,16 @@
       }
      ]
     },
+    "pushedAt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "until": {
      "anyOf": [
       {
@@ -6203,6 +6512,16 @@
        "enum": [
         "merged"
        ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "stoppedAt": {
+     "anyOf": [
+      {
+       "type": "string"
       },
       {
        "type": "null"
@@ -6377,6 +6696,15 @@
        ],
        "additionalProperties": true
       },
+      "githubInbox": {
+       "type": "boolean"
+      },
+      "githubInboxSync": {
+       "type": "boolean"
+      },
+      "githubInboxVersionedDone": {
+       "type": "boolean"
+      },
       "pullRequests": {
        "type": "boolean"
       },
@@ -6398,6 +6726,9 @@
       "requiredWorktreeBootstrap": {
        "type": "boolean"
       },
+      "worktreeLaunchWithoutBaseRef": {
+       "type": "boolean"
+      },
       "threadSettlement": {
        "type": "boolean"
       },
@@ -6410,10 +6741,19 @@
       "storageCleanupRun": {
        "type": "boolean"
       },
+      "deleteOldToolCalls": {
+       "type": "boolean"
+      },
       "databaseStorage": {
        "type": "boolean"
       },
       "otlpEndpointCheck": {
+       "type": "boolean"
+      },
+      "textGeneratorUpdates": {
+       "type": "boolean"
+      },
+      "agentMcpServerUpdates": {
        "type": "boolean"
       },
       "secretSourceCheck": {
@@ -6560,10 +6900,16 @@
       "brokerSandboxes": {
        "type": "boolean"
       },
+      "sandboxServiceStatus": {
+       "type": "boolean"
+      },
       "ignoredFileListing": {
        "type": "boolean"
       },
       "ignoredFileSearch": {
+       "type": "boolean"
+      },
+      "windowsDrivePaths": {
        "type": "boolean"
       },
       "environmentIcon": {
@@ -6585,6 +6931,9 @@
        "type": "boolean"
       },
       "peerLinks": {
+       "type": "boolean"
+      },
+      "threadHandoffBlocked": {
        "type": "boolean"
       },
       "threadGroups": {
@@ -6632,11 +6981,27 @@
       "scheduledTaskThreadModes": {
        "type": "boolean"
       },
+      "scheduledTaskSendMode": {
+       "type": "boolean"
+      },
+      "scheduledTaskGateScripts": {
+       "type": "boolean"
+      },
       "voiceTranscription": {
        "type": "boolean"
       },
       "cloudVoiceTranscription": {
        "type": "boolean"
+      },
+      "voicePcm16": {
+       "type": "boolean"
+      },
+      "voiceM4a": {
+       "type": "string",
+       "enum": [
+        "passthrough",
+        "decode"
+       ]
       },
       "shellThreadFamilies": {
        "type": "boolean"
@@ -6653,10 +7018,22 @@
       "agentFeedback": {
        "type": "boolean"
       },
+      "telemetryTiers": {
+       "type": "boolean"
+      },
       "issueLinkedThreads": {
        "type": "boolean"
       },
+      "reviewFileGroups": {
+       "type": "boolean"
+      },
+      "gitLabIssueSummaries": {
+       "type": "boolean"
+      },
       "issueTrackerAccounts": {
+       "type": "boolean"
+      },
+      "cloudMintKeyManifests": {
        "type": "boolean"
       },
       "wsAckWindow": {
@@ -6830,6 +7207,29 @@
     "additionalProperties": true
    }
   },
+  "Evidence2": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "command_process"
+     ]
+    },
+    "firstSeenAt": {
+     "type": "string"
+    },
+    "sampledAt": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "kind",
+    "firstSeenAt",
+    "sampledAt"
+   ],
+   "additionalProperties": true
+  },
   "ExternalLauncherBrowserSpawnErrorEncoded": {
    "type": "object",
    "properties": {
@@ -6916,6 +7316,29 @@
     "command",
     "args",
     "cause",
+    "editor",
+    "target"
+   ],
+   "additionalProperties": true
+  },
+  "ExternalLauncherNoDesktopSessionErrorEncoded": {
+   "type": "object",
+   "properties": {
+    "_tag": {
+     "type": "string",
+     "enum": [
+      "ExternalLauncherNoDesktopSessionError"
+     ]
+    },
+    "editor": {
+     "$ref": "#/$defs/Editor"
+    },
+    "target": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "_tag",
     "editor",
     "target"
    ],
@@ -7072,6 +7495,50 @@
     "search_index_search_failed",
     "directory_list_failed"
    ]
+  },
+  "File": {
+   "type": "object",
+   "properties": {
+    "path": {
+     "type": "string",
+     "minLength": 1
+    },
+    "previousPath": {
+     "anyOf": [
+      {
+       "type": "string",
+       "minLength": 1
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "sourceKind": {
+     "type": "string",
+     "enum": [
+      "working-tree",
+      "branch-range",
+      "commit"
+     ]
+    },
+    "changeType": {
+     "type": "string",
+     "enum": [
+      "change",
+      "rename-pure",
+      "rename-changed",
+      "new",
+      "deleted"
+     ]
+    }
+   },
+   "required": [
+    "path",
+    "previousPath",
+    "sourceKind"
+   ],
+   "additionalProperties": true
   },
   "Files": {
    "type": "array",
@@ -7442,35 +7909,6 @@
    "maxItems": 16,
    "description": "All must match. Max 16. Omitted: keep stored. [] clears."
   },
-  "ForkedFrom": {
-   "type": "object",
-   "properties": {
-    "type": {
-     "type": "string",
-     "enum": [
-      "provider_thread"
-     ]
-    },
-    "providerThreadId": {
-     "type": "string"
-    },
-    "providerTurnId": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ]
-    }
-   },
-   "required": [
-    "type",
-    "providerThreadId"
-   ],
-   "additionalProperties": true
-  },
   "GitCommandErrorEncoded": {
    "type": "object",
    "properties": {
@@ -7626,6 +8064,7 @@
     "cwd": {
      "type": "string"
     },
+    "reason": {},
     "signal": {
      "anyOf": [
       {
@@ -7993,6 +8432,16 @@
       },
       "label": {
        "type": "string"
+      },
+      "createdBranch": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
       }
      },
      "required": [
@@ -8668,6 +9117,54 @@
    ],
    "additionalProperties": true
   },
+  "Group": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "icon": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Icon"
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "enum": [
+          "emoji"
+         ]
+        },
+        "emoji": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "kind",
+        "emoji"
+       ],
+       "additionalProperties": true
+      },
+      {
+       "$ref": "#/$defs/Icon2"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "id",
+    "name"
+   ],
+   "additionalProperties": true
+  },
   "GuestShare": {
    "type": "object",
    "properties": {
@@ -8941,6 +9438,9 @@
       "snapshot"
      ],
      "additionalProperties": true
+    },
+    "sentScratch": {
+     "type": "string"
     }
    },
    "required": [
@@ -9104,6 +9604,350 @@
    ],
    "additionalProperties": true
   },
+  "HomeWidgetErrorEncoded": {
+   "type": "object",
+   "properties": {
+    "_tag": {
+     "type": "string",
+     "enum": [
+      "HomeWidgetError"
+     ]
+    },
+    "message": {
+     "type": "string"
+    },
+    "widgetId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "cause": {
+     "anyOf": [
+      {},
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "_tag",
+    "message"
+   ],
+   "additionalProperties": true
+  },
+  "HomeWidgetsApplyEditsError": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/HomeWidgetErrorEncoded"
+    },
+    {
+     "$ref": "#/$defs/EnvironmentAuthorizationErrorEncoded"
+    }
+   ]
+  },
+  "HomeWidgetsApplyEditsPayload": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "element": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+       },
+       "item": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+       },
+       "text": {
+        "type": "string"
+       },
+       "done": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "element",
+       "item",
+       "text",
+       "done"
+      ],
+      "additionalProperties": true
+     }
+    },
+    "counters": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "element": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+       },
+       "label": {
+        "type": "string"
+       },
+       "value": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+       }
+      },
+      "required": [
+       "element",
+       "label",
+       "value"
+      ],
+      "additionalProperties": true
+     }
+    }
+   },
+   "required": [
+    "id",
+    "items",
+    "counters"
+   ],
+   "additionalProperties": true
+  },
+  "HomeWidgetsApplyEditsSuccess": {
+   "type": "object",
+   "properties": {
+    "applied": {
+     "type": "integer",
+     "minimum": -9007199254740991,
+     "maximum": 9007199254740991
+    },
+    "updatedAt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "applied"
+   ],
+   "additionalProperties": true
+  },
+  "HomeWidgetsDeletePayload": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "id"
+   ],
+   "additionalProperties": true
+  },
+  "HomeWidgetsSubscribeSuccess": {
+   "type": "object",
+   "properties": {
+    "widgets": {
+     "type": "array",
+     "items": {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "id": {
+          "type": "string"
+         },
+         "title": {
+          "type": "string"
+         },
+         "elements": {
+          "type": "array",
+          "items": {
+           "anyOf": [
+            {
+             "$ref": "#/$defs/ElementsEntry"
+            },
+            {
+             "$ref": "#/$defs/ElementsEntry2"
+            },
+            {
+             "type": "object",
+             "properties": {
+              "type": {
+               "type": "string",
+               "enum": [
+                "list"
+               ]
+              },
+              "items": {
+               "type": "array",
+               "items": {
+                "type": "object",
+                "properties": {
+                 "text": {
+                  "type": "string"
+                 },
+                 "detail": {
+                  "type": "string"
+                 },
+                 "done": {
+                  "type": "boolean",
+                  "description": "Draws a checkbox."
+                 }
+                },
+                "required": [
+                 "text"
+                ],
+                "additionalProperties": true
+               },
+               "maxItems": 8
+              },
+              "toggleable": {
+               "type": "boolean",
+               "description": "Tapping an item on the phone checks it off; the change syncs back."
+              }
+             },
+             "required": [
+              "type",
+              "items"
+             ],
+             "additionalProperties": true
+            },
+            {
+             "type": "object",
+             "properties": {
+              "type": {
+               "type": "string",
+               "enum": [
+                "row"
+               ]
+              },
+              "items": {
+               "type": "array",
+               "items": {
+                "anyOf": [
+                 {
+                  "$ref": "#/$defs/ElementsEntry"
+                 },
+                 {
+                  "$ref": "#/$defs/ElementsEntry2"
+                 },
+                 {
+                  "$ref": "#/$defs/ElementsEntry3"
+                 }
+                ]
+               },
+               "minItems": 1,
+               "maxItems": 4,
+               "description": "Side by side, equal widths."
+              }
+             },
+             "required": [
+              "type",
+              "items"
+             ],
+             "additionalProperties": true
+            },
+            {
+             "$ref": "#/$defs/ElementsEntry3"
+            },
+            {
+             "type": "object",
+             "properties": {
+              "type": {
+               "type": "string",
+               "enum": [
+                "counter"
+               ]
+              },
+              "label": {
+               "type": "string"
+              },
+              "value": {
+               "type": "integer",
+               "minimum": -9007199254740991,
+               "maximum": 9007199254740991
+              },
+              "step": {
+               "type": "integer",
+               "maximum": 9007199254740991,
+               "exclusiveMinimum": 0,
+               "description": "Default 1."
+              },
+              "tone": {
+               "type": "string",
+               "enum": [
+                "primary",
+                "secondary",
+                "accent",
+                "success",
+                "warning",
+                "danger"
+               ]
+              }
+             },
+             "required": [
+              "type",
+              "label",
+              "value"
+             ],
+             "additionalProperties": true
+            },
+            {}
+           ]
+          }
+         },
+         "threadId": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ]
+         },
+         "createdAt": {
+          "type": "string"
+         },
+         "updatedAt": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "id",
+         "title",
+         "elements",
+         "createdAt",
+         "updatedAt"
+        ],
+        "additionalProperties": true
+       },
+       {}
+      ]
+     }
+    }
+   },
+   "required": [
+    "widgets"
+   ],
+   "additionalProperties": true
+  },
   "HostPressure": {
    "type": "object",
    "properties": {
@@ -9202,6 +10046,40 @@
       "additionalProperties": true
      }
     },
+    "macOSMemory": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "since": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        },
+        "agentBytes": {
+         "anyOf": [
+          {
+           "type": "integer",
+           "minimum": 0,
+           "maximum": 9007199254740991
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "since",
+        "agentBytes"
+       ],
+       "additionalProperties": true
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "severeSince": {
      "type": "object",
      "properties": {
@@ -9298,6 +10176,92 @@
   "Icon": {
    "type": "object",
    "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "lucide"
+     ]
+    },
+    "name": {
+     "type": "string"
+    },
+    "color": {
+     "type": "string",
+     "enum": [
+      "gray",
+      "red",
+      "orange",
+      "amber",
+      "yellow",
+      "lime",
+      "green",
+      "emerald",
+      "teal",
+      "cyan",
+      "sky",
+      "blue",
+      "indigo",
+      "violet",
+      "purple",
+      "fuchsia",
+      "pink",
+      "rose"
+     ]
+    }
+   },
+   "required": [
+    "kind",
+    "name",
+    "color"
+   ],
+   "additionalProperties": true
+  },
+  "Icon2": {
+   "type": "object",
+   "properties": {
+    "kind": {
+     "type": "string",
+     "enum": [
+      "monogram"
+     ]
+    },
+    "text": {
+     "type": "string"
+    },
+    "color": {
+     "type": "string",
+     "enum": [
+      "gray",
+      "red",
+      "orange",
+      "amber",
+      "yellow",
+      "lime",
+      "green",
+      "emerald",
+      "teal",
+      "cyan",
+      "sky",
+      "blue",
+      "indigo",
+      "violet",
+      "purple",
+      "fuchsia",
+      "pink",
+      "rose"
+     ]
+    }
+   },
+   "required": [
+    "kind",
+    "text",
+    "color"
+   ],
+   "additionalProperties": true
+  },
+  "Icon3": {
+   "type": "object",
+   "properties": {
     "_tag": {
      "type": "string",
      "enum": [
@@ -9334,7 +10298,7 @@
    ],
    "additionalProperties": true
   },
-  "Icon2": {
+  "Icon4": {
    "type": "object",
    "properties": {
     "_tag": {
@@ -9392,7 +10356,7 @@
    ],
    "additionalProperties": true
   },
-  "Icon3": {
+  "Icon5": {
    "type": "object",
    "properties": {
     "_tag": {
@@ -9458,6 +10422,562 @@
    "required": [
     "width",
     "height"
+   ],
+   "additionalProperties": true
+  },
+  "InboxDoneError": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/InboxErrorEncoded"
+    },
+    {
+     "$ref": "#/$defs/EnvironmentAuthorizationErrorEncoded"
+    }
+   ]
+  },
+  "InboxDonePayload": {
+   "type": "object",
+   "properties": {
+    "expectedAccountId": {
+     "type": "string"
+    },
+    "threadId": {
+     "type": "string"
+    },
+    "updatedAt": {
+     "type": "string"
+    },
+    "repository": {
+     "type": "string"
+    },
+    "number": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    }
+   },
+   "required": [
+    "expectedAccountId",
+    "threadId"
+   ],
+   "additionalProperties": true
+  },
+  "InboxErrorEncoded": {
+   "type": "object",
+   "properties": {
+    "_tag": {
+     "type": "string",
+     "enum": [
+      "InboxError"
+     ]
+    },
+    "reason": {
+     "type": "string",
+     "enum": [
+      "unavailable",
+      "account-changed",
+      "denied",
+      "rate-limited",
+      "failed"
+     ]
+    },
+    "retryAt": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    },
+    "cause": {}
+   },
+   "required": [
+    "_tag",
+    "reason"
+   ],
+   "additionalProperties": true
+  },
+  "InboxListPayload": {
+   "type": "object",
+   "properties": {
+    "ownPullRequests": {
+     "type": "boolean"
+    },
+    "ownIssues": {
+     "type": "boolean"
+    },
+    "page": {
+     "anyOf": [
+      {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 1000
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "mentionTeams": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       },
+       "maxItems": 20
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "ownPullRequests",
+    "ownIssues"
+   ],
+   "additionalProperties": true
+  },
+  "InboxListSuccess": {
+   "type": "object",
+   "properties": {
+    "viewer": {
+     "type": "string"
+    },
+    "accountId": {
+     "type": "string"
+    },
+    "projectId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "entries": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "projectId": {
+        "type": "string"
+       },
+       "repository": {
+        "type": "string"
+       },
+       "number": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       },
+       "type": {
+        "type": "string",
+        "enum": [
+         "pullRequest",
+         "issue",
+         "notification"
+        ]
+       },
+       "subjectType": {
+        "type": "string"
+       },
+       "state": {
+        "type": "string",
+        "enum": [
+         "open",
+         "closed",
+         "merged",
+         "draft"
+        ]
+       },
+       "reviewDecision": {
+        "type": "string",
+        "enum": [
+         "approved",
+         "changesRequested",
+         "reviewRequired"
+        ]
+       },
+       "reviewRequestedTeams": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "mentionedTeams": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "mentionedAt": {
+        "type": "string"
+       },
+       "reviewRequestedAt": {
+        "type": "string"
+       },
+       "doneAt": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "url": {
+        "type": "string"
+       },
+       "updatedAt": {
+        "type": "string"
+       },
+       "lastCommentAt": {
+        "type": "string"
+       },
+       "lastCommitAt": {
+        "type": "string"
+       },
+       "headOid": {
+        "type": "string"
+       },
+       "baseOid": {
+        "type": "string"
+       },
+       "author": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "authorAvatarUrl": {
+        "type": "string"
+       },
+       "reason": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "threadId": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "repository",
+       "number",
+       "type",
+       "title",
+       "url",
+       "updatedAt",
+       "author",
+       "reason",
+       "threadId"
+      ],
+      "additionalProperties": true
+     }
+    },
+    "hasMore": {
+     "type": "boolean"
+    },
+    "pollAfterSeconds": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 9007199254740991
+    },
+    "syncedAt": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "string",
+       "enum": [
+        "Infinity",
+        "-Infinity",
+        "NaN"
+       ]
+      }
+     ]
+    },
+    "retryAt": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    },
+    "stale": {
+     "type": "string",
+     "enum": [
+      "unavailable",
+      "account-changed",
+      "denied",
+      "rate-limited",
+      "failed"
+     ]
+    },
+    "outbox": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "threadId": {
+        "type": "string"
+       },
+       "updatedAt": {
+        "type": "string"
+       },
+       "repository": {
+        "type": "string"
+       },
+       "number": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       },
+       "createdAt": {
+        "anyOf": [
+         {
+          "type": "number"
+         },
+         {
+          "type": "string",
+          "enum": [
+           "Infinity",
+           "-Infinity",
+           "NaN"
+          ]
+         }
+        ]
+       },
+       "attempts": {
+        "anyOf": [
+         {
+          "type": "number"
+         },
+         {
+          "type": "string",
+          "enum": [
+           "Infinity",
+           "-Infinity",
+           "NaN"
+          ]
+         }
+        ]
+       },
+       "retryAt": {
+        "anyOf": [
+         {
+          "type": "number"
+         },
+         {
+          "type": "string",
+          "enum": [
+           "Infinity",
+           "-Infinity",
+           "NaN"
+          ]
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "reason": {
+        "type": "string",
+        "enum": [
+         "unavailable",
+         "account-changed",
+         "denied",
+         "rate-limited",
+         "failed"
+        ]
+       }
+      },
+      "required": [
+       "threadId",
+       "updatedAt",
+       "createdAt",
+       "attempts",
+       "retryAt"
+      ],
+      "additionalProperties": true
+     }
+    },
+    "notificationsHaveMore": {
+     "type": "boolean"
+    },
+    "truncated": {
+     "type": "boolean",
+     "enum": [
+      true
+     ]
+    },
+    "partial": {
+     "type": "object",
+     "properties": {
+      "notifications": {
+       "type": "string",
+       "enum": [
+        "unavailable",
+        "account-changed",
+        "denied",
+        "rate-limited",
+        "failed"
+       ]
+      },
+      "authored": {
+       "type": "string",
+       "enum": [
+        "unavailable",
+        "account-changed",
+        "denied",
+        "rate-limited",
+        "failed"
+       ]
+      },
+      "authors": {
+       "type": "string",
+       "enum": [
+        "unavailable",
+        "account-changed",
+        "denied",
+        "rate-limited",
+        "failed"
+       ]
+      }
+     },
+     "additionalProperties": true
+    }
+   },
+   "required": [
+    "viewer",
+    "accountId",
+    "projectId",
+    "entries",
+    "hasMore"
+   ],
+   "additionalProperties": true
+  },
+  "InboxOpenPayload": {
+   "type": "object",
+   "properties": {
+    "expectedAccountId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "expectedAccountId"
+   ],
+   "additionalProperties": true
+  },
+  "InboxOpenSuccess": {
+   "type": "string"
+  },
+  "InboxOutboxPayload": {
+   "type": "object",
+   "properties": {
+    "updatedAt": {
+     "type": "string"
+    },
+    "expectedAccountId": {
+     "type": "string"
+    },
+    "threadId": {
+     "type": "string"
+    },
+    "action": {
+     "type": "string",
+     "enum": [
+      "retry",
+      "discard"
+     ]
+    }
+   },
+   "required": [
+    "updatedAt",
+    "expectedAccountId",
+    "threadId",
+    "action"
+   ],
+   "additionalProperties": true
+  },
+  "InboxPatchPayload": {
+   "type": "object",
+   "properties": {
+    "expectedAccountId": {
+     "type": "string"
+    },
+    "repository": {
+     "type": "string"
+    },
+    "baseOid": {
+     "type": "string"
+    },
+    "headOid": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "expectedAccountId",
+    "repository",
+    "baseOid",
+    "headOid"
+   ],
+   "additionalProperties": true
+  },
+  "InboxPatchSuccess": {
+   "type": "object",
+   "properties": {
+    "patch": {
+     "type": "string"
+    },
+    "truncated": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "patch",
+    "truncated"
+   ],
+   "additionalProperties": true
+  },
+  "InboxRepositoriesSuccess": {
+   "type": "object",
+   "properties": {
+    "repositories": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "teams": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "teamsAccess": {
+     "type": "string",
+     "enum": [
+      "granted",
+      "missing"
+     ]
+    }
+   },
+   "required": [
+    "repositories"
    ],
    "additionalProperties": true
   },
@@ -10185,6 +11705,16 @@
   "IssuesCommentPayload": {
    "type": "object",
    "properties": {
+    "expectedAccountId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "projectId": {
      "type": "string"
     },
@@ -10239,6 +11769,16 @@
   "IssuesCommentsPayload": {
    "type": "object",
    "properties": {
+    "expectedAccountId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "projectId": {
      "type": "string"
     },
@@ -10375,6 +11915,16 @@
   "IssuesDetailPayload": {
    "type": "object",
    "properties": {
+    "expectedAccountId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "projectId": {
      "type": "string"
     },
@@ -11177,6 +12727,16 @@
   "IssuesReactPayload": {
    "type": "object",
    "properties": {
+    "expectedAccountId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "projectId": {
      "type": "string"
     },
@@ -11239,6 +12799,16 @@
   "IssuesSetStatePayload": {
    "type": "object",
    "properties": {
+    "expectedAccountId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "projectId": {
      "type": "string"
     },
@@ -11273,6 +12843,132 @@
     "state"
    ],
    "additionalProperties": true
+  },
+  "IssuesSummariesPayload": {
+   "type": "object",
+   "properties": {
+    "projectId": {
+     "type": "string"
+    },
+    "tracker": {
+     "type": "string"
+    },
+    "host": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "scope": {
+     "type": "string"
+    },
+    "keys": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "minItems": 1,
+     "maxItems": 64
+    }
+   },
+   "required": [
+    "projectId",
+    "tracker",
+    "scope",
+    "keys"
+   ],
+   "additionalProperties": true
+  },
+  "IssuesSummariesSuccess": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "tracker": {
+      "type": "string"
+     },
+     "host": {
+      "type": "string"
+     },
+     "scope": {
+      "type": "string"
+     },
+     "key": {
+      "type": "string"
+     },
+     "displayKey": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "author": {
+      "anyOf": [
+       {
+        "$ref": "#/$defs/Author"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "state": {
+      "$ref": "#/$defs/State"
+     },
+     "createdAt": {
+      "type": "string"
+     },
+     "updatedAt": {
+      "type": "string"
+     },
+     "closedAt": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "assignees": {
+      "$ref": "#/$defs/Assignees"
+     },
+     "labels": {
+      "$ref": "#/$defs/Labels"
+     },
+     "commentCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+     }
+    },
+    "required": [
+     "tracker",
+     "host",
+     "scope",
+     "key",
+     "displayKey",
+     "title",
+     "url",
+     "author",
+     "state",
+     "createdAt",
+     "updatedAt",
+     "closedAt",
+     "assignees",
+     "labels",
+     "commentCount"
+    ],
+    "additionalProperties": true
+   }
   },
   "IssuesTemplatesSuccess": {
    "type": "object",
@@ -11365,6 +13061,16 @@
   "IssuesUpdatePayload": {
    "type": "object",
    "properties": {
+    "expectedAccountId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "projectId": {
      "type": "string"
     },
@@ -11527,18 +13233,6 @@
     },
     {
      "$ref": "#/$defs/Item28"
-    },
-    {
-     "type": "object",
-     "properties": {
-      "type": {
-       "type": "string"
-      }
-     },
-     "required": [
-      "type"
-     ],
-     "additionalProperties": true
     }
    ]
   },
@@ -11575,13 +13269,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -11724,6 +13418,26 @@
     "input": {
      "type": "string"
     },
+    "savedOutputPath": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "description": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "output": {
      "anyOf": [
       {
@@ -11843,13 +13557,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -12109,13 +13823,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -12367,13 +14081,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -12645,6 +14359,12 @@
             "type": "null"
            }
           ]
+         },
+         "scope": {
+          "type": "string",
+          "enum": [
+           "project"
+          ]
          }
         },
         "required": [
@@ -12714,13 +14434,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -12934,13 +14654,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -13083,6 +14803,16 @@
     "message": {
      "type": "string"
     },
+    "stoppedBy": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ThreadsEntry"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "unresponsiveAt": {
      "type": "string"
     }
@@ -13140,13 +14870,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -13343,13 +15073,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -13586,13 +15316,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -13836,13 +15566,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -14080,13 +15810,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -14262,6 +15992,16 @@
       }
      ]
     },
+    "threads": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Threads"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "detailTruncated": {
      "anyOf": [
       {
@@ -14328,13 +16068,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -14597,13 +16337,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -14788,7 +16528,7 @@
        "additionalProperties": true
       },
       {
-       "$ref": "#/$defs/ForkedFrom"
+       "$ref": "#/$defs/Source8"
       }
      ]
     },
@@ -14849,13 +16589,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -15071,13 +16811,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -15288,6 +17028,16 @@
             "type": "null"
            }
           ]
+         },
+         "optional": {
+          "anyOf": [
+           {
+            "type": "boolean"
+           },
+           {
+            "type": "null"
+           }
+          ]
          }
         },
         "required": [
@@ -15367,13 +17117,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -15685,13 +17435,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -15944,13 +17694,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -16158,6 +17908,26 @@
        "type": "null"
       }
      ]
+    },
+    "acceptedHandoffId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "failure": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -16213,13 +17983,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -16490,13 +18260,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -16656,6 +18426,16 @@
       }
      ]
     },
+    "viewedImageDimensions": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ImageSize"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "input": {},
     "output": {
      "anyOf": [
@@ -16669,6 +18449,19 @@
      "anyOf": [
       {
        "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "outputExpired": {
+     "anyOf": [
+      {
+       "type": "boolean",
+       "enum": [
+        true
+       ]
       },
       {
        "type": "null"
@@ -16696,6 +18489,103 @@
     "input"
    ],
    "additionalProperties": true
+  },
+  "Item29": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Item2"
+    },
+    {
+     "$ref": "#/$defs/Item3"
+    },
+    {
+     "$ref": "#/$defs/Item4"
+    },
+    {
+     "$ref": "#/$defs/Item5"
+    },
+    {
+     "$ref": "#/$defs/Item6"
+    },
+    {
+     "$ref": "#/$defs/Item7"
+    },
+    {
+     "$ref": "#/$defs/Item8"
+    },
+    {
+     "$ref": "#/$defs/Item9"
+    },
+    {
+     "$ref": "#/$defs/Item10"
+    },
+    {
+     "$ref": "#/$defs/Item11"
+    },
+    {
+     "$ref": "#/$defs/Item12"
+    },
+    {
+     "$ref": "#/$defs/Item13"
+    },
+    {
+     "$ref": "#/$defs/Item14"
+    },
+    {
+     "$ref": "#/$defs/Item15"
+    },
+    {
+     "$ref": "#/$defs/Item16"
+    },
+    {
+     "$ref": "#/$defs/Item17"
+    },
+    {
+     "$ref": "#/$defs/Item18"
+    },
+    {
+     "$ref": "#/$defs/Item19"
+    },
+    {
+     "$ref": "#/$defs/Item20"
+    },
+    {
+     "$ref": "#/$defs/Item21"
+    },
+    {
+     "$ref": "#/$defs/Item22"
+    },
+    {
+     "$ref": "#/$defs/Item23"
+    },
+    {
+     "$ref": "#/$defs/Item24"
+    },
+    {
+     "$ref": "#/$defs/Item25"
+    },
+    {
+     "$ref": "#/$defs/Item26"
+    },
+    {
+     "$ref": "#/$defs/Item27"
+    },
+    {
+     "$ref": "#/$defs/Item28"
+    },
+    {
+     "type": "object",
+     "properties": {
+      "type": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "type"
+     ],
+     "additionalProperties": true
+    }
+   ]
   },
   "Item3": {
    "type": "object",
@@ -16730,13 +18620,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -17091,13 +18981,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -17287,6 +19177,16 @@
       }
      ]
     },
+    "mediaSizes": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/MediaSizes"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "streaming": {
      "type": "boolean"
     }
@@ -17346,13 +19246,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -17559,13 +19459,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -17770,13 +19670,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -17987,13 +19887,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -18291,6 +20191,16 @@
       }
      ]
     },
+    "answeredBy": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ThreadsEntry"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "responseMode": {
      "anyOf": [
       {
@@ -18359,13 +20269,13 @@
     "toolIcon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -18556,6 +20466,22 @@
      "anyOf": [
       {
        "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "operation": {
+     "anyOf": [
+      {
+       "type": "string",
+       "enum": [
+        "create",
+        "edit",
+        "delete",
+        "move"
+       ]
       },
       {
        "type": "null"
@@ -18992,6 +20918,16 @@
       }
      ]
     },
+    "sideChatContextThreadId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "workflowStep": {
      "anyOf": [
       {
@@ -19131,6 +21067,16 @@
       }
      ]
     },
+    "headSha": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "hasWorkingTreeChanges": {
      "type": "boolean"
     },
@@ -19223,6 +21169,9 @@
        "type": "boolean"
       },
       "worktreeLayoutCommands": {
+       "type": "boolean"
+      },
+      "linkedEnvironments": {
        "type": "boolean"
       },
       "providers": {
@@ -19543,6 +21492,15 @@
    ],
    "additionalProperties": true
   },
+  "McpGatewayServersPayload": {
+   "type": "object",
+   "properties": {
+    "projectId": {
+     "type": "string"
+    }
+   },
+   "additionalProperties": true
+  },
   "McpGatewayServersSuccess": {
    "type": "object",
    "properties": {
@@ -19580,6 +21538,12 @@
          "no-sign-in",
          "unreachable"
         ]
+       },
+       "unreachableReason": {
+        "type": "string",
+        "enum": [
+         "untrusted-certificate"
+        ]
        }
       },
       "required": [
@@ -19589,6 +21553,9 @@
       ],
       "additionalProperties": true
      }
+    },
+    "projectId": {
+     "type": "string"
     }
    },
    "required": [
@@ -19611,6 +21578,9 @@
    "type": "object",
    "properties": {
     "server": {
+     "type": "string"
+    },
+    "projectId": {
      "type": "string"
     },
     "callbackUrl": {
@@ -19640,6 +21610,9 @@
    "properties": {
     "server": {
      "type": "string"
+    },
+    "projectId": {
+     "type": "string"
     }
    },
    "required": [
@@ -19656,6 +21629,31 @@
    },
    "required": [
     "authorizationUrl"
+   ],
+   "additionalProperties": true
+  },
+  "McpGatewaySignOutPayload": {
+   "type": "object",
+   "properties": {
+    "server": {
+     "type": "string"
+    },
+    "projectId": {
+     "type": "string"
+    },
+    "removingFrom": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "server"
    ],
    "additionalProperties": true
   },
@@ -19684,6 +21682,92 @@
    },
    "required": [
     "transport"
+   ],
+   "additionalProperties": true
+  },
+  "McpStartupFailures": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "canDisable": {
+      "type": "boolean"
+     },
+     "definedBy": {
+      "type": "string",
+      "enum": [
+       "agent",
+       "settings",
+       "project"
+      ]
+     },
+     "projectId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "signIn": {
+      "type": "object",
+      "properties": {
+       "threadId": {
+        "type": "string"
+       },
+       "providerThreadId": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "threadId",
+       "providerThreadId"
+      ],
+      "additionalProperties": true
+     }
+    },
+    "required": [
+     "name",
+     "canDisable",
+     "definedBy",
+     "projectId"
+    ],
+    "additionalProperties": true
+   }
+  },
+  "MediaSizes": {
+   "type": "object",
+   "additionalProperties": {
+    "$ref": "#/$defs/ImageSize"
+   }
+  },
+  "MergeQueue": {
+   "type": "object",
+   "properties": {
+    "state": {
+     "type": "string",
+     "enum": [
+      "queued",
+      "awaiting-checks",
+      "mergeable",
+      "unmergeable",
+      "locked"
+     ]
+    },
+    "position": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 9007199254740991
+    }
+   },
+   "required": [
+    "state",
+    "position"
    ],
    "additionalProperties": true
   },
@@ -19858,6 +21942,16 @@
     "attachments": {
      "$ref": "#/$defs/Attachments"
     },
+    "mediaSizes": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/MediaSizes"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "streaming": {
      "type": "boolean"
     },
@@ -19871,6 +21965,16 @@
      "anyOf": [
       {
        "$ref": "#/$defs/DelegatedCompletion"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "askingProviderThreadId": {
+     "anyOf": [
+      {
+       "type": "string"
       },
       {
        "type": "null"
@@ -19986,7 +22090,9 @@
    "properties": {
     "provider": {
      "anyOf": [
-      {},
+      {
+       "type": "string"
+      },
       {
        "type": "null"
       }
@@ -19994,13 +22100,17 @@
     },
     "instanceId": {
      "anyOf": [
-      {},
+      {
+       "type": "string"
+      },
       {
        "type": "null"
       }
      ]
     },
-    "model": {},
+    "model": {
+     "type": "string"
+    },
     "options": {
      "anyOf": [
       {
@@ -20124,6 +22234,16 @@
       ]
      },
      "supportsTextGeneration": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "supportsAudioInput": {
       "anyOf": [
        {
         "type": "boolean"
@@ -20679,6 +22799,16 @@
        "type": "null"
       }
      ]
+    },
+    "threads": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Threads"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -21013,6 +23143,9 @@
     },
     "relayTracingAllowed": {
      "type": "boolean"
+    },
+    "telemetry": {
+     "$ref": "#/$defs/Telemetry"
     }
    },
    "required": [
@@ -21404,6 +23537,16 @@
         }
        ]
       },
+      "stoppedBy": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ThreadsEntry"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
       "stopDelegatedTasks": {
        "anyOf": [
         {
@@ -21543,23 +23686,43 @@
         }
        ]
       },
-      "group": {
+      "reviewPullRequest": {
        "anyOf": [
         {
          "type": "object",
          "properties": {
-          "id": {
+          "host": {
            "type": "string"
           },
-          "name": {
+          "repository": {
+           "type": "string"
+          },
+          "number": {
+           "type": "integer",
+           "minimum": 1,
+           "maximum": 9007199254740991
+          },
+          "url": {
            "type": "string"
           }
          },
          "required": [
-          "id",
-          "name"
+          "host",
+          "repository",
+          "number",
+          "url"
          ],
          "additionalProperties": true
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "group": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/Group"
         },
         {
          "type": "null"
@@ -21597,6 +23760,16 @@
           "title"
          ],
          "additionalProperties": true
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "launchedFrom": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ThreadsEntry"
         },
         {
          "type": "null"
@@ -21710,6 +23883,33 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "linkedSender": {
+           "anyOf": [
+            {
+             "type": "object",
+             "properties": {
+              "environmentId": {
+               "type": "string"
+              },
+              "threadId": {
+               "type": "string"
+              },
+              "title": {
+               "type": "string"
+              }
+             },
+             "required": [
+              "environmentId",
+              "threadId",
+              "title"
+             ],
+             "additionalProperties": true
             },
             {
              "type": "null"
@@ -22232,20 +24432,7 @@
       "group": {
        "anyOf": [
         {
-         "type": "object",
-         "properties": {
-          "id": {
-           "type": "string"
-          },
-          "name": {
-           "type": "string"
-          }
-         },
-         "required": [
-          "id",
-          "name"
-         ],
-         "additionalProperties": true
+         "$ref": "#/$defs/Group"
         },
         {
          "type": "null"
@@ -22255,20 +24442,7 @@
       "expectedGroup": {
        "anyOf": [
         {
-         "type": "object",
-         "properties": {
-          "id": {
-           "type": "string"
-          },
-          "name": {
-           "type": "string"
-          }
-         },
-         "required": [
-          "id",
-          "name"
-         ],
-         "additionalProperties": true
+         "$ref": "#/$defs/Group"
         },
         {
          "type": "null"
@@ -22526,6 +24700,22 @@
          "required": [
           "messageId",
           "text"
+         ],
+         "additionalProperties": true
+        },
+        {
+         "type": "object",
+         "properties": {
+          "messageId": {
+           "type": "string"
+          },
+          "resumeRunId": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "messageId",
+          "resumeRunId"
          ],
          "additionalProperties": true
         },
@@ -23944,6 +26134,16 @@
         }
        ]
       },
+      "stoppedBy": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ThreadsEntry"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
       "holdQueue": {
        "anyOf": [
         {
@@ -23983,6 +26183,16 @@
       },
       "targetRunId": {
        "type": "string"
+      },
+      "unattended": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ]
       }
      },
      "required": [
@@ -24225,10 +26435,62 @@
         }
        ]
       },
+      "modelSelection": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ModelSelection"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
       "attachmentsByQuestionId": {
        "anyOf": [
         {
          "$ref": "#/$defs/AttachmentsByQuestionId"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "createdBy": {
+       "anyOf": [
+        {
+         "type": "string",
+         "enum": [
+          "user",
+          "agent",
+          "system"
+         ]
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "creationSource": {
+       "anyOf": [
+        {
+         "type": "string",
+         "enum": [
+          "web",
+          "mobile",
+          "mcp",
+          "provider",
+          "server"
+         ]
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "answeredBy": {
+       "anyOf": [
+        {
+         "$ref": "#/$defs/ThreadsEntry"
         },
         {
          "type": "null"
@@ -24881,7 +27143,7 @@
      "$ref": "#/$defs/Projects"
     },
     "threads": {
-     "$ref": "#/$defs/Threads"
+     "$ref": "#/$defs/Threads2"
     },
     "compactShell": {
      "type": "boolean",
@@ -25130,7 +27392,7 @@
      "maximum": 9007199254740991
     },
     "threads": {
-     "$ref": "#/$defs/Threads"
+     "$ref": "#/$defs/Threads2"
     },
     "counts": {
      "$ref": "#/$defs/Counts"
@@ -25182,7 +27444,7 @@
      "maximum": 9007199254740991
     },
     "threads": {
-     "$ref": "#/$defs/Threads"
+     "$ref": "#/$defs/Threads2"
     },
     "compactShell": {
      "type": "boolean",
@@ -25369,10 +27631,20 @@
      }
     },
     "turnItems": {
-     "type": "array",
-     "items": {
-      "$ref": "#/$defs/Item"
-     }
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/Item"
+       }
+      },
+      {
+       "type": "array",
+       "items": {
+        "$ref": "#/$defs/Item29"
+       }
+      }
+     ]
     },
     "checkpointScopes": {
      "type": "array",
@@ -25781,25 +28053,102 @@
      ]
     },
     "workspaceStrategy": {
-     "$ref": "#/$defs/WorkspaceStrategy3"
-    },
-    "group": {
      "anyOf": [
       {
        "type": "object",
        "properties": {
-        "id": {
+        "type": {
+         "type": "string",
+         "enum": [
+          "root"
+         ]
+        },
+        "branch": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        }
+       },
+       "required": [
+        "type"
+       ],
+       "additionalProperties": true
+      },
+      {
+       "$ref": "#/$defs/WorkspaceStrategy"
+      },
+      {
+       "type": "object",
+       "properties": {
+        "type": {
+         "type": "string",
+         "enum": [
+          "worktree"
+         ]
+        },
+        "baseRef": {
          "type": "string"
         },
-        "name": {
+        "branch": {
+         "anyOf": [
+          {
+           "type": "string"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "startFromOrigin": {
+         "anyOf": [
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "repositories": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/Repositories"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "discoveredOptional": {
+         "anyOf": [
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "plainProjectBaseRef": {
          "type": "string"
         }
        },
        "required": [
-        "id",
-        "name"
+        "type"
        ],
        "additionalProperties": true
+      }
+     ]
+    },
+    "group": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Group"
       },
       {
        "type": "null"
@@ -25964,6 +28313,10 @@
     },
     "query": {
      "type": "string"
+    },
+    "noneSelectedLabel": {
+     "type": "string",
+     "maxLength": 200
     },
     "index": {
      "type": "integer",
@@ -26255,11 +28608,37 @@
      "maximum": 9007199254740991
     },
     "threads": {
-     "$ref": "#/$defs/Threads"
+     "$ref": "#/$defs/Threads2"
     }
    },
    "required": [
     "matches"
+   ],
+   "additionalProperties": true
+  },
+  "OrchestrationStopCommandError": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/OrchestrationV2StopCommandErrorEncoded"
+    },
+    {
+     "$ref": "#/$defs/EnvironmentAuthorizationErrorEncoded"
+    }
+   ]
+  },
+  "OrchestrationStopCommandPayload": {
+   "type": "object",
+   "properties": {
+    "threadId": {
+     "type": "string"
+    },
+    "itemId": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "threadId",
+    "itemId"
    ],
    "additionalProperties": true
   },
@@ -26299,22 +28678,6 @@
     }
    ]
   },
-  "OrchestrationSubscribeCommandOutputPayload": {
-   "type": "object",
-   "properties": {
-    "threadId": {
-     "type": "string"
-    },
-    "itemId": {
-     "type": "string"
-    }
-   },
-   "required": [
-    "threadId",
-    "itemId"
-   ],
-   "additionalProperties": true
-  },
   "OrchestrationSubscribeCommandOutputSuccess": {
    "type": "object",
    "properties": {
@@ -26327,6 +28690,16 @@
     },
     "text": {
      "type": "string"
+    },
+    "savedOutputPath": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "truncated": {
      "type": "boolean"
@@ -26374,6 +28747,9 @@
      "minimum": 0,
      "maximum": 9007199254740991
     },
+    "eventLogId": {
+     "type": "string"
+    },
     "httpSnapshotFallback": {
      "type": "boolean",
      "enum": [
@@ -26419,6 +28795,9 @@
        "type": "integer",
        "minimum": 0,
        "maximum": 9007199254740991
+      },
+      "eventLogId": {
+       "type": "string"
       }
      },
      "required": [
@@ -26485,10 +28864,13 @@
          "maximum": 9007199254740991
         },
         "threads": {
-         "$ref": "#/$defs/Threads"
+         "$ref": "#/$defs/Threads2"
         },
         "archivedThreads": {
-         "$ref": "#/$defs/Threads"
+         "$ref": "#/$defs/Threads2"
+        },
+        "eventLogId": {
+         "type": "string"
         },
         "projects": {
          "$ref": "#/$defs/Projects"
@@ -26628,7 +29010,7 @@
        ]
       },
       "thread": {
-       "$ref": "#/$defs/ThreadsEntry"
+       "$ref": "#/$defs/ThreadsEntry2"
       },
       "compactShell": {
        "type": "boolean",
@@ -26672,6 +29054,16 @@
       "patch": {
        "type": "object",
        "properties": {
+        "workActivity": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/WorkActivity"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
         "createdBy": {
          "type": "string",
          "enum": [
@@ -26826,7 +29218,7 @@
            "additionalProperties": true
           },
           {
-           "$ref": "#/$defs/ForkedFrom"
+           "$ref": "#/$defs/Source8"
           },
           {
            "type": "null"
@@ -26993,6 +29385,26 @@
           }
          ]
         },
+        "latestRunHasAgentComments": {
+         "anyOf": [
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "latestRunQuiet": {
+         "anyOf": [
+          {
+           "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
         "activeRunId": {
          "anyOf": [
           {
@@ -27033,6 +29445,19 @@
          "anyOf": [
           {
            "type": "boolean"
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "handoffBlocked": {
+         "anyOf": [
+          {
+           "type": "boolean",
+           "enum": [
+            true
+           ]
           },
           {
            "type": "null"
@@ -27345,20 +29770,7 @@
         "group": {
          "anyOf": [
           {
-           "type": "object",
-           "properties": {
-            "id": {
-             "type": "string"
-            },
-            "name": {
-             "type": "string"
-            }
-           },
-           "required": [
-            "id",
-            "name"
-           ],
-           "additionalProperties": true
+           "$ref": "#/$defs/Group"
           },
           {
            "type": "null"
@@ -27497,6 +29909,9 @@
      "minimum": 0,
      "maximum": 9007199254740991
     },
+    "eventLogId": {
+     "type": "string"
+    },
     "requestCompletionMarker": {
      "type": "boolean"
     },
@@ -27526,6 +29941,9 @@
     },
     "acceptPrunedOffWindowMessages": {
      "type": "boolean"
+    },
+    "acceptHistoryGap": {
+     "type": "boolean"
     }
    },
    "required": [
@@ -27543,6 +29961,9 @@
        "enum": [
         "synchronized"
        ]
+      },
+      "eventLogId": {
+       "type": "string"
       }
      },
      "required": [
@@ -27592,11 +30013,17 @@
         }
        ]
       },
+      "historyGapCursor": {
+       "type": "string"
+      },
       "turnItemsOmitLocalVisible": {
        "type": "boolean",
        "enum": [
         true
        ]
+      },
+      "snapshotHash": {
+       "type": "string"
       },
       "idTable": {
        "type": "boolean",
@@ -27687,6 +30114,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -27762,6 +30202,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -27872,6 +30325,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -27947,6 +30413,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -28057,6 +30536,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -28138,6 +30630,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -28213,6 +30718,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -28307,6 +30825,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -28418,6 +30949,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -28493,6 +31037,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -28580,6 +31137,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -28655,6 +31225,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -28742,6 +31325,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -28818,6 +31414,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -28928,6 +31537,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -29003,6 +31625,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -29090,6 +31725,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -29165,6 +31813,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -29252,6 +31913,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -29262,89 +31936,7 @@
            ]
           },
           "payload": {
-           "anyOf": [
-            {
-             "$ref": "#/$defs/Item2"
-            },
-            {
-             "$ref": "#/$defs/Item3"
-            },
-            {
-             "$ref": "#/$defs/Item4"
-            },
-            {
-             "$ref": "#/$defs/Item5"
-            },
-            {
-             "$ref": "#/$defs/Item6"
-            },
-            {
-             "$ref": "#/$defs/Item7"
-            },
-            {
-             "$ref": "#/$defs/Item8"
-            },
-            {
-             "$ref": "#/$defs/Item9"
-            },
-            {
-             "$ref": "#/$defs/Item10"
-            },
-            {
-             "$ref": "#/$defs/Item11"
-            },
-            {
-             "$ref": "#/$defs/Item12"
-            },
-            {
-             "$ref": "#/$defs/Item13"
-            },
-            {
-             "$ref": "#/$defs/Item14"
-            },
-            {
-             "$ref": "#/$defs/Item15"
-            },
-            {
-             "$ref": "#/$defs/Item16"
-            },
-            {
-             "$ref": "#/$defs/Item17"
-            },
-            {
-             "$ref": "#/$defs/Item18"
-            },
-            {
-             "$ref": "#/$defs/Item19"
-            },
-            {
-             "$ref": "#/$defs/Item20"
-            },
-            {
-             "$ref": "#/$defs/Item21"
-            },
-            {
-             "$ref": "#/$defs/Item22"
-            },
-            {
-             "$ref": "#/$defs/Item23"
-            },
-            {
-             "$ref": "#/$defs/Item24"
-            },
-            {
-             "$ref": "#/$defs/Item25"
-            },
-            {
-             "$ref": "#/$defs/Item26"
-            },
-            {
-             "$ref": "#/$defs/Item27"
-            },
-            {
-             "$ref": "#/$defs/Item28"
-            }
-           ]
+           "$ref": "#/$defs/Item"
           }
          },
          "required": [
@@ -29409,6 +32001,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -29496,6 +32101,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -29577,6 +32195,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -29652,6 +32283,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -29756,6 +32400,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -29837,6 +32494,19 @@
             }
            ]
           },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
           "occurredAt": {
            "type": "string"
           },
@@ -29912,6 +32582,19 @@
            "anyOf": [
             {
              "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "cleanup": {
+           "anyOf": [
+            {
+             "type": "boolean",
+             "enum": [
+              true
+             ]
             },
             {
              "type": "null"
@@ -30596,6 +33279,48 @@
    ],
    "additionalProperties": true
   },
+  "OrchestrationV2StopCommandErrorEncoded": {
+   "type": "object",
+   "properties": {
+    "_tag": {
+     "type": "string",
+     "enum": [
+      "OrchestrationV2StopCommandError"
+     ]
+    },
+    "threadId": {
+     "type": "string"
+    },
+    "itemId": {
+     "type": "string"
+    },
+    "reason": {
+     "type": "string",
+     "enum": [
+      "not-running",
+      "not-ready",
+      "unsupported",
+      "unavailable",
+      "stop-failed"
+     ]
+    },
+    "cause": {
+     "anyOf": [
+      {},
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "_tag",
+    "threadId",
+    "itemId",
+    "reason"
+   ],
+   "additionalProperties": true
+  },
   "OrchestrationV2StopWorkflowErrorEncoded": {
    "type": "object",
    "properties": {
@@ -30916,6 +33641,16 @@
   "Payload": {
    "type": "object",
    "properties": {
+    "workActivity": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WorkActivity"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "createdBy": {
      "type": "string",
      "enum": [
@@ -31096,6 +33831,16 @@
       }
      ]
     },
+    "launchedFrom": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ThreadsEntry"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "workflowRun": {
      "anyOf": [
       {
@@ -31186,7 +33931,7 @@
        "additionalProperties": true
       },
       {
-       "$ref": "#/$defs/ForkedFrom"
+       "$ref": "#/$defs/Source8"
       },
       {
        "type": "null"
@@ -31359,20 +34104,7 @@
     "group": {
      "anyOf": [
       {
-       "type": "object",
-       "properties": {
-        "id": {
-         "type": "string"
-        },
-        "name": {
-         "type": "string"
-        }
-       },
-       "required": [
-        "id",
-        "name"
-       ],
-       "additionalProperties": true
+       "$ref": "#/$defs/Group"
       },
       {
        "type": "null"
@@ -31547,6 +34279,19 @@
   "Payload2": {
    "type": "object",
    "properties": {
+    "hasAgentComments": {
+     "anyOf": [
+      {
+       "type": "boolean",
+       "enum": [
+        true
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "id": {
      "type": "string"
     },
@@ -32535,6 +35280,16 @@
     "threadId": {
      "type": "string"
     },
+    "ifSnapshotMatches": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "acceptCompactTurnItems": {
      "anyOf": [
       {
@@ -32546,6 +35301,26 @@
      ]
     },
     "acceptDedupedBodies": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "acceptTextDeltas": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "acceptCompactItemBodies": {
      "anyOf": [
       {
        "type": "boolean"
@@ -33627,6 +36402,16 @@
        "$ref": "#/$defs/Steps"
       },
       "explanation": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "reportedByRunId": {
        "anyOf": [
         {
          "type": "string"
@@ -34876,6 +37661,16 @@
        "type": "null"
       }
      ]
+    },
+    "subdirectory": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -34999,49 +37794,6 @@
    "required": [
     "kind",
     "name",
-    "color"
-   ],
-   "additionalProperties": true
-  },
-  "ProjectIcon2": {
-   "type": "object",
-   "properties": {
-    "kind": {
-     "type": "string",
-     "enum": [
-      "monogram"
-     ]
-    },
-    "text": {
-     "type": "string"
-    },
-    "color": {
-     "type": "string",
-     "enum": [
-      "gray",
-      "red",
-      "orange",
-      "amber",
-      "yellow",
-      "lime",
-      "green",
-      "emerald",
-      "teal",
-      "cyan",
-      "sky",
-      "blue",
-      "indigo",
-      "violet",
-      "purple",
-      "fuchsia",
-      "pink",
-      "rose"
-     ]
-    }
-   },
-   "required": [
-    "kind",
-    "text",
     "color"
    ],
    "additionalProperties": true
@@ -35193,6 +37945,7 @@
         "resolved_path_outside_root",
         "path_not_file",
         "binary_file",
+        "changed_on_disk",
         "operation_failed"
        ]
       },
@@ -35732,6 +38485,7 @@
         "resolved_path_outside_root",
         "path_not_file",
         "binary_file",
+        "changed_on_disk",
         "operation_failed"
        ]
       },
@@ -35948,7 +38702,7 @@
        "additionalProperties": true
       },
       {
-       "$ref": "#/$defs/ProjectIcon2"
+       "$ref": "#/$defs/Icon2"
       },
       {
        "type": "object",
@@ -36315,47 +39069,7 @@
       "projectIcon": {
        "anyOf": [
         {
-         "type": "object",
-         "properties": {
-          "kind": {
-           "type": "string",
-           "enum": [
-            "lucide"
-           ]
-          },
-          "name": {
-           "type": "string"
-          },
-          "color": {
-           "type": "string",
-           "enum": [
-            "gray",
-            "red",
-            "orange",
-            "amber",
-            "yellow",
-            "lime",
-            "green",
-            "emerald",
-            "teal",
-            "cyan",
-            "sky",
-            "blue",
-            "indigo",
-            "violet",
-            "purple",
-            "fuchsia",
-            "pink",
-            "rose"
-           ]
-          }
-         },
-         "required": [
-          "kind",
-          "name",
-          "color"
-         ],
-         "additionalProperties": true
+         "$ref": "#/$defs/Icon"
         },
         {
          "type": "object",
@@ -36377,7 +39091,7 @@
          "additionalProperties": true
         },
         {
-         "$ref": "#/$defs/ProjectIcon2"
+         "$ref": "#/$defs/Icon2"
         },
         {
          "type": "null"
@@ -36539,6 +39253,31 @@
          "type": "null"
         }
        ]
+      },
+      "expectedThreadIds": {
+       "anyOf": [
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "snapshotSequence": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        },
+        {
+         "type": "null"
+        }
+       ]
       }
      },
      "required": [
@@ -36607,7 +39346,7 @@
        "additionalProperties": true
       },
       {
-       "$ref": "#/$defs/ProjectIcon2"
+       "$ref": "#/$defs/Icon2"
       },
       {
        "type": "object",
@@ -37025,6 +39764,19 @@
     },
     "contents": {
      "type": "string"
+    },
+    "ifRevisions": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -37493,6 +40245,42 @@
      "type": "null"
     }
    ]
+  },
+  "ProviderCheckStamps": {
+   "type": "array",
+   "items": {
+    "anyOf": [
+     {
+      "type": "object",
+      "properties": {
+       "instanceId": {
+        "type": "string"
+       },
+       "checkedAt": {
+        "type": "string"
+       },
+       "usageLimitsCheckedAt": {
+        "type": "string"
+       },
+       "versionAdvisoryCheckedAt": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "instanceId"
+      ],
+      "additionalProperties": true
+     },
+     {}
+    ]
+   }
   },
   "ProviderConsumeResetCreditError": {
    "anyOf": [
@@ -39440,6 +42228,9 @@
      {
       "type": "object",
       "properties": {
+       "mcpStartupFailures": {
+        "$ref": "#/$defs/McpStartupFailures"
+       },
        "instanceId": {
         "type": "string"
        },
@@ -39560,6 +42351,16 @@
         ]
        },
        "supportsTextGeneration": {
+        "anyOf": [
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "investigatesCheckout": {
         "anyOf": [
          {
           "type": "boolean"
@@ -39877,6 +42678,21 @@
       }
      ]
     },
+    "retryAt": {
+     "anyOf": [
+      {
+       "type": "number"
+      },
+      {
+       "type": "string",
+       "enum": [
+        "Infinity",
+        "-Infinity",
+        "NaN"
+       ]
+      }
+     ]
+    },
     "refusal": {
      "anyOf": [
       {
@@ -40063,6 +42879,9 @@
      "type": "integer",
      "minimum": 1,
      "maximum": 9007199254740991
+    },
+    "background": {
+     "type": "boolean"
     }
    },
    "required": [
@@ -40075,6 +42894,16 @@
   "PullRequestsActivitySuccess": {
    "type": "object",
    "properties": {
+    "currentApprovers": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Assignees"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "author": {
      "anyOf": [
       {
@@ -40161,6 +42990,16 @@
         "anyOf": [
          {
           "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "approvalConfirmed": {
+        "anyOf": [
+         {
+          "type": "boolean"
          },
          {
           "type": "null"
@@ -40472,6 +43311,238 @@
     "commentsTruncated",
     "reviewThreads",
     "commits"
+   ],
+   "additionalProperties": true
+  },
+  "PullRequestsArtifactsPayload": {
+   "type": "object",
+   "properties": {
+    "projectId": {
+     "type": "string"
+    },
+    "host": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "expectedAccountId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "allowStale": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "repository": {
+     "type": "string"
+    },
+    "number": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 9007199254740991
+    },
+    "page": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 9007199254740991
+    },
+    "headSha": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "html": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "number": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 9007199254740991
+        },
+        "updatedAt": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "number",
+        "updatedAt"
+       ],
+       "additionalProperties": true
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "projectId",
+    "repository",
+    "number",
+    "page"
+   ],
+   "additionalProperties": true
+  },
+  "PullRequestsArtifactsSuccess": {
+   "type": "object",
+   "properties": {
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "number": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740991
+       },
+       "name": {
+        "type": "string"
+       },
+       "author": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "commitSha": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "markdown": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "htmlUpdatedAt": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       }
+      },
+      "required": [
+       "number",
+       "name",
+       "author",
+       "commitSha",
+       "markdown"
+      ],
+      "additionalProperties": true
+     }
+    },
+    "hasNextPage": {
+     "type": "boolean"
+    },
+    "html": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "items",
+    "hasNextPage"
+   ],
+   "additionalProperties": true
+  },
+  "PullRequestsChangeBreakdownPayload": {
+   "type": "object",
+   "properties": {
+    "projectId": {
+     "type": "string"
+    },
+    "host": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "expectedAccountId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "allowStale": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "repository": {
+     "type": "string"
+    },
+    "number": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 9007199254740991
+    }
+   },
+   "required": [
+    "projectId",
+    "repository",
+    "number"
    ],
    "additionalProperties": true
   },
@@ -40834,6 +43905,16 @@
         }
        ]
       },
+      "artifacts": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
       "stacks": {
        "anyOf": [
         {
@@ -41032,6 +44113,16 @@
        ]
       },
       "maintainerEdits": {
+       "anyOf": [
+        {
+         "type": "boolean"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "approvalAdvisory": {
        "anyOf": [
         {
          "type": "boolean"
@@ -41315,12 +44406,37 @@
       }
      ]
     },
+    "mergeQueue": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/MergeQueue"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "workflowApprovalsRequired": {
      "anyOf": [
       {
        "type": "integer",
        "minimum": 0,
        "maximum": 9007199254740991
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "reviewDecision": {
+     "anyOf": [
+      {
+       "type": "string",
+       "enum": [
+        "approved",
+        "changes-requested",
+        "review-required"
+       ]
       },
       {
        "type": "null"
@@ -41552,6 +44668,16 @@
       "agent",
       "stack",
       "stack-dismissed"
+     ]
+    },
+    "reviewTarget": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
      ]
     },
     "linkedAt": {
@@ -42054,7 +45180,7 @@
     "reference": {
      "anyOf": [
       {
-       "$ref": "#/$defs/PullRequestsActivityPayload"
+       "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
       },
       {
        "type": "null"
@@ -42381,7 +45507,7 @@
     "refs": {
      "type": "array",
      "items": {
-      "$ref": "#/$defs/PullRequestsActivityPayload"
+      "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
      },
      "maxItems": 500
     }
@@ -42532,6 +45658,16 @@
         "anyOf": [
          {
           "$ref": "#/$defs/Stack2"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "viewer": {
+        "anyOf": [
+         {
+          "type": "string"
          },
          {
           "type": "null"
@@ -42917,7 +46053,7 @@
    "type": "object",
    "properties": {
     "reference": {
-     "$ref": "#/$defs/PullRequestsActivityPayload"
+     "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
     },
     "state": {
      "type": "string",
@@ -43169,6 +46305,16 @@
    "properties": {
     "host": {
      "type": "string"
+    },
+    "repository": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -44039,7 +47185,7 @@
           "reference": {
            "anyOf": [
             {
-             "$ref": "#/$defs/PullRequestsActivityPayload"
+             "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
             },
             {
              "type": "null"
@@ -44660,6 +47806,23 @@
     ]
    }
   },
+  "Repositories": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "additionalProperties": true
+   },
+   "maxItems": 128,
+   "description": "Tracked Git folders to give a worktree. Default: all, or none above 8."
+  },
   "Repository": {
    "type": "object",
    "properties": {
@@ -45109,6 +48272,16 @@
         "type": "null"
        }
       ]
+     },
+     "runId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "required": [
@@ -45365,48 +48538,15 @@
      "type": "boolean"
     },
     "file": {
-     "type": "object",
-     "properties": {
-      "path": {
-       "type": "string",
-       "minLength": 1
-      },
-      "previousPath": {
-       "anyOf": [
-        {
-         "type": "string",
-         "minLength": 1
-        },
-        {
-         "type": "null"
-        }
-       ]
-      },
-      "sourceKind": {
-       "type": "string",
-       "enum": [
-        "working-tree",
-        "branch-range",
-        "commit"
-       ]
-      },
-      "changeType": {
-       "type": "string",
-       "enum": [
-        "change",
-        "rename-pure",
-        "rename-changed",
-        "new",
-        "deleted"
-       ]
-      }
+     "$ref": "#/$defs/File"
+    },
+    "files": {
+     "type": "array",
+     "items": {
+      "$ref": "#/$defs/File"
      },
-     "required": [
-      "path",
-      "previousPath",
-      "sourceKind"
-     ],
-     "additionalProperties": true
+     "minItems": 1,
+     "maxItems": 32
     }
    },
    "required": [
@@ -46169,18 +49309,6 @@
    ],
    "additionalProperties": true
   },
-  "SandboxesDeletePayload": {
-   "type": "object",
-   "properties": {
-    "id": {
-     "type": "string"
-    }
-   },
-   "required": [
-    "id"
-   ],
-   "additionalProperties": true
-  },
   "SandboxesExecPayload": {
    "type": "object",
    "properties": {
@@ -46322,6 +49450,33 @@
     "conversationConfigured": {
      "type": "boolean"
     },
+    "configurationStatus": {
+     "type": "string",
+     "enum": [
+      "not-configured",
+      "ready",
+      "error"
+     ]
+    },
+    "configuration": {
+     "type": "object",
+     "properties": {
+      "provider": {
+       "type": "string",
+       "enum": [
+        "e2b"
+       ]
+      },
+      "profile": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "provider",
+      "profile"
+     ],
+     "additionalProperties": true
+    },
     "resources": {
      "type": "array",
      "items": {
@@ -46332,6 +49487,217 @@
    "required": [
     "configured",
     "resources"
+   ],
+   "additionalProperties": true
+  },
+  "SandboxesServiceStatusSuccess": {
+   "type": "object",
+   "properties": {
+    "broker": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "configured": {
+         "type": "boolean"
+        },
+        "conversationConfigured": {
+         "type": "boolean"
+        },
+        "configurationStatus": {
+         "type": "string",
+         "enum": [
+          "not-configured",
+          "ready",
+          "error"
+         ]
+        },
+        "configuration": {
+         "type": "object",
+         "properties": {
+          "provider": {
+           "type": "string",
+           "enum": [
+            "e2b"
+           ]
+          },
+          "profile": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "provider",
+          "profile"
+         ],
+         "additionalProperties": true
+        },
+        "recordedResourceCount": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        }
+       },
+       "required": [
+        "configured",
+        "recordedResourceCount"
+       ],
+       "additionalProperties": true
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "inventory": {
+     "anyOf": [
+      {
+       "type": "object",
+       "properties": {
+        "configured": {
+         "type": "boolean"
+        },
+        "configurationStatus": {
+         "type": "string",
+         "enum": [
+          "not-configured",
+          "ready",
+          "error",
+          "unsupported"
+         ]
+        },
+        "configuredPoolCount": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        },
+        "configuredSlotCount": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        },
+        "executionModes": {
+         "type": "array",
+         "items": {
+          "type": "string",
+          "enum": [
+           "host",
+           "darwin_vm"
+          ]
+         },
+         "maxItems": 2
+        },
+        "profiles": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         },
+         "maxItems": 64
+        },
+        "recordedReservationCount": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        },
+        "recordedHostReservationCount": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        },
+        "recordedVmReservationCount": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        },
+        "expiredReservationCount": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 9007199254740991
+        }
+       },
+       "required": [
+        "configured",
+        "configurationStatus",
+        "configuredPoolCount",
+        "configuredSlotCount",
+        "executionModes",
+        "profiles",
+        "recordedReservationCount",
+        "recordedHostReservationCount",
+        "recordedVmReservationCount",
+        "expiredReservationCount"
+       ],
+       "additionalProperties": true
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "profiles": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "profile": {
+        "type": "string"
+       },
+       "provider": {
+        "type": "string",
+        "enum": [
+         "e2b",
+         "darwin_vm"
+        ]
+       },
+       "connection": {
+        "type": "string",
+        "enum": [
+         "connected",
+         "configuration-error",
+         "unreachable",
+         "unsupported"
+        ]
+       },
+       "workerHeartbeat": {
+        "type": "string",
+        "enum": [
+         "seen",
+         "missing",
+         "unknown"
+        ]
+       },
+       "checkedAt": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "profile",
+       "provider",
+       "connection",
+       "workerHeartbeat",
+       "checkedAt"
+      ],
+      "additionalProperties": true
+     },
+     "maxItems": 8
+    },
+    "issues": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "broker-inventory",
+       "workspace-inventory",
+       "profile-limit"
+      ]
+     },
+     "maxItems": 3
+    }
+   },
+   "required": [
+    "broker",
+    "inventory",
+    "profiles",
+    "issues"
    ],
    "additionalProperties": true
   },
@@ -46387,7 +49753,7 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 6,
-        "description": "Weekday. 0 is Sunday, 6 is Saturday."
+        "description": "0 is Sunday."
        },
        "description": "Default: every day."
       },
@@ -46767,6 +50133,129 @@
    ],
    "additionalProperties": true
   },
+  "ScheduledTasksSubscribeClockSuccess": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "kind": {
+       "type": "string",
+       "enum": [
+        "local"
+       ]
+      }
+     },
+     "required": [
+      "kind"
+     ],
+     "additionalProperties": true
+    },
+    {
+     "type": "object",
+     "properties": {
+      "kind": {
+       "type": "string",
+       "enum": [
+        "trogon"
+       ]
+      },
+      "owner": {
+       "type": "string"
+      },
+      "connection": {
+       "type": "string",
+       "enum": [
+        "connecting",
+        "connected",
+        "retrying"
+       ]
+      },
+      "lastError": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "lastSyncedAt": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "unconfirmedTimers": {
+       "type": "integer",
+       "minimum": -9007199254740991,
+       "maximum": 9007199254740991
+      },
+      "unboundTasks": {
+       "type": "integer",
+       "minimum": -9007199254740991,
+       "maximum": 9007199254740991
+      },
+      "configuration": {
+       "anyOf": [
+        {
+         "type": "object",
+         "properties": {
+          "endpoint": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          },
+          "authentication": {
+           "type": "string",
+           "enum": [
+            "secret-provider",
+            "none",
+            "incomplete"
+           ]
+          },
+          "credentialProvider": {
+           "anyOf": [
+            {
+             "type": "string"
+            },
+            {
+             "type": "null"
+            }
+           ]
+          }
+         },
+         "required": [
+          "authentication"
+         ],
+         "additionalProperties": true
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     "required": [
+      "kind",
+      "owner",
+      "connection",
+      "unconfirmedTimers",
+      "unboundTasks"
+     ],
+     "additionalProperties": true
+    }
+   ]
+  },
   "ScheduledTasksSubscribeSuccess": {
    "type": "object",
    "properties": {
@@ -46912,7 +50401,7 @@
             },
             "prefix": {
              "type": "string",
-             "description": "Text before the digest, such as 'sha256='. Empty for none."
+             "description": "Text before the digest, e.g. 'sha256='. Empty for none."
             },
             "secret": {
              "anyOf": [
@@ -46956,7 +50445,7 @@
            "type": "integer",
            "minimum": 1,
            "maximum": 1440,
-           "description": "Skip requests held offline over this many minutes. Omit to run all."
+           "description": "Skip requests held offline longer than this. Omit to run all."
           },
           {
            "type": "null"
@@ -47030,6 +50519,20 @@
       }
      ]
     },
+    "sendMode": {
+     "anyOf": [
+      {
+       "type": "string",
+       "enum": [
+        "queue",
+        "auto"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "workspaceStrategy": {
      "$ref": "#/$defs/WorkspaceStrategy3"
     },
@@ -47050,6 +50553,16 @@
      "enum": [
       "default",
       "plan"
+     ]
+    },
+    "gateScript": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
      ]
     },
     "createdBy": {
@@ -47078,6 +50591,16 @@
         "provider",
         "server"
        ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "createdFrom": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ThreadsEntry"
       },
       {
        "type": "null"
@@ -47289,6 +50812,67 @@
     "threadId",
     "turnItemId",
     "answer"
+   ],
+   "additionalProperties": true
+  },
+  "SecretsStorePastedPayload": {
+   "anyOf": [
+    {
+     "type": "object",
+     "properties": {
+      "threadId": {
+       "type": "string"
+      },
+      "value": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "threadId",
+      "value"
+     ],
+     "additionalProperties": true
+    },
+    {
+     "type": "object",
+     "properties": {
+      "threadId": {
+       "type": "string"
+      },
+      "reference": {
+       "type": "object",
+       "properties": {
+        "provider": {
+         "type": "string"
+        },
+        "reference": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "provider",
+        "reference"
+       ],
+       "additionalProperties": true
+      }
+     },
+     "required": [
+      "threadId",
+      "reference"
+     ],
+     "additionalProperties": true
+    }
+   ]
+  },
+  "SecretsStorePastedSuccess": {
+   "type": "object",
+   "properties": {
+    "file": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "file"
    ],
    "additionalProperties": true
   },
@@ -47864,6 +51448,9 @@
     "hostname": {
      "type": "string"
     },
+    "homeDirectory": {
+     "type": "string"
+    },
     "keybindingsConfigPath": {
      "type": "string"
     },
@@ -47937,9 +51524,6 @@
      "properties": {
       "secretProviders": {
        "type": "boolean"
-      },
-      "tanstackSource": {
-       "type": "boolean"
       }
      },
      "additionalProperties": true
@@ -47951,6 +51535,12 @@
      "type": "boolean"
     },
     "secretRequestReferences": {
+     "type": "boolean"
+    },
+    "pastedSecretFiles": {
+     "type": "boolean"
+    },
+    "pastedSecretReferences": {
      "type": "boolean"
     },
     "scratchWorkspaceRoot": {
@@ -48159,6 +51749,9 @@
        },
        "isT3Storage": {
         "type": "boolean"
+       },
+       "isWslDrive": {
+        "type": "boolean"
        }
       },
       "required": [
@@ -48349,6 +51942,9 @@
         "type": "string"
        },
        "command": {
+        "type": "string"
+       },
+       "name": {
         "type": "string"
        },
        "depth": {
@@ -48595,6 +52191,9 @@
         "maximum": 9007199254740991
        },
        "command": {
+        "type": "string"
+       },
+       "name": {
         "type": "string"
        },
        "depth": {
@@ -49995,6 +53594,18 @@
              "-Infinity",
              "NaN"
             ]
+           }
+          ]
+         },
+         "pricedCachedInputTokens": {
+          "anyOf": [
+           {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+           },
+           {
+            "type": "null"
            }
           ]
          },
@@ -51405,6 +55016,46 @@
    ],
    "additionalProperties": true
   },
+  "ServerReportClientErrorPayload": {
+   "type": "object",
+   "properties": {
+    "runtime": {
+     "type": "string",
+     "enum": [
+      "web",
+      "desktop"
+     ]
+    },
+    "source": {
+     "type": "string",
+     "enum": [
+      "window.error",
+      "window.unhandledrejection",
+      "router.error",
+      "react.error_boundary"
+     ]
+    },
+    "errorTag": {
+     "type": "string"
+    },
+    "appFrames": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 8
+    }
+   },
+   "required": [
+    "runtime",
+    "source",
+    "errorTag"
+   ],
+   "additionalProperties": true
+  },
+  "ServerReportClientErrorSuccess": {
+   "type": "boolean"
+  },
   "ServerRetryResourceTelemetrySuccess": {
    "type": "object",
    "properties": {
@@ -51695,6 +55346,48 @@
    ],
    "additionalProperties": true
   },
+  "ServerSetTelemetryTierError": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TelemetryLockedErrorEncoded"
+    },
+    {
+     "$ref": "#/$defs/ServerSettingsErrorEncoded"
+    },
+    {
+     "$ref": "#/$defs/EnvironmentAuthorizationErrorEncoded"
+    }
+   ]
+  },
+  "ServerSetTelemetryTierPayload": {
+   "type": "object",
+   "properties": {
+    "tier": {
+     "type": "string",
+     "enum": [
+      "off",
+      "minimal",
+      "full"
+     ]
+    },
+    "updatedAt": {
+     "type": "string"
+    },
+    "source": {
+     "type": "string",
+     "enum": [
+      "fleet_sync"
+     ]
+    },
+    "raise": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "tier"
+   ],
+   "additionalProperties": true
+  },
   "ServerSettingsErrorEncoded": {
    "type": "object",
    "properties": {
@@ -51976,6 +55669,9 @@
     "patch": {
      "type": "object",
      "properties": {
+      "revokeCodexMcpToolApprovals": {
+       "$ref": "#/$defs/CodexMcpToolApprovals"
+      },
       "setProjectInstructions": {
        "type": "object",
        "properties": {
@@ -52276,6 +55972,9 @@
       "fastWorktreeCheckout": {
        "type": "boolean"
       },
+      "deleteOldToolCalls": {
+       "type": "boolean"
+      },
       "responseStreamingMode": {
        "type": "string",
        "enum": [
@@ -52301,6 +56000,9 @@
        "additionalProperties": true
       },
       "enableProviderUpdateChecks": {
+       "type": "boolean"
+      },
+      "autoUpdateProviders": {
        "type": "boolean"
       },
       "continueThreadsAfterServerUpdate": {
@@ -52842,9 +56544,6 @@
       "guestSharingEnabled": {
        "type": "boolean"
       },
-      "linkedEnvironmentsEnabled": {
-       "type": "boolean"
-      },
       "threadGroupsEnabled": {
        "type": "boolean"
       },
@@ -52859,14 +56558,61 @@
       "promptSuggestionsEnabled": {
        "type": "boolean"
       },
+      "backgroundCompactionEnabled": {
+       "type": "boolean"
+      },
       "mcpGatewayEnabled": {
        "type": "boolean"
+      },
+      "eagerMcpServers": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "setMcpServerEager": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "eager": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "name",
+        "eager"
+       ],
+       "additionalProperties": true
       },
       "dismissedMcpSignIns": {
        "type": "array",
        "items": {
         "type": "string"
        }
+      },
+      "disabledAgentMcpServers": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "setAgentMcpServerOff": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "off": {
+         "type": "boolean"
+        }
+       },
+       "required": [
+        "name",
+        "off"
+       ],
+       "additionalProperties": true
       },
       "backgroundActivity": {
        "type": "object",
@@ -53176,6 +56922,18 @@
           "$ref": "#/$defs/TextGenerators2"
          },
          {
+          "type": "object",
+          "properties": {
+           "update": {
+            "$ref": "#/$defs/TextGenerators2"
+           }
+          },
+          "required": [
+           "update"
+          ],
+          "additionalProperties": true
+         },
+         {
           "type": "null"
          }
         ]
@@ -53261,6 +57019,22 @@
          }
         ]
        }
+      },
+      "removeProjectMcpServer": {
+       "type": "object",
+       "properties": {
+        "projectId": {
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "projectId",
+        "name"
+       ],
+       "additionalProperties": true
       },
       "disabledSkills": {
        "type": "array",
@@ -53461,6 +57235,16 @@
       }
      ]
     },
+    "deleteOldToolCalls": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "previousWorktreesDirectories": {
      "anyOf": [
       {
@@ -53509,7 +57293,28 @@
       }
      ]
     },
+    "telemetryTier": {
+     "anyOf": [
+      {},
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "telemetryTierUpdatedAt": {
+     "type": "string"
+    },
     "enableProviderUpdateChecks": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "autoUpdateProviders": {
      "anyOf": [
       {
        "type": "boolean"
@@ -53975,16 +57780,6 @@
       }
      ]
     },
-    "linkedEnvironmentsEnabled": {
-     "anyOf": [
-      {
-       "type": "boolean"
-      },
-      {
-       "type": "null"
-      }
-     ]
-    },
     "threadGroupsEnabled": {
      "anyOf": [
       {
@@ -54027,6 +57822,16 @@
       }
      ]
     },
+    "backgroundCompactionEnabled": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "mcpGatewayEnabled": {
      "anyOf": [
       {
@@ -54037,7 +57842,33 @@
       }
      ]
     },
+    "eagerMcpServers": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "dismissedMcpSignIns": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "disabledAgentMcpServers": {
      "anyOf": [
       {
        "type": "array",
@@ -54170,6 +58001,33 @@
      ]
     },
     "defaultAppearanceSetAt": {
+     "anyOf": [
+      {
+       "type": "string",
+       "maxLength": 64
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "defaultSidebarRowLayout": {
+     "anyOf": [
+      {
+       "type": "object",
+       "additionalProperties": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "defaultSidebarRowLayoutSetAt": {
      "anyOf": [
       {
        "type": "string",
@@ -54510,6 +58368,16 @@
      "anyOf": [
       {
        "$ref": "#/$defs/McpServers"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "codexMcpToolApprovals": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexMcpToolApprovals"
       },
       {
        "type": "null"
@@ -54754,6 +58622,16 @@
       }
      ]
     },
+    "deleteOldToolCalls": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "previousWorktreesDirectories": {
      "anyOf": [
       {
@@ -54802,7 +58680,28 @@
       }
      ]
     },
+    "telemetryTier": {
+     "anyOf": [
+      {},
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "telemetryTierUpdatedAt": {
+     "type": "string"
+    },
     "enableProviderUpdateChecks": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "autoUpdateProviders": {
      "anyOf": [
       {
        "type": "boolean"
@@ -55268,16 +59167,6 @@
       }
      ]
     },
-    "linkedEnvironmentsEnabled": {
-     "anyOf": [
-      {
-       "type": "boolean"
-      },
-      {
-       "type": "null"
-      }
-     ]
-    },
     "threadGroupsEnabled": {
      "anyOf": [
       {
@@ -55320,6 +59209,16 @@
       }
      ]
     },
+    "backgroundCompactionEnabled": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "mcpGatewayEnabled": {
      "anyOf": [
       {
@@ -55330,7 +59229,33 @@
       }
      ]
     },
+    "eagerMcpServers": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "dismissedMcpSignIns": {
+     "anyOf": [
+      {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "disabledAgentMcpServers": {
      "anyOf": [
       {
        "type": "array",
@@ -55463,6 +59388,33 @@
      ]
     },
     "defaultAppearanceSetAt": {
+     "anyOf": [
+      {
+       "type": "string",
+       "maxLength": 64
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "defaultSidebarRowLayout": {
+     "anyOf": [
+      {
+       "type": "object",
+       "additionalProperties": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       }
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "defaultSidebarRowLayoutSetAt": {
      "anyOf": [
       {
        "type": "string",
@@ -55803,6 +59755,16 @@
      "anyOf": [
       {
        "$ref": "#/$defs/McpServers"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "codexMcpToolApprovals": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/CodexMcpToolApprovals"
       },
       {
        "type": "null"
@@ -56303,6 +60265,16 @@
        "type": "null"
       }
      ]
+    },
+    "mergeQueue": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/MergeQueue"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -56335,6 +60307,9 @@
     },
     {
      "$ref": "#/$defs/ExternalLauncherRevealTargetMissingErrorEncoded"
+    },
+    {
+     "$ref": "#/$defs/ExternalLauncherNoDesktopSessionErrorEncoded"
     },
     {
      "$ref": "#/$defs/ExternalLauncherBrowserSpawnErrorEncoded"
@@ -57737,6 +61712,18 @@
        "enum": [
         "background_command"
        ]
+      },
+      "commandCount": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 9007199254740991
+        },
+        {
+         "type": "null"
+        }
+       ]
       }
      },
      "required": [
@@ -57777,6 +61764,18 @@
        "enum": [
         "command"
        ]
+      },
+      "commandCount": {
+       "anyOf": [
+        {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 9007199254740991
+        },
+        {
+         "type": "null"
+        }
+       ]
       }
      },
      "required": [
@@ -57797,6 +61796,34 @@
        "anyOf": [
         {
          "$ref": "#/$defs/OtherPullRequestsEntry"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
+      "approvalBatch": {
+       "anyOf": [
+        {
+         "type": "object",
+         "properties": {
+          "total": {
+           "type": "integer",
+           "minimum": 1,
+           "maximum": 9007199254740991
+          },
+          "lines": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         },
+         "required": [
+          "total",
+          "lines"
+         ],
+         "additionalProperties": true
         },
         {
          "type": "null"
@@ -57845,6 +61872,16 @@
        "enum": [
         "system"
        ]
+      },
+      "launchedThreadId": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
       }
      },
      "required": [
@@ -57869,6 +61906,35 @@
      "additionalProperties": true
     }
    ]
+  },
+  "Source8": {
+   "type": "object",
+   "properties": {
+    "type": {
+     "type": "string",
+     "enum": [
+      "provider_thread"
+     ]
+    },
+    "providerThreadId": {
+     "type": "string"
+    },
+    "providerTurnId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "type",
+    "providerThreadId"
+   ],
+   "additionalProperties": true
   },
   "SourceControlAppAccessPayload": {
    "type": "object",
@@ -58105,6 +62171,41 @@
    ],
    "additionalProperties": true
   },
+  "SourceControlPublishHostPayload": {
+   "type": "object",
+   "properties": {
+    "cwd": {
+     "type": "string"
+    },
+    "provider": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "cwd",
+    "provider"
+   ],
+   "additionalProperties": true
+  },
+  "SourceControlPublishHostSuccess": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "host"
+   ],
+   "additionalProperties": true
+  },
   "SourceControlPublishRepositoryPayload": {
    "type": "object",
    "properties": {
@@ -58123,6 +62224,9 @@
       "private",
       "public"
      ]
+    },
+    "expectedHost": {
+     "type": "string"
     },
     "remoteName": {
      "anyOf": [
@@ -58341,9 +62445,6 @@
     "account"
    ],
    "additionalProperties": true
-  },
-  "SourceControlStarSuccess": {
-   "type": "boolean"
   },
   "SourceControlWritingStyle2": {
    "type": "object",
@@ -58935,6 +63036,16 @@
       }
      ]
     },
+    "remoteResultRunId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "nativeTaskRef": {
      "anyOf": [
       {
@@ -59026,6 +63137,19 @@
            "type": "null"
           }
          ]
+        },
+        "sharedRemoteResult": {
+         "anyOf": [
+          {
+           "type": "boolean",
+           "enum": [
+            true
+           ]
+          },
+          {
+           "type": "null"
+          }
+         ]
         }
        },
        "required": [
@@ -59062,6 +63186,19 @@
       "interrupted"
      ]
     },
+    "parked": {
+     "anyOf": [
+      {
+       "type": "boolean",
+       "enum": [
+        true
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "progress": {
      "anyOf": [
       {
@@ -59087,6 +63224,71 @@
       {
        "type": "object",
        "properties": {
+        "evidence": {
+         "anyOf": [
+          {
+           "$ref": "#/$defs/Evidence2"
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "enum": [
+              "stop_unresponsive"
+             ]
+            },
+            "detectedAt": {
+             "type": "string"
+            }
+           },
+           "required": [
+            "kind",
+            "detectedAt"
+           ],
+           "additionalProperties": true
+          },
+          {
+           "type": "object",
+           "properties": {
+            "kind": {
+             "type": "string",
+             "enum": [
+              "command_record",
+              "dependency",
+              "progress",
+              "unknown"
+             ]
+            }
+           },
+           "required": [
+            "kind"
+           ],
+           "additionalProperties": true
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
+        "progressSource": {
+         "anyOf": [
+          {
+           "type": "string",
+           "enum": [
+            "thread_update",
+            "command_output",
+            "command_update",
+            "background_task",
+            "child_task",
+            "process_cpu"
+           ]
+          },
+          {
+           "type": "null"
+          }
+         ]
+        },
         "state": {
          "type": "string",
          "enum": [
@@ -59256,6 +63458,26 @@
              "running",
              "completed",
              "failed"
+            ]
+           },
+           "stopped": {
+            "anyOf": [
+             {
+              "type": "boolean"
+             },
+             {
+              "type": "null"
+             }
+            ]
+           },
+           "cached": {
+            "anyOf": [
+             {
+              "type": "boolean"
+             },
+             {
+              "type": "null"
+             }
             ]
            },
            "phaseIndex": {
@@ -60585,6 +64807,16 @@
        "type": "null"
       }
      ]
+    },
+    "knownConfigDigest": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "additionalProperties": true
@@ -60645,6 +64877,9 @@
          "type": "string"
         },
         "hostname": {
+         "type": "string"
+        },
+        "homeDirectory": {
          "type": "string"
         },
         "keybindingsConfigPath": {
@@ -60720,9 +64955,6 @@
          "properties": {
           "secretProviders": {
            "type": "boolean"
-          },
-          "tanstackSource": {
-           "type": "boolean"
           }
          },
          "additionalProperties": true
@@ -60734,6 +64966,12 @@
          "type": "boolean"
         },
         "secretRequestReferences": {
+         "type": "boolean"
+        },
+        "pastedSecretFiles": {
+         "type": "boolean"
+        },
+        "pastedSecretReferences": {
          "type": "boolean"
         },
         "scratchWorkspaceRoot": {
@@ -60809,6 +65047,37 @@
       "version",
       "type",
       "config"
+     ],
+     "additionalProperties": true
+    },
+    {
+     "type": "object",
+     "properties": {
+      "version": {
+       "type": "number",
+       "enum": [
+        1
+       ]
+      },
+      "type": {
+       "type": "string",
+       "enum": [
+        "snapshotUnchanged"
+       ]
+      },
+      "serverTime": {
+       "type": "string"
+      },
+      "lastEventLoopStall": {
+       "$ref": "#/$defs/LastEventLoopStall"
+      },
+      "providerCheckStamps": {
+       "$ref": "#/$defs/ProviderCheckStamps"
+      }
+     },
+     "required": [
+      "version",
+      "type"
      ],
      "additionalProperties": true
     },
@@ -60901,6 +65170,9 @@
            {
             "type": "object",
             "properties": {
+             "mcpStartupFailures": {
+              "$ref": "#/$defs/McpStartupFailures"
+             },
              "instanceId": {
               "type": "string"
              },
@@ -61021,6 +65293,16 @@
               ]
              },
              "supportsTextGeneration": {
+              "anyOf": [
+               {
+                "type": "boolean"
+               },
+               {
+                "type": "null"
+               }
+              ]
+             },
+             "investigatesCheckout": {
               "anyOf": [
                {
                 "type": "boolean"
@@ -61293,6 +65575,12 @@
        "properties": {
         "settings": {
          "$ref": "#/$defs/Settings2"
+        },
+        "telemetry": {
+         "$ref": "#/$defs/Telemetry"
+        },
+        "relayTracingAllowed": {
+         "type": "boolean"
         }
        },
        "required": [
@@ -61334,6 +65622,12 @@
          "items": {
           "type": "string"
          }
+        },
+        "telemetry": {
+         "$ref": "#/$defs/Telemetry"
+        },
+        "relayTracingAllowed": {
+         "type": "boolean"
         }
        },
        "required": [
@@ -61513,40 +65807,7 @@
        "type": "object",
        "properties": {
         "providers": {
-         "type": "array",
-         "items": {
-          "anyOf": [
-           {
-            "type": "object",
-            "properties": {
-             "instanceId": {
-              "type": "string"
-             },
-             "checkedAt": {
-              "type": "string"
-             },
-             "usageLimitsCheckedAt": {
-              "type": "string"
-             },
-             "versionAdvisoryCheckedAt": {
-              "anyOf": [
-               {
-                "type": "string"
-               },
-               {
-                "type": "null"
-               }
-              ]
-             }
-            },
-            "required": [
-             "instanceId"
-            ],
-            "additionalProperties": true
-           },
-           {}
-          ]
-         }
+         "$ref": "#/$defs/ProviderCheckStamps"
         },
         "usageLimitSources": {
          "type": "array",
@@ -62101,6 +66362,21 @@
     }
    ]
   },
+  "SubscribeWorktreeSetupPayload": {
+   "type": "object",
+   "properties": {
+    "threadId": {
+     "type": "string"
+    },
+    "includeProjectCheck": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "threadId"
+   ],
+   "additionalProperties": true
+  },
   "SubscribeWorktreeSetupSuccess": {
    "anyOf": [
     {
@@ -62196,6 +66472,7 @@
          "id": {
           "type": "string",
           "enum": [
+           "check-project",
            "fetch",
            "checkout",
            "submodules",
@@ -62403,7 +66680,7 @@
             },
             "prefix": {
              "type": "string",
-             "description": "Text before the digest, such as 'sha256='. Empty for none."
+             "description": "Text before the digest, e.g. 'sha256='. Empty for none."
             }
            },
            "required": [
@@ -62425,7 +66702,7 @@
            "type": "integer",
            "minimum": 1,
            "maximum": 1440,
-           "description": "Skip requests held offline over this many minutes. Omit to run all."
+           "description": "Skip requests held offline longer than this. Omit to run all."
           },
           {
            "type": "null"
@@ -62490,6 +66767,20 @@
       }
      ]
     },
+    "sendMode": {
+     "anyOf": [
+      {
+       "type": "string",
+       "enum": [
+        "queue",
+        "auto"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "workspaceStrategy": {
      "$ref": "#/$defs/WorkspaceStrategy3"
     },
@@ -62528,6 +66819,16 @@
       "mcp",
       "provider",
       "server"
+     ]
+    },
+    "createdFrom": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/ThreadsEntry"
+      },
+      {
+       "type": "null"
+      }
      ]
     },
     "createdAt": {
@@ -62575,10 +66876,40 @@
       }
      ]
     },
+    "lastRunQueued": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "lastRunInProgress": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "runCount": {
      "type": "integer",
      "minimum": 0,
      "maximum": 9007199254740991
+    },
+    "gateScript": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     },
     "webhook": {
      "anyOf": [
@@ -62678,6 +67009,80 @@
     "_tag",
     "operation",
     "detail"
+   ],
+   "additionalProperties": true
+  },
+  "Telemetry": {
+   "type": "object",
+   "properties": {
+    "effectiveTier": {
+     "type": "string",
+     "enum": [
+      "off",
+      "minimal",
+      "full"
+     ]
+    },
+    "configuredTier": {
+     "type": "string",
+     "enum": [
+      "off",
+      "minimal",
+      "full"
+     ]
+    },
+    "lockedBy": {
+     "type": "string",
+     "enum": [
+      "managed_policy",
+      "environment"
+     ]
+    },
+    "lockDetail": {
+     "type": "string"
+    },
+    "paused": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "effectiveTier",
+    "configuredTier"
+   ],
+   "additionalProperties": true
+  },
+  "TelemetryLockedErrorEncoded": {
+   "type": "object",
+   "properties": {
+    "_tag": {
+     "type": "string",
+     "enum": [
+      "TelemetryLockedError"
+     ]
+    },
+    "lockedBy": {
+     "type": "string",
+     "enum": [
+      "managed_policy",
+      "environment"
+     ]
+    },
+    "lockDetail": {
+     "type": "string"
+    },
+    "effectiveTier": {
+     "type": "string",
+     "enum": [
+      "off",
+      "minimal",
+      "full"
+     ]
+    }
+   },
+   "required": [
+    "_tag",
+    "lockedBy",
+    "effectiveTier"
    ],
    "additionalProperties": true
   },
@@ -64198,6 +68603,9 @@
       ],
       "additionalProperties": true
      }
+    },
+    "scratch": {
+     "type": "boolean"
     }
    },
    "required": [
@@ -64263,9 +68671,57 @@
     "$ref": "#/$defs/ThreadsEntry"
    }
   },
+  "Threads2": {
+   "type": "array",
+   "items": {
+    "$ref": "#/$defs/ThreadsEntry2"
+   }
+  },
   "ThreadsEntry": {
    "type": "object",
    "properties": {
+    "threadId": {
+     "type": "string"
+    },
+    "environmentId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "title": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    }
+   },
+   "required": [
+    "threadId"
+   ],
+   "additionalProperties": true
+  },
+  "ThreadsEntry2": {
+   "type": "object",
+   "properties": {
+    "workActivity": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/WorkActivity"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "createdBy": {
      "type": "string",
      "enum": [
@@ -64423,7 +68879,7 @@
        "additionalProperties": true
       },
       {
-       "$ref": "#/$defs/ForkedFrom"
+       "$ref": "#/$defs/Source8"
       },
       {
        "type": "null"
@@ -64590,6 +69046,26 @@
       }
      ]
     },
+    "latestRunHasAgentComments": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "latestRunQuiet": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "activeRunId": {
      "anyOf": [
       {
@@ -64630,6 +69106,19 @@
      "anyOf": [
       {
        "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "handoffBlocked": {
+     "anyOf": [
+      {
+       "type": "boolean",
+       "enum": [
+        true
+       ]
       },
       {
        "type": "null"
@@ -64956,20 +69445,7 @@
     "group": {
      "anyOf": [
       {
-       "type": "object",
-       "properties": {
-        "id": {
-         "type": "string"
-        },
-        "name": {
-         "type": "string"
-        }
-       },
-       "required": [
-        "id",
-        "name"
-       ],
-       "additionalProperties": true
+       "$ref": "#/$defs/Group"
       },
       {
        "type": "null"
@@ -65226,13 +69702,13 @@
     "icon": {
      "anyOf": [
       {
-       "$ref": "#/$defs/Icon"
-      },
-      {
-       "$ref": "#/$defs/Icon2"
-      },
-      {
        "$ref": "#/$defs/Icon3"
+      },
+      {
+       "$ref": "#/$defs/Icon4"
+      },
+      {
+       "$ref": "#/$defs/Icon5"
       },
       {
        "type": "null"
@@ -67505,6 +71981,16 @@
         }
        ]
       },
+      "headSha": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
       "hasWorkingTreeChanges": {
        "type": "boolean"
       },
@@ -67939,42 +72425,211 @@
    "additionalProperties": true
   },
   "VisibleTurnItems": {
-   "type": "array",
-   "items": {
-    "type": "object",
-    "properties": {
-     "position": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 9007199254740991
-     },
-     "visibility": {
-      "type": "string",
-      "enum": [
-       "local",
-       "inherited",
-       "synthetic"
-      ]
-     },
-     "sourceThreadId": {
-      "type": "string"
-     },
-     "sourceItemId": {
-      "type": "string"
-     },
-     "item": {
-      "$ref": "#/$defs/Item"
+   "anyOf": [
+    {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "position": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       },
+       "visibility": {
+        "type": "string",
+        "enum": [
+         "local",
+         "inherited",
+         "synthetic"
+        ]
+       },
+       "sourceThreadId": {
+        "type": "string"
+       },
+       "sourceItemId": {
+        "type": "string"
+       },
+       "item": {
+        "$ref": "#/$defs/Item"
+       }
+      },
+      "required": [
+       "position",
+       "visibility",
+       "sourceThreadId",
+       "sourceItemId",
+       "item"
+      ],
+      "additionalProperties": true
      }
     },
-    "required": [
-     "position",
-     "visibility",
-     "sourceThreadId",
-     "sourceItemId",
-     "item"
-    ],
-    "additionalProperties": true
-   }
+    {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "position": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+       },
+       "visibility": {
+        "type": "string",
+        "enum": [
+         "local",
+         "inherited",
+         "synthetic"
+        ]
+       },
+       "sourceThreadId": {
+        "type": "string"
+       },
+       "sourceItemId": {
+        "type": "string"
+       },
+       "item": {
+        "$ref": "#/$defs/Item29"
+       }
+      },
+      "required": [
+       "position",
+       "visibility",
+       "sourceThreadId",
+       "sourceItemId",
+       "item"
+      ],
+      "additionalProperties": true
+     }
+    }
+   ]
+  },
+  "WorkActivity": {
+   "type": "object",
+   "properties": {
+    "runId": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "startedAt": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "state": {
+     "type": "string",
+     "enum": [
+      "active",
+      "waiting",
+      "quiet"
+     ]
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "type": "string",
+       "enum": [
+        "command",
+        "background_task",
+        "child_task",
+        "question",
+        "approval"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "evidence": {
+     "anyOf": [
+      {
+       "$ref": "#/$defs/Evidence2"
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "enum": [
+          "stop_unresponsive"
+         ]
+        },
+        "detectedAt": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "kind",
+        "detectedAt"
+       ],
+       "additionalProperties": true
+      },
+      {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "enum": [
+          "command_record",
+          "dependency",
+          "progress",
+          "unknown"
+         ]
+        }
+       },
+       "required": [
+        "kind"
+       ],
+       "additionalProperties": true
+      }
+     ]
+    },
+    "progressSource": {
+     "anyOf": [
+      {
+       "type": "string",
+       "enum": [
+        "thread_update",
+        "command_output",
+        "command_update",
+        "background_task",
+        "child_task",
+        "process_cpu"
+       ]
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "since": {
+     "type": "string"
+    },
+    "lastProgressAt": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "runId",
+    "startedAt",
+    "state",
+    "evidence",
+    "since",
+    "lastProgressAt"
+   ],
+   "additionalProperties": true
   },
   "WorkflowRequestErrorEncoded": {
    "type": "object",
@@ -68038,6 +72693,16 @@
     "issue": {
      "type": "object",
      "properties": {
+      "expectedAccountId": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      },
       "projectId": {
        "type": "string"
       },
@@ -68070,7 +72735,7 @@
      "additionalProperties": true
     },
     "pullRequest": {
-     "$ref": "#/$defs/PullRequestsActivityPayload"
+     "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
     }
    },
    "required": [
@@ -68925,6 +73590,16 @@
       ],
       "additionalProperties": true
      }
+    },
+    "baseBranch": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
     }
    },
    "required": [
@@ -69191,6 +73866,9 @@
      "cwd": {
       "type": "string"
      },
+     "fallbackCwd": {
+      "type": "string"
+     },
      "checkedAt": {
       "type": "string"
      },
@@ -69314,21 +73992,17 @@
     "repositories": {
      "anyOf": [
       {
-       "type": "array",
-       "items": {
-        "type": "object",
-        "properties": {
-         "path": {
-          "type": "string"
-         }
-        },
-        "required": [
-         "path"
-        ],
-        "additionalProperties": true
-       },
-       "maxItems": 128,
-       "description": "Tracked Git folders to give a worktree. Default: all, or none above 8."
+       "$ref": "#/$defs/Repositories"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "discoveredOptional": {
+     "anyOf": [
+      {
+       "type": "boolean"
       },
       {
        "type": "null"
@@ -69786,6 +74460,126 @@
     "$ref": "#/$defs/GuestShareCreateError"
    }
   },
+  "homeWidgets.applyEdits": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/HomeWidgetsApplyEditsPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/HomeWidgetsApplyEditsSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/HomeWidgetsApplyEditsError"
+   }
+  },
+  "homeWidgets.delete": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/HomeWidgetsDeletePayload"
+   },
+   "success": {
+    "$ref": "#/$defs/HomeWidgetsDeletePayload"
+   },
+   "error": {
+    "$ref": "#/$defs/HomeWidgetsApplyEditsError"
+   }
+  },
+  "homeWidgets.subscribe": {
+   "stream": true,
+   "payload": {
+    "$ref": "#/$defs/AgentSessionsScanPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/HomeWidgetsSubscribeSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/HomeWidgetsApplyEditsError"
+   }
+  },
+  "inbox.done": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/InboxDonePayload"
+   },
+   "success": {
+    "$ref": "#/$defs/AgentFeedbackAnswerRequestSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/InboxDoneError"
+   }
+  },
+  "inbox.list": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/InboxListPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/InboxListSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/InboxDoneError"
+   }
+  },
+  "inbox.open": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/InboxOpenPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/InboxOpenSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/InboxDoneError"
+   }
+  },
+  "inbox.outbox": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/InboxOutboxPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/AgentFeedbackAnswerRequestSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/InboxDoneError"
+   }
+  },
+  "inbox.patch": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/InboxPatchPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/InboxPatchSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/InboxDoneError"
+   }
+  },
+  "inbox.repositories": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/AgentSessionsScanPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/InboxRepositoriesSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/InboxDoneError"
+   }
+  },
+  "inbox.watch": {
+   "stream": true,
+   "payload": {
+    "$ref": "#/$defs/InboxListPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/InboxListSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/InboxDoneError"
+   }
+  },
   "issues.candidates": {
    "stream": false,
    "payload": {
@@ -69889,6 +74683,18 @@
    },
    "success": {
     "$ref": "#/$defs/AgentFeedbackAnswerRequestSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/IssuesCandidatesError"
+   }
+  },
+  "issues.summaries": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/IssuesSummariesPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/IssuesSummariesSuccess"
    },
    "error": {
     "$ref": "#/$defs/IssuesCandidatesError"
@@ -70017,7 +74823,7 @@
   "mcpGateway.servers": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/AgentSessionsScanPayload"
+    "$ref": "#/$defs/McpGatewayServersPayload"
    },
    "success": {
     "$ref": "#/$defs/McpGatewayServersSuccess"
@@ -70053,7 +74859,7 @@
   "mcpGateway.signOut": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/McpGatewaySignInStartPayload"
+    "$ref": "#/$defs/McpGatewaySignOutPayload"
    },
    "success": {
     "$ref": "#/$defs/AgentFeedbackAnswerRequestSuccess"
@@ -70302,6 +75108,18 @@
     "$ref": "#/$defs/OrchestrationSearchThreadError"
    }
   },
+  "orchestration.stopCommand": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/OrchestrationStopCommandPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/AgentFeedbackAnswerRequestSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/OrchestrationStopCommandError"
+   }
+  },
   "orchestration.stopWorkflow": {
    "stream": false,
    "payload": {
@@ -70317,7 +75135,7 @@
   "orchestration.subscribeCommandOutput": {
    "stream": true,
    "payload": {
-    "$ref": "#/$defs/OrchestrationSubscribeCommandOutputPayload"
+    "$ref": "#/$defs/OrchestrationStopCommandPayload"
    },
    "success": {
     "$ref": "#/$defs/OrchestrationSubscribeCommandOutputSuccess"
@@ -70986,10 +75804,22 @@
     "$ref": "#/$defs/PullRequestsActivityError"
    }
   },
+  "pullRequests.artifacts": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/PullRequestsArtifactsPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/PullRequestsArtifactsSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/PullRequestsActivityError"
+   }
+  },
   "pullRequests.changeBreakdown": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsChangeBreakdownSuccess"
@@ -71001,7 +75831,7 @@
   "pullRequests.checks": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsChecksSuccess"
@@ -71025,7 +75855,7 @@
   "pullRequests.detail": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsDetailSuccess"
@@ -71049,7 +75879,7 @@
   "pullRequests.filesViewed": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsFilesViewedSuccess"
@@ -71073,7 +75903,7 @@
   "pullRequests.generateReviewGuide": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsGenerateReviewGuideSuccess"
@@ -71097,7 +75927,7 @@
   "pullRequests.labelCandidates": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsLabelCandidatesSuccess"
@@ -71109,7 +75939,7 @@
   "pullRequests.linkedThreads": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsLinkedThreadsSuccess"
@@ -71145,7 +75975,7 @@
   "pullRequests.preview": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsPreviewSuccess"
@@ -71205,7 +76035,7 @@
   "pullRequests.reviewGuide": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsGenerateReviewGuideSuccess"
@@ -71217,7 +76047,7 @@
   "pullRequests.routing": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsRoutingSuccess"
@@ -71301,7 +76131,7 @@
   "pullRequests.stack": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/PullRequestsStackSuccess"
@@ -71349,7 +76179,7 @@
   "pullRequests.summary": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/PullRequestsActivityPayload"
+    "$ref": "#/$defs/PullRequestsChangeBreakdownPayload"
    },
    "success": {
     "$ref": "#/$defs/Shape9"
@@ -71445,7 +76275,7 @@
   "sandboxes.delete": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/SandboxesDeletePayload"
+    "$ref": "#/$defs/HomeWidgetsDeletePayload"
    },
    "success": {
     "$ref": "#/$defs/SandboxesCreateSuccess"
@@ -71490,6 +76320,18 @@
     "$ref": "#/$defs/SandboxesCreateError"
    }
   },
+  "sandboxes.serviceStatus": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/AgentSessionsScanPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/SandboxesServiceStatusSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/EnvironmentAuthorizationErrorEncoded"
+   }
+  },
   "sandboxes.startConversation": {
    "stream": false,
    "payload": {
@@ -71505,10 +76347,10 @@
   "scheduledTasks.delete": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/SandboxesDeletePayload"
+    "$ref": "#/$defs/HomeWidgetsDeletePayload"
    },
    "success": {
-    "$ref": "#/$defs/SandboxesDeletePayload"
+    "$ref": "#/$defs/HomeWidgetsDeletePayload"
    },
    "error": {
     "$ref": "#/$defs/ScheduledTasksDeleteError"
@@ -71541,7 +76383,7 @@
   "scheduledTasks.rotateWebhookToken": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/SandboxesDeletePayload"
+    "$ref": "#/$defs/HomeWidgetsDeletePayload"
    },
    "success": {
     "$ref": "#/$defs/ScheduledTasksRotateWebhookTokenSuccess"
@@ -71553,7 +76395,7 @@
   "scheduledTasks.runNow": {
    "stream": false,
    "payload": {
-    "$ref": "#/$defs/SandboxesDeletePayload"
+    "$ref": "#/$defs/HomeWidgetsDeletePayload"
    },
    "success": {
     "$ref": "#/$defs/ScheduledTasksRotateWebhookTokenSuccess"
@@ -71586,6 +76428,18 @@
     "$ref": "#/$defs/ScheduledTasksDeleteError"
    }
   },
+  "scheduledTasks.subscribeClock": {
+   "stream": true,
+   "payload": {
+    "$ref": "#/$defs/AgentSessionsScanPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/ScheduledTasksSubscribeClockSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/EnvironmentAuthorizationErrorEncoded"
+   }
+  },
   "scheduledTasks.upsert": {
    "stream": false,
    "payload": {
@@ -71605,6 +76459,18 @@
    },
    "success": {
     "$ref": "#/$defs/AgentFeedbackAnswerRequestSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/SecretsAnswerRequestError"
+   }
+  },
+  "secrets.storePasted": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/SecretsStorePastedPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/SecretsStorePastedSuccess"
    },
    "error": {
     "$ref": "#/$defs/SecretsAnswerRequestError"
@@ -72030,6 +76896,18 @@
     "$ref": "#/$defs/EnvironmentAuthorizationErrorEncoded"
    }
   },
+  "server.reportClientError": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/ServerReportClientErrorPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/ServerReportClientErrorSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/EnvironmentAuthorizationErrorEncoded"
+   }
+  },
   "server.retryResourceTelemetry": {
    "stream": false,
    "payload": {
@@ -72088,6 +76966,18 @@
    },
    "error": {
     "$ref": "#/$defs/ServerDeleteAcpRegistrySessionError"
+   }
+  },
+  "server.setTelemetryTier": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/ServerSetTelemetryTierPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/Telemetry"
+   },
+   "error": {
+    "$ref": "#/$defs/ServerSetTelemetryTierError"
    }
   },
   "server.signalProcess": {
@@ -72222,6 +77112,18 @@
     "$ref": "#/$defs/ProjectCloneRetryError"
    }
   },
+  "sourceControl.publishHost": {
+   "stream": false,
+   "payload": {
+    "$ref": "#/$defs/SourceControlPublishHostPayload"
+   },
+   "success": {
+    "$ref": "#/$defs/SourceControlPublishHostSuccess"
+   },
+   "error": {
+    "$ref": "#/$defs/ProjectCloneRetryError"
+   }
+  },
   "sourceControl.publishRepository": {
    "stream": false,
    "payload": {
@@ -72276,7 +77178,7 @@
     "$ref": "#/$defs/SourceControlAppAccessPayload"
    },
    "success": {
-    "$ref": "#/$defs/SourceControlStarSuccess"
+    "$ref": "#/$defs/ServerReportClientErrorSuccess"
    },
    "error": {
     "$ref": "#/$defs/EnvironmentAuthorizationErrorEncoded"
@@ -72288,7 +77190,7 @@
     "$ref": "#/$defs/SourceControlAppAccessPayload"
    },
    "success": {
-    "$ref": "#/$defs/SourceControlStarSuccess"
+    "$ref": "#/$defs/ServerReportClientErrorSuccess"
    },
    "error": {
     "$ref": "#/$defs/EnvironmentAuthorizationErrorEncoded"
@@ -72441,7 +77343,7 @@
   "subscribeWorktreeSetup": {
    "stream": true,
    "payload": {
-    "$ref": "#/$defs/GuestShareCreatePayload"
+    "$ref": "#/$defs/SubscribeWorktreeSetupPayload"
    },
    "success": {
     "$ref": "#/$defs/SubscribeWorktreeSetupSuccess"

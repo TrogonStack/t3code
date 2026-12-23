@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- standalone CI script that signs one file and prints the result.
 // Signs the GPUI release payload with the CI update key. The private key never enters the app or
 // the release; the packaged app carries only the derived P-256 public key.
 

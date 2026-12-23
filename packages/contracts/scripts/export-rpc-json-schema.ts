@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - a codegen script that reads and writes one file.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- a codegen script that reads and writes one file.
 // Writes schema/rpc.schema.json: every WsRpcGroup method's payload, success and error schema as
 // one JSON Schema document with shared $defs, for clients that are not TypeScript (the GPUI
 // desktop generates its Rust wire types from it). It describes the encoded (wire) side.

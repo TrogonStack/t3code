@@ -212,7 +212,7 @@ fn reset_info(app: &App, resets_at: Option<i64>, credits: i64, now: i64) -> Div 
                     13.,
                     false,
                     p.text,
-                    include_bytes!("../../../mobile-nitro/src/ui/icons/android/ticket.svg"),
+                    include_bytes!("../../resources/icons/ticket.svg"),
                 ))
                 .child(text(credits.to_string(), 13., 17.).font_weight(crate::MEDIUM))
         })

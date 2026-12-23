@@ -22,6 +22,7 @@ import {
   AuthTerminalReadScope,
   AuthTerminalOperateScope,
   CommandId,
+  mcpClientScopes,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
@@ -34,6 +35,7 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as RpcTest from "effect/rpc/RpcTest";
 
+import { projectCommandsForScopes } from "../ws.ts";
 import {
   RPC_REQUIRED_SCOPES,
   requiredScopeForRpcMethod,
@@ -49,6 +51,20 @@ describe("RPC authorization scopes", () => {
   });
   it("declares exactly one scope for every RPC in the server group", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
+  });
+
+  it("keeps the account-wide inbox and its Done action out of read-only sessions", () => {
+    for (const method of [
+      WS_METHODS.inboxPatch,
+      WS_METHODS.inboxOpen,
+      WS_METHODS.inboxList,
+      WS_METHODS.inboxDone,
+      WS_METHODS.inboxWatch,
+      WS_METHODS.inboxOutbox,
+      WS_METHODS.inboxRepositories,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthSourceControlWriteScope);
+    }
   });
 
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
@@ -93,6 +109,34 @@ describe("RPC authorization scopes", () => {
 
   it("still lets readers load settings the way installed Swift clients ask", () => {
     expect(requiredScopeForRpcMethod("server.getSettings")).toBe(AuthOrchestrationReadScope);
+  });
+
+  it("permits project layout commands only for sessions that may operate threads or terminals", () => {
+    expect(projectCommandsForScopes([AuthSourceControlWriteScope])).toBe("request-not-permitted");
+    expect(
+      projectCommandsForScopes([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]),
+    ).toBe("permitted");
+    expect(projectCommandsForScopes([AuthSourceControlWriteScope, AuthTerminalOperateScope])).toBe(
+      "permitted",
+    );
+  });
+
+  it("requires terminal operate scope to approve layout commands, excluding broad agent sessions", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.workspaceApproveLayoutCommands)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(mcpClientScopes("full-access")).not.toContain(AuthTerminalOperateScope);
+  });
+
+  it("lets readers inspect workflow runs while keeping steering behind operate scope", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.workflowsGet)).toBe(AuthOrchestrationReadScope);
+    for (const method of [
+      WS_METHODS.workflowsAnswer,
+      WS_METHODS.workflowsResume,
+      WS_METHODS.workflowsCancel,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
   });
 });
 
@@ -466,6 +510,11 @@ describe("settings mutation authorization", () => {
       expect(handled).toBe(2);
       expect(
         yield* client[WS_METHODS.serverUpdateSettings]({
+          patch: { removeProjectMcpServer: { projectId: ProjectId.make("project"), name: "docs" } },
+        }).pipe(Effect.flip),
+      ).toMatchObject({ requiredPermission: AuthSettingsWriteScope });
+      expect(
+        yield* client[WS_METHODS.serverUpdateSettings]({
           patch: { defaultRuntimeMode: "full-access" },
           providerInstanceMutation,
         }).pipe(Effect.flip),
@@ -500,8 +549,20 @@ describe("settings mutation authorization", () => {
         );
         expect(
           yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: { autoUpdateProviders: true },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
             patch: {},
             providerInstanceMutation,
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: {
+              removeProjectMcpServer: { projectId: ProjectId.make("project"), name: "docs" },
+            },
           }).pipe(Effect.flip),
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
         expect(
@@ -706,6 +767,49 @@ it.effect("answering a secret request with a reference needs provider management
         Effect.flip,
       ),
     ).toMatchObject({ requiredPermission: AuthOrchestrationOperateScope });
+  }),
+);
+
+it.effect("storing a pasted secret from a reference needs provider management", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (
+          tag,
+        ): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof WS_METHODS.secretsStorePasted> =>
+          tag !== WS_METHODS.secretsStorePasted,
+      ),
+    );
+    const handled: string[] = [];
+    const handler = group.toLayerHandler(WS_METHODS.secretsStorePasted, (input) =>
+      Effect.sync(() => {
+        handled.push("reference" in input ? "reference" : "value");
+        return { file: "/secrets/files/0" };
+      }),
+    );
+    const clientWith = (...scopes: Parameters<typeof RpcAuthorization.layer>[0]) =>
+      RpcTest.makeClient(group).pipe(
+        Effect.provide(Layer.merge(handler, RpcAuthorization.layer(scopes))),
+      );
+    const threadId = ThreadId.make("thread");
+    const reference = {
+      threadId,
+      reference: {
+        provider: SecretProviderId.make("personal"),
+        reference: "op://Private/OpenAI/credential",
+      },
+    };
+
+    const operate = yield* clientWith(AuthOrchestrationOperateScope);
+    expect(
+      yield* operate[WS_METHODS.secretsStorePasted](reference).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+    yield* operate[WS_METHODS.secretsStorePasted]({ threadId, value: "typed-value" });
+    expect(handled).toEqual(["value"]);
+
+    const manage = yield* clientWith(AuthOrchestrationOperateScope, AuthProvidersManageScope);
+    yield* manage[WS_METHODS.secretsStorePasted](reference);
+    expect(handled).toEqual(["value", "reference"]);
   }),
 );
 
@@ -965,6 +1069,7 @@ it.effect("separates sandbox reading, lifecycle management, and guest execution 
   Effect.gen(function* () {
     const tags = [
       WS_METHODS.sandboxesList,
+      WS_METHODS.sandboxesServiceStatus,
       WS_METHODS.sandboxesListConversations,
       WS_METHODS.sandboxesCreate,
       WS_METHODS.sandboxesDelete,
@@ -994,6 +1099,11 @@ it.effect("separates sandbox reading, lifecycle management, and guest execution 
           handled.push("list");
           return { configured: true, resources: [] };
         }),
+      [WS_METHODS.sandboxesServiceStatus]: () =>
+        Effect.sync(() => {
+          handled.push("status");
+          return { broker: null, inventory: null, profiles: [], issues: [] };
+        }),
       [WS_METHODS.sandboxesListConversations]: () =>
         Effect.sync(() => {
           handled.push("conversations");
@@ -1021,6 +1131,7 @@ it.effect("separates sandbox reading, lifecycle management, and guest execution 
       );
     const reader = yield* makeClient([AuthOrchestrationReadScope]);
     yield* reader[WS_METHODS.sandboxesList]({});
+    yield* reader[WS_METHODS.sandboxesServiceStatus]({});
     yield* reader[WS_METHODS.sandboxesListConversations]({ id: sandbox.id, limit: 20 });
     expect(
       yield* reader[WS_METHODS.sandboxesCreate]({
@@ -1036,7 +1147,7 @@ it.effect("separates sandbox reading, lifecycle management, and guest execution 
         Effect.flip,
       ),
     ).toMatchObject({ requiredPermission: AuthTerminalOperateScope });
-    expect(handled).toEqual(["list", "conversations"]);
+    expect(handled).toEqual(["list", "status", "conversations"]);
     const operator = yield* makeClient([AuthOrchestrationOperateScope]);
     yield* operator[WS_METHODS.sandboxesCreate]({
       requestId: CommandId.make("create"),
@@ -1049,6 +1160,9 @@ it.effect("separates sandbox reading, lifecycle management, and guest execution 
       ),
     ).toMatchObject({ requiredPermission: AuthTerminalOperateScope });
     const executor = yield* makeClient([AuthTerminalOperateScope]);
+    expect(yield* executor[WS_METHODS.sandboxesServiceStatus]({}).pipe(Effect.flip)).toMatchObject({
+      requiredPermission: AuthOrchestrationReadScope,
+    });
     yield* executor[WS_METHODS.sandboxesExec]({ id: sandbox.id, command: "true" });
     expect(yield* executor[WS_METHODS.sandboxesList]({}).pipe(Effect.flip)).toMatchObject({
       requiredPermission: AuthOrchestrationReadScope,
@@ -1056,7 +1170,7 @@ it.effect("separates sandbox reading, lifecycle management, and guest execution 
     expect(
       yield* executor[WS_METHODS.sandboxesListConversations]({ id: sandbox.id }).pipe(Effect.flip),
     ).toMatchObject({ requiredPermission: AuthOrchestrationReadScope });
-    expect(handled).toEqual(["list", "conversations", "create", "delete", "exec"]);
+    expect(handled).toEqual(["list", "status", "conversations", "create", "delete", "exec"]);
   }),
 );
 

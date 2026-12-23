@@ -1,8 +1,8 @@
-import { MessageId, ProviderDriverKind, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProviderDriverKind, ThreadId, TurnItemId } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import { assert, it } from "vite-plus/test";
-import { makeAssistantStreamingFilter } from "./assistantStreaming.ts";
+import { hasAgentReviewComment, makeAssistantStreamingFilter } from "./assistantStreaming.ts";
 
 type Step =
   // A snapshot at `at` ms, and the text it delivers at once (null when held back).
@@ -32,13 +32,69 @@ const snapshot = (id: string, text: string, streaming: boolean) =>
       createdAt,
       updatedAt: createdAt,
     },
-  }) satisfies ProviderAdapter.ProviderAdapterV2Event;
-const shown = (event: ProviderAdapter.ProviderAdapterV2Event | null) =>
-  event?.type === "message.updated" ? event.message.text : null;
+  }) satisfies ProviderAdapter.ProviderAdapterEvent;
+it("only flags completed agent file comments outside code examples", () => {
+  const annotation =
+    '::code-comment{title="Missing guard" body="Check the value" file="src/app.ts" start=12}';
+  const message = snapshot("review", annotation, false);
+  assert.isTrue(hasAgentReviewComment(message));
+  assert.isTrue(
+    hasAgentReviewComment(snapshot("review", "- [P1] Check the value in src/app.ts:12", false)),
+  );
+  assert.isFalse(hasAgentReviewComment(snapshot("review", annotation, true)));
+  assert.isFalse(hasAgentReviewComment(snapshot("sample", "~~~\n" + annotation + "\n~~~", false)));
+  assert.isFalse(
+    hasAgentReviewComment({ ...message, message: { ...message.message, role: "user" } }),
+  );
+});
+
+it.each([
+  ["- ```text\n  - [P1] Example in src/app.ts:12\n  ```", false],
+  ["1. - ~~~text\n     [P2] Example in src/app.ts:12\n     ~~~", false],
+  ["- ```text\n  Example\n  ```\n- [P1] Fix src/app.ts:12", true],
+  ["- ```text\n  Example\n- [P1] Fix src/app.ts:12", true],
+  ["**[P1]** Fix src/app.ts:12", true],
+  ["**[P1] Fix src/app.ts:12**", true],
+  ["**[P1]** Fix the issue", false],
+])("recognizes file findings outside fenced examples in %j", (text, expected) => {
+  assert.equal(hasAgentReviewComment(snapshot("review", text, false)), expected);
+});
+
+const reasoning = (id: string, text: string, streaming: boolean) =>
+  ({
+    type: "turn_item.updated",
+    driver: ProviderDriverKind.make("codex"),
+    turnItem: {
+      id: TurnItemId.make(id),
+      threadId: ThreadId.make("thread"),
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: streaming ? "running" : "completed",
+      title: null,
+      startedAt: createdAt,
+      completedAt: null,
+      updatedAt: createdAt,
+      type: "reasoning",
+      text,
+      streaming,
+    },
+  }) satisfies ProviderAdapter.ProviderAdapterEvent;
+const shown = (event: ProviderAdapter.ProviderAdapterEvent | null) =>
+  event?.type === "message.updated"
+    ? event.message.text
+    : event?.type === "turn_item.updated" && event.turnItem.type === "reasoning"
+      ? event.turnItem.text
+      : null;
 
 const paragraphCases: ReadonlyArray<{
   readonly name: string;
   readonly mode?: "turn";
+  readonly reasoning?: true;
   readonly steps: ReadonlyArray<Step>;
 }> = [
   {
@@ -180,23 +236,38 @@ const paragraphCases: ReadonlyArray<{
     ],
   },
   {
+    name: "reasoning that keeps growing without a boundary",
+    reasoning: true,
+    steps: [
+      { at: 0, text: "Checking", shows: null },
+      { at: 500, text: "Checking the diff", shows: null },
+      { idle: 800, shows: ["Checking the diff"] },
+      { at: 900, text: "Checking the diff again", shows: null },
+      { dueAt: 1_700 },
+    ],
+  },
+  {
     name: "turn mode",
     mode: "turn",
     steps: [{ at: 0, text: "A\n\nB", shows: null }, { dueAt: null }],
   },
 ];
-it.each(paragraphCases)("paragraph streaming holds and idle-delivers $name", ({ mode, steps }) => {
-  const filter = makeAssistantStreamingFilter(mode ?? "paragraph", 800);
-  for (const step of steps) {
-    if ("dueAt" in step) assert.equal(filter.nextIdleFlushAt(), step.dueAt);
-    else if ("idle" in step)
-      assert.deepEqual(filter.takeIdleFlushes(step.idle).map(shown), [...step.shows]);
-    else if ("final" in step)
-      assert.equal(shown(filter.filter(snapshot("m", step.final, false), step.at)), step.final);
-    else
-      assert.equal(
-        shown(filter.filter(snapshot("id" in step ? step.id : "m", step.text, true), step.at)),
-        step.shows,
-      );
-  }
-});
+it.each(paragraphCases)(
+  "paragraph streaming holds and idle-delivers $name",
+  ({ mode, reasoning: isReasoning, steps }) => {
+    const filter = makeAssistantStreamingFilter(mode ?? "paragraph", 800);
+    const item = isReasoning ? reasoning : snapshot;
+    for (const step of steps) {
+      if ("dueAt" in step) assert.equal(filter.nextIdleFlushAt(), step.dueAt);
+      else if ("idle" in step)
+        assert.deepEqual(filter.takeIdleFlushes(step.idle).map(shown), [...step.shows]);
+      else if ("final" in step)
+        assert.equal(shown(filter.filter(item("m", step.final, false), step.at)), step.final);
+      else
+        assert.equal(
+          shown(filter.filter(item("id" in step ? step.id : "m", step.text, true), step.at)),
+          step.shows,
+        );
+    }
+  },
+);

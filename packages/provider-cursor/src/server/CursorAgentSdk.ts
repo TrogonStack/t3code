@@ -5,6 +5,7 @@ import type {
   Run,
   RunRecord,
   RunResult,
+  SDKModel,
   SDKUserMessage,
   SendOptions,
   SteerAckOutcome,
@@ -19,11 +20,11 @@ import {
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import * as CursorSdk from "./CursorSdk.ts";
@@ -111,14 +112,22 @@ export interface CursorAgentSdkOpenInput {
   readonly operation: "create" | "resume";
   readonly agentId?: string;
   readonly storeCwd?: string;
-  readonly options: AgentOptions;
+  // Credential callbacks cannot cross the worker boundary.
+  readonly options: Omit<AgentOptions, "apiKey"> & { readonly apiKey?: string };
+  readonly localModelCatalog?: ReadonlyArray<SDKModel>;
   readonly threadId: ThreadId;
   readonly providerSessionId: OrchestrationV2ProviderSession["id"];
 }
 
+export interface CursorAgentSdkPrewarmInput {
+  readonly options: CursorAgentSdkOpenInput["options"];
+}
+
 export interface CursorAgentSdkSendInput<Error> {
   readonly message: string | SDKUserMessage;
-  readonly options?: Omit<SendOptions, "onDelta">;
+  readonly options?: Omit<SendOptions, "onDelta" | "signal">;
+  readonly startSignal?: AbortSignal;
+  readonly localModelCatalog?: ReadonlyArray<SDKModel>;
   readonly onDelta?: (update: InteractionUpdate) => Effect.Effect<void, Error>;
   /** Runs `agent.summarize()` instead, which takes no message or options. */
   readonly summarize?: boolean;
@@ -220,6 +229,10 @@ export class CursorAgentSdkRunner extends Context.Service<
     readonly textGenerate?: (
       input: CursorAgentSdkTextGenerateInput,
     ) => Effect.Effect<RunResult, CursorAgentSdkRunnerError>;
+    /** Best-effort workspace prewarm held for the caller's Scope so the first send hits L4 cache. */
+    readonly prewarmWorkspace?: (
+      input: CursorAgentSdkPrewarmInput,
+    ) => Effect.Effect<void, never, Scope.Scope>;
   }
 >()("@t3tools/provider-cursor/server/CursorAgentSdk/CursorAgentSdkRunner") {}
 
@@ -532,8 +545,7 @@ function listeningForStartupPhases<A>(listener: (phase: string) => void, start: 
   return startupPhaseListener.run(listener, start);
 }
 
-// The SDK kills an agent's background shells when its run ends and reports their exit to no one.
-// The @cursor/sdk patch offers each new one to this hook; true keeps it past the run.
+// The SDK keeps shells alive between turns but only the patch exposes their handles to T3.
 const BACKGROUND_SHELL_HOOK = Symbol.for("@cursor/sdk.backgroundShell");
 const backgroundShellListeners = new Map<string, (event: CursorBackgroundShellEvent) => void>();
 
@@ -545,7 +557,7 @@ function listenForBackgroundShells(
   hooks[BACKGROUND_SHELL_HOOK] ??= ({ conversationId, command, shell }: CursorBackgroundShell) => {
     const notify =
       typeof conversationId === "string" ? backgroundShellListeners.get(conversationId) : undefined;
-    if (notify === undefined) return false;
+    if (notify === undefined) return;
     const ref = {
       id: String(shell.id),
       pid: typeof shell.pid === "number" ? shell.pid : undefined,
@@ -561,13 +573,54 @@ function listenForBackgroundShells(
         outputPath: typeof completion.outputPath === "string" ? completion.outputPath : undefined,
       }),
     );
-    return true;
   };
   backgroundShellListeners.set(agentId, listener);
 }
 
+const localCwd = (options: AgentOptions): string | undefined =>
+  typeof options.local?.cwd === "string" ? options.local.cwd : options.local?.cwd?.[0];
+
+const LOCAL_MODEL_CATALOG_ENV = "CURSOR_SDK_LOCAL_MODEL_CATALOG_JSON";
+
+/**
+ * Feeds T3's model catalog to `@cursor/sdk` via its process-wide env so opens and sends skip
+ * `GET /v1/models`. Shared across Cursor instances in one worker, so the shortcut turns off once a
+ * second API key appears and never touches a user-set env override.
+ */
+export function makeLocalModelCatalogEnvSync() {
+  let managed = false;
+  let catalogApiKey: string | undefined;
+  let sharedByAccounts = false;
+  return (
+    catalog: ReadonlyArray<SDKModel> | undefined,
+    options: { readonly apiKey?: string; readonly model?: AgentOptions["model"] },
+  ): void => {
+    if (!managed && (process.env[LOCAL_MODEL_CATALOG_ENV]?.trim() ?? "") !== "") return;
+    if (catalogApiKey === undefined) catalogApiKey = options.apiKey;
+    else if (options.apiKey !== catalogApiKey) sharedByAccounts = true;
+
+    const modelId = options.model?.id;
+    if (
+      !sharedByAccounts &&
+      catalog !== undefined &&
+      catalog.length > 0 &&
+      (modelId === undefined ||
+        catalog.some((entry) => entry.id === modelId || entry.aliases?.includes(modelId)))
+    ) {
+      process.env[LOCAL_MODEL_CATALOG_ENV] = JSON.stringify(catalog);
+      managed = true;
+      return;
+    }
+    if (managed) {
+      delete process.env[LOCAL_MODEL_CATALOG_ENV];
+      managed = false;
+    }
+  };
+}
+
 export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(function* (
   protocolLoggerFor: (input: CursorAgentSdkOpenInput) => CursorAgentSdkProtocolLogger | undefined,
+  syncLocalModelCatalogEnv = makeLocalModelCatalogEnvSync(),
 ) {
   const sdk = yield* CursorSdk.CursorSdk;
 
@@ -676,10 +729,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
       });
 
       // Cursor uses cwd for both execution and store lookup; a moved thread keeps its original store.
-      const cwd =
-        typeof input.options.local?.cwd === "string"
-          ? input.options.local.cwd
-          : input.options.local?.cwd?.[0];
+      const cwd = localCwd(input.options);
       const storeCwd = input.storeCwd;
       const storeWorkspace =
         input.operation === "resume" && storeCwd !== undefined ? storeCwd : cwd;
@@ -724,12 +774,14 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
               })
             : undefined;
         const openedAgent = yield* Effect.tryPromise({
-          try: () =>
-            input.operation === "create"
+          try: () => {
+            syncLocalModelCatalogEnv(input.localModelCatalog, input.options);
+            return input.operation === "create"
               ? Agent.create(effectiveOptions)
               : resolvedStorePlatform === undefined
                 ? Agent.resume(input.agentId!, effectiveOptions)
-                : resolvedStorePlatform.resumeAgent(input.agentId!, effectiveOptions),
+                : resolvedStorePlatform.resumeAgent(input.agentId!, effectiveOptions);
+          },
           catch: (cause) => runnerError(cause, `agent.${input.operation}`),
         });
         yield* log({
@@ -741,7 +793,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           },
         });
         return { storePlatform: resolvedStorePlatform, agent: openedAgent };
-      }).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? disposeOwnedStore : Effect.void)));
+      }).pipe(Effect.onError(() => disposeOwnedStore));
       let shellListener: ((event: CursorBackgroundShellEvent) => void) | undefined;
 
       const runOptions = {
@@ -814,10 +866,18 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
             return callbackChain;
           };
 
-          const startSdkRun = () => {
+          const startSdkRun = (signal: AbortSignal) => {
+            const sendModel = sendInput.options?.model ?? input.options.model;
+            syncLocalModelCatalogEnv(sendInput.localModelCatalog, {
+              ...(input.options.apiKey === undefined ? {} : { apiKey: input.options.apiKey }),
+              ...(sendModel === undefined ? {} : { model: sendModel }),
+            });
             if (sendInput.summarize === true) return agent.summarize();
             const options: SendOptions = {
               ...sendInput.options,
+              signal: sendInput.startSignal
+                ? AbortSignal.any([signal, sendInput.startSignal])
+                : signal,
               onDelta: async ({ update }) => {
                 if (!callbacksReady) {
                   pendingUpdates.push(update);
@@ -835,12 +895,15 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           const onStartupPhase = sendInput.onStartupPhase;
           const startRun = () =>
             Effect.tryPromise({
-              try: () =>
+              try: (signal) =>
                 onStartupPhase === undefined
-                  ? startSdkRun()
-                  : listeningForStartupPhases((phase) => {
-                      void Effect.runPromiseWith(context)(onStartupPhase(phase));
-                    }, startSdkRun),
+                  ? startSdkRun(signal)
+                  : listeningForStartupPhases(
+                      (phase) => {
+                        void Effect.runPromiseWith(context)(onStartupPhase(phase));
+                      },
+                      () => startSdkRun(signal),
+                    ),
               catch: (cause) =>
                 runnerError(cause, sendInput.resume === true ? "run.resume" : "run.start"),
             });
@@ -1140,6 +1203,38 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           Effect.ensuring(disposeOwnedStore),
         ),
       } satisfies CursorAgentSdkSession;
+    }),
+    prewarmWorkspace: Effect.fn("CursorAgentSdkRunner.prewarmWorkspace")(function* (input) {
+      if (input.options.local?.sandboxOptions?.enabled === false) {
+        yield* primeCursorSandboxSupport(input.options);
+      }
+      let release: (() => Promise<void>) | undefined;
+      let closed = false;
+      yield* Effect.addFinalizer(() =>
+        Effect.suspend(() => {
+          closed = true;
+          const fn = release;
+          release = undefined;
+          return fn === undefined
+            ? Effect.void
+            : Effect.tryPromise({ try: () => fn(), catch: () => undefined }).pipe(Effect.ignore);
+        }),
+      );
+      yield* Effect.tryPromise({
+        try: async () => {
+          const cwd = localCwd(input.options);
+          const platform = await sdk
+            .load()
+            .createAgentPlatform(cwd === undefined ? {} : { workspaceRef: cwd });
+          const handle = await platform.prewarmLocalWorkspace(input.options);
+          if (closed) {
+            await handle();
+            return;
+          }
+          release = handle;
+        },
+        catch: (cause) => runnerError(cause, "prewarmLocalWorkspace"),
+      }).pipe(Effect.ignore);
     }),
     assertComplete: Effect.void,
   });

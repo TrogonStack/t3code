@@ -13,6 +13,12 @@ macro_rules! glyph {
     };
 }
 
+macro_rules! symbol {
+    ($fallback:literal) => {
+        include_bytes!(concat!("../../../resources/icons/", $fallback, ".svg"))
+    };
+}
+
 const ITEM_GAP: f32 = 7.;
 const LABEL_GAP: f32 = 3.5;
 
@@ -227,7 +233,7 @@ impl<'a> ThreadCard<'a> {
         }
         let color = project_color(name, icon["color"].as_str());
         if icon["kind"] == "lucide" && icon["name"] == "message-square-dashed" {
-            return icons::symbol("text.bubble", size, false, color, glyph!("android/message"));
+            return icons::symbol("text.bubble", size, false, color, symbol!("message"));
         }
         if icon.is_null()
             && let Some(image) = self
@@ -245,7 +251,7 @@ impl<'a> ThreadCard<'a> {
                 size,
                 false,
                 self.colors.tertiary,
-                glyph!("android/folder"),
+                symbol!("folder"),
             );
         }
         let mark = icon["text"]
@@ -360,45 +366,41 @@ impl<'a> ThreadCard<'a> {
         let (symbol, fallback, tint): (&str, &'static [u8], u32) = match state {
             "Approval" => (
                 "exclamationmark.shield",
-                glyph!("android/shield-question"),
+                symbol!("shield-question"),
                 p.warning,
             ),
             "Input" => (
                 "questionmark.bubble",
-                glyph!("android/message-circle-question"),
+                symbol!("message-circle-question"),
                 self.adaptive(0x4f39f6, 0xa3b3ff),
             ),
             "Request" => (
                 "person.crop.circle",
-                glyph!("android/user-circle"),
+                symbol!("user-circle"),
                 self.adaptive(0xc800de, 0xf4a8ff),
             ),
             "Setting up" | "Working" | "Goal" => (
                 "circle.dashed",
-                glyph!("android/circle-dashed"),
+                symbol!("circle-dashed"),
                 self.adaptive(0x0084d1, 0x00bcff),
             ),
-            "Waiting" => (
-                "circle.dashed.inset.filled",
-                glyph!("android/circle-dot"),
-                p.muted,
-            ),
+            "Waiting" => ("circle.dashed.inset.filled", symbol!("circle-dot"), p.muted),
             "Failed" | "Limited" => (
                 "exclamationmark.circle",
-                glyph!("android/alert-circle"),
+                symbol!("alert-circle"),
                 if state == "Failed" {
                     p.danger
                 } else {
                     p.warning
                 },
             ),
-            "Woke" => ("alarm", glyph!("android/alarm"), p.warning),
+            "Woke" => ("alarm", symbol!("alarm"), p.warning),
             "Done" => (
                 "checkmark.circle",
-                glyph!("android/circle-check"),
+                symbol!("circle-check"),
                 self.adaptive(0x007a55, 0x5ee9b5),
             ),
-            _ => ("wifi.slash", glyph!("android/wifi-off"), p.muted),
+            _ => ("wifi.slash", symbol!("wifi-off"), p.muted),
         };
         let started = match state {
             "Setting up" | "Working" | "Goal" => self.thread.working_since_ms,
@@ -425,7 +427,7 @@ impl<'a> ThreadCard<'a> {
             Unknown | Draft => self.colors.muted,
         };
         let glyph: &'static [u8] = match pr.state {
-            _ if pr.stack => glyph!("android/stack2"),
+            _ if pr.stack => symbol!("stack2"),
             Merged => glyph!("tabler-git-merge"),
             Closed => glyph!("tabler-git-pull-request-closed"),
             Draft => glyph!("tabler-git-pull-request-draft"),
@@ -492,7 +494,7 @@ impl<'a> ThreadCard<'a> {
                 self.label_size,
                 false,
                 self.colors.tertiary,
-                glyph!("android/message"),
+                symbol!("message"),
             ))
             .child(label)
     }
@@ -547,13 +549,7 @@ impl<'a> ThreadCard<'a> {
                 row()
                     .gap(px(LABEL_GAP))
                     .when(wake.is_some(), |d| {
-                        d.child(icons::symbol(
-                            "alarm",
-                            12.,
-                            false,
-                            tint,
-                            glyph!("android/alarm"),
-                        ))
+                        d.child(icons::symbol("alarm", 12., false, tint, symbol!("alarm")))
                     })
                     .child(
                         self.label(time, tint)
@@ -596,7 +592,7 @@ impl<'a> ThreadCard<'a> {
             self.label_size,
             false,
             self.colors.tertiary,
-            glyph!("android/folder"),
+            symbol!("folder"),
         )
         .relative()
         .child(badge.absolute().right(offset).bottom(offset))
@@ -753,7 +749,7 @@ impl<'a> ThreadCard<'a> {
                                 11.,
                                 false,
                                 self.colors.muted,
-                                glyph!("android/pin"),
+                                symbol!("pin"),
                             ))
                         })
                         .children(pressure.take())

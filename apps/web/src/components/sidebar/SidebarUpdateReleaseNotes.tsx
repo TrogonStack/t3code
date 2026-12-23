@@ -7,9 +7,10 @@ import {
   getDesktopUpdateDownloadedVersion,
   getDesktopUpdateReleaseHistoryUrl,
   getDesktopUpdateReleaseUrl,
+  getReleaseNoteCommitSha,
 } from "../desktopUpdate.logic";
 import type { MessageResolver } from "../../i18n/messages";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { openDesktopUpdateReleaseNotes } from "../desktopUpdate.toast";
 
 type DesktopUpdateShell = Pick<DesktopBridge, "openExternal">;
@@ -26,7 +27,7 @@ function keyReleaseNoteItems(items: ReadonlyArray<string>) {
 /** Feed times read "3h ago"; build days from a prerelease version read "today" or "2d ago". */
 function formatReleaseAge(releasedAt: string, resolve: MessageResolver): string {
   const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(releasedAt);
-  if (!day) return formatRelativeTimeLabel(releasedAt, undefined, resolve);
+  if (!day) return formatRelativeTimeLabel(releasedAt, resolve);
   const now = new Date();
   const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const days = Math.round(
@@ -85,19 +86,22 @@ export function SidebarUpdateReleaseNotes({
       </div>
       <div className="min-h-0 max-h-[min(28rem,calc(100vh-6rem))] overflow-y-auto px-1 pt-3 pb-1">
         {state.releaseNotes.map((releaseNote, index) => {
-          const releaseUrl = getDesktopUpdateReleaseUrl(releaseNote.version);
+          const releaseUrl = releaseNote.url ?? getDesktopUpdateReleaseUrl(releaseNote.version);
           const omittedItemCount = Math.max(0, releaseNote.totalItems - releaseNote.items.length);
+          const commitSha = getReleaseNoteCommitSha(releaseNote.url);
           const linkLabel =
             releaseNote.stats ??
-            (omittedItemCount === 0
-              ? gt`View release on GitHub`
-              : gt`${plural(
-                  { count: omittedItemCount },
-                  {
-                    one: part`${{ count: omittedItemCount }} more change on GitHub`,
-                    other: part`${{ count: omittedItemCount }} more changes on GitHub`,
-                  },
-                )}`);
+            (commitSha !== null
+              ? gt`View commit ${{ sha: commitSha }} on GitHub`
+              : omittedItemCount === 0
+                ? gt`View release on GitHub`
+                : gt`${plural(
+                    { count: omittedItemCount },
+                    {
+                      one: part`${{ count: omittedItemCount }} more change on GitHub`,
+                      other: part`${{ count: omittedItemCount }} more changes on GitHub`,
+                    },
+                  )}`);
 
           const generated = releaseNote.stats !== undefined || releaseNote.intro !== undefined;
           return (

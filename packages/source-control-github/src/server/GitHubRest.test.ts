@@ -1,19 +1,21 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- A real socket server verifies the HTTP wire format.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- A real socket server verifies the HTTP wire format.
 import * as NodeHttp from "node:http";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The socket fixture owns its temporary directory.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The socket fixture owns its temporary directory.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Keep the native socket path within the temporary directory.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Keep the native socket path within the temporary directory.
 import * as NodePath from "node:path";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { ChildProcessSpawner } from "effect/process";
@@ -21,6 +23,8 @@ import { VcsProcessTimeoutError } from "@t3tools/contracts";
 import { HttpClient, HttpClientResponse, HttpClientRequest } from "effect/http";
 import { GraphQLClient } from "effect/graphql";
 
+import * as GitHubAppAccess from "./GitHubAppAccess.ts";
+import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubCredentials from "./GitHubCredentials.ts";
@@ -42,7 +46,10 @@ const appSignedOut = Layer.mock(GitHubAppSignIn.GitHubAppSignIn)({
 
 const NOW = Date.parse("2026-10-05T12:00:00.000Z");
 
-function harness(respond: (request: HttpClientRequest.HttpClientRequest) => Response) {
+function harness(
+  respond: (request: HttpClientRequest.HttpClientRequest) => Response,
+  delay: Effect.Effect<void> = Effect.void,
+) {
   const requests: Array<HttpClientRequest.HttpClientRequest> = [];
   let tokens = ["first", "second"];
   let invalidations = 0;
@@ -73,11 +80,11 @@ function harness(respond: (request: HttpClientRequest.HttpClientRequest) => Resp
     HttpClient.HttpClient,
     HttpClient.make((request) => {
       requests.push(request);
-      return Effect.succeed(HttpClientResponse.fromWeb(request, respond(request)));
+      return Effect.as(delay, HttpClientResponse.fromWeb(request, respond(request)));
     }),
   );
   const layer = GitHubRest.layer.pipe(
-    Layer.provide(Layer.mergeAll(credentials, http, appSignedOut)),
+    Layer.provideMerge(Layer.mergeAll(credentials, http, appSignedOut)),
     Layer.provideMerge(GitHubQuota.layer),
     Layer.provideMerge(SourceControlRateLimit.layer),
   );
@@ -114,6 +121,90 @@ describe("environmentToken", () => {
 });
 
 describe("GitHubRest", () => {
+  it.effect(
+    "uses the REST reserve for explicit Enterprise branch updates in background context",
+    () => {
+      const reset = Math.floor(NOW / 1000) + 600;
+      const updates: Array<Readonly<Record<string, unknown>>> = [];
+      const { layer, requests } = harness((request) => {
+        if (request.url.endsWith("/meta")) return json({ installed_version: "3.9.0" });
+        if (request.url.endsWith("/api/graphql")) {
+          const sent =
+            request.body._tag === "Uint8Array"
+              ? (JSON.parse(new TextDecoder().decode(request.body.body)) as {
+                  operationName: string;
+                  variables: Readonly<Record<string, unknown>>;
+                })
+              : { operationName: "", variables: {} };
+          if (sent.operationName === "UpdatePullRequestBranchLegacy") updates.push(sent.variables);
+          return json({
+            data:
+              sent.operationName === "PullRequestActionStateLegacy"
+                ? {
+                    repository: {
+                      autoMergeAllowed: true,
+                      mergeCommitAllowed: true,
+                      squashMergeAllowed: true,
+                      rebaseMergeAllowed: true,
+                      pullRequest: {
+                        id: "PR_7",
+                        merged: false,
+                        headRefOid: "abc123",
+                        baseRefName: "main",
+                        baseRef: { target: { __typename: "Commit", oid: "live789" } },
+                      },
+                    },
+                  }
+                : { updatePullRequestBranch: null },
+          });
+        }
+        return json(
+          { behind_by: 2 },
+          {
+            headers: {
+              "x-ratelimit-resource": "core",
+              "x-ratelimit-limit": "5000",
+              "x-ratelimit-remaining": "499",
+              "x-ratelimit-reset": String(reset),
+            },
+          },
+        );
+      });
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(NOW);
+        const rest = yield* GitHubRest.GitHubRest;
+        const read = { host: "ghe.reserve.test", operation: "sweep", path: "repos/acme/web/pulls" };
+        yield* rest.rest(read);
+        expect((yield* Effect.flip(rest.rest(read)))._tag).toBe(
+          "SourceControlRateLimitPausedError",
+        );
+        const api = yield* GitHubPullRequestApi.make.pipe(Effect.provide(GitHubAppAccess.layer));
+        yield* api
+          .runPullRequestAction({
+            cwd: "/w",
+            repository: "acme/web",
+            host: read.host,
+            number: 7,
+            action: "update-branch",
+          })
+          .pipe(Effect.provideService(SourceControlRateLimit.Interactive, false));
+        expect(updates).toEqual([{ pullRequestId: "PR_7", expectedHeadOid: "abc123" }]);
+        expect(requests.map(({ url }) => new URL(url).pathname)).toEqual([
+          "/api/v3/repos/acme/web/pulls",
+          "/api/v3/meta",
+          "/api/graphql",
+          "/api/v3/repos/acme/web/compare/live789...abc123",
+          "/api/graphql",
+        ]);
+        expect((yield* Effect.flip(rest.rest(read)))._tag).toBe(
+          "SourceControlRateLimitPausedError",
+        );
+      }).pipe(
+        Effect.provide(Layer.mergeAll(layer, TestSourceControlHost.layer(), NodeServices.layer)),
+      );
+    },
+  );
+
   it.live("routes REST and GraphQL through gh's plain HTTP Unix socket", () =>
     Effect.gen(function* () {
       const directory = yield* Effect.acquireRelease(
@@ -455,6 +546,45 @@ describe("GitHubRest", () => {
     }).pipe(Effect.provide(layer), Effect.withTracer(tracer));
   });
 
+  it.effect(
+    "checks a new pause before sending queued background reads and keeps interactive capacity",
+    () => {
+      const { layer, requests } = harness(
+        (request) =>
+          request.url.endsWith("/foreground")
+            ? json({ ok: true })
+            : json(
+                { message: "You have exceeded a secondary rate limit." },
+                {
+                  status: 403,
+                  headers: { "retry-after": "120" },
+                },
+              ),
+        Effect.sleep("1 second"),
+      );
+      return Effect.gen(function* () {
+        const api = yield* GitHubRest.GitHubRest;
+        const read = { host: "github.com", operation: "watch", path: "repos/acme/web/pulls" };
+        const pending = yield* Effect.all(
+          [
+            ...Array.from({ length: 8 }, () => api.rest(read).pipe(Effect.flip)),
+            api.rest({ ...read, path: "foreground", allowReserve: true }),
+          ],
+          { concurrency: "unbounded" },
+        ).pipe(Effect.forkChild);
+        yield* TestClock.adjust(0);
+        expect(requests).toHaveLength(3);
+        expect(requests.some((request) => request.url.endsWith("/foreground"))).toBe(true);
+        yield* TestClock.adjust("1 second");
+        const results = yield* Fiber.join(pending);
+        expect(requests).toHaveLength(3);
+        expect(
+          results.filter(Schema.is(SourceControlRateLimit.SourceControlRateLimitPausedError)),
+        ).toHaveLength(6);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
   it.effect("lets an interactive request through a pause a background read recorded", () => {
     const reset = Math.floor(NOW / 1000) + 600;
     let call = 0;
@@ -472,9 +602,30 @@ describe("GitHubRest", () => {
     return Effect.gen(function* () {
       yield* TestClock.setTime(NOW);
       const api = yield* GitHubRest.GitHubRest;
+      const policy = yield* GitHubRequestPolicy.GitHubRequestPolicy;
+      const quota = yield* GitHubQuota.GitHubQuota;
       const read = { host: "github.com", operation: "sweep", path: "repos/acme/web/pulls" };
+      const admitsRead = policy.admitsRead("github.com", "acme/web");
+      expect(yield* admitsRead).toBe(true);
       yield* Effect.flip(api.rest(read));
       expect((yield* Effect.flip(api.rest(read)))._tag).toBe("SourceControlRateLimitPausedError");
+      expect(yield* admitsRead).toBe(false);
+      for (const resource of ["core", "graphql"]) {
+        const reserve = {
+          "x-ratelimit-resource": resource,
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "499",
+          "x-ratelimit-reset": String(reset),
+        };
+        const [before, , after] = yield* Effect.all([
+          admitsRead,
+          quota.observe("github.com", reserve),
+          admitsRead,
+        ]).pipe(
+          Effect.provideService(SourceControlRateLimit.CredentialScope, `${resource} account`),
+        );
+        expect({ resource, before, after }).toEqual({ resource, before: true, after: false });
+      }
       const merged = yield* api
         .rest({
           host: "github.com",
@@ -490,8 +641,8 @@ describe("GitHubRest", () => {
 
   it.effect("maps REST 403 with an exhausted quota to a rate limit, and 304 to an answer", () => {
     let call = 0;
-    const { layer } = harness(() =>
-      ++call === 1
+    const { layer, requests } = harness(() =>
+      ++call <= 2
         ? new Response(null, { status: 304 })
         : json(
             { message: "API rate limit exceeded" },
@@ -511,6 +662,15 @@ describe("GitHubRest", () => {
         ifNoneMatch: '"abc"',
       });
       expect(notModified.status).toBe(304);
+      const modified = "Thu, 25 Oct 2012 15:16:27 GMT";
+      const notifications = yield* api.rest({
+        host: "github.com",
+        operation: "inboxNotifications",
+        path: "notifications",
+        ifModifiedSince: modified,
+      });
+      expect(notifications.status).toBe(304);
+      expect(requests[1]?.headers["if-modified-since"]).toBe(modified);
       const error = yield* Effect.flip(
         api.rest({ host: "github.com", operation: "checks", path: "repos/acme/web/pulls/7" }),
       );

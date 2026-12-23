@@ -2007,7 +2007,7 @@ impl ScopedPanel {
         );
         let _ = window;
         section(
-            key_or_text("84f46bbfb6d142e3", "Input"),
+            key_or_text("5012753505e77a68", "Input"),
             group(
                 vec![
                     microphone.into_any_element(),

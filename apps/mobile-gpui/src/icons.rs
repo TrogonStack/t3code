@@ -3,11 +3,7 @@ use std::sync::{Arc, LazyLock};
 
 macro_rules! glyph {
     ($name:literal) => {
-        include_bytes!(concat!(
-            "../../mobile-nitro/src/ui/icons/android/",
-            $name,
-            ".svg"
-        ))
+        include_bytes!(concat!("../resources/icons/", $name, ".svg"))
     };
 }
 

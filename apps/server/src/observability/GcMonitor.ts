@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - only node:perf_hooks exposes V8 GC entries.
 import * as NodePerfHooks from "node:perf_hooks";
 
 import * as Effect from "effect/Effect";

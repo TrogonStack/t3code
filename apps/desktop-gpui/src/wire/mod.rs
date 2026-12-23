@@ -11,5 +11,5 @@ pub use generated::{
     ProjectsMutatePayload as ProjectMutation,
     ProjectsMutatePayloadVariant0Type as ProjectMutationCreateType,
     ProjectsMutatePayloadVariant1Type as ProjectMutationType, ProjectsMutateSuccess,
-    ThreadsEntry as Thread,
+    ThreadsEntry2 as Thread,
 };

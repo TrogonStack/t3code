@@ -1276,9 +1276,11 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     accept_deduped_bodies: None,
                     accept_deferred_turns: None,
                     accept_deferred_work: None,
+                    accept_history_gap: None,
                     accept_pruned_off_window_messages: None,
                     accept_text_deltas: None,
                     after_sequence: None,
+                    event_log_id: None,
                     request_completion_marker: None,
                     thread_id: id.clone(),
                 };

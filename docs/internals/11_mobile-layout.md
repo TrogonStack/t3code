@@ -103,3 +103,23 @@ The headless tests in `app.rs` check that distant rows stay out of layout, the l
 the tab bar, and incoming updates preserve the reading position. Judge text sharpness and frame
 pacing on an iPhone with an optimized build. The [display setting](../../apps/mobile-gpui/resources/Info.plist)
 allows higher refresh rates on supported phones. Only device measurements establish the actual rate.
+
+## Bottom insets in the Nitro client
+
+`apps/mobile-nitro` draws its own tab bars, so the system safe area alone cannot place anything at
+the bottom. Native code decides what covers a screen, and feature code asks
+[`ui/bottomInsets.ts`](../../apps/mobile-nitro/src/ui/bottomInsets.ts) (`useSafeArea` has no
+bottom edge):
+
+- **The screen's bottom safe area includes the app's chrome over it.** On iOS, the floating tab
+  bar is added to tab roots' `additionalSafeAreaInsets` (`ComposeTab.syncTabRootInsets`). On
+  Android, the docked bar takes layout space, and `FloatingChrome` in the renderer patch counts the
+  compose button over a screen. A feature never adds a bar's or a button's height.
+- **A tab bar beside content is a line, not an inset.** Beside the iPhone Duo's rail, and beside an
+  Android split's sidebar bar, bottom chrome ends level with the bar instead of above it.
+  `bottomBarLine()` reports that line; `useFloatingBottom` applies it.
+- **Views hosted outside a screen** (window-level toasts and pills) cannot read a screen's safe
+  area. On iOS they ask `BottomChrome.restingLine`, which measures the same bar and rail.
+
+Inside a `KeyboardInset`, keep the resting gap above the safe area: the keyboard lift measures from
+it, and on iOS the inset view lowers its last child to the rail line itself.

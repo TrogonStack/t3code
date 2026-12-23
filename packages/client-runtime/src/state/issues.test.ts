@@ -7,14 +7,23 @@ import {
   type IssueListEntry,
   type IssueListResult,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "@effect/vitest";
+import { EnvironmentRegistry } from "../connection/registry.ts";
+import { PullRequestRefreshes } from "./pullRequestRefreshes.ts";
 import {
   createIssueCommentPager,
+  createIssueEnvironmentAtoms,
   createMergedIssueListAtoms,
+  issueListPersistence,
   mergeIssueListPage,
   type IssueListTarget,
 } from "./issues.ts";
+import { EnvironmentQueryStore } from "./queryPersistence.ts";
 
 function entry(overrides: Partial<IssueListEntry> & { key: string }): IssueListEntry {
   return {
@@ -66,6 +75,31 @@ const comment = (id: string): IssueComment => ({
   body: id,
   createdAt: "2026-10-01T00:00:00.000Z",
   url: null,
+});
+
+it("shares issue detail across inbox reads and mutation refreshes only for the same account", () => {
+  const runtime = Atom.runtime(
+    Layer.mergeAll(
+      Layer.effect(EnvironmentRegistry, Effect.die("Unexpected connection")),
+      Layer.effect(PullRequestRefreshes, Effect.die("Unexpected refresh")),
+    ),
+  );
+  const issues = createIssueEnvironmentAtoms(runtime);
+  const environmentId = EnvironmentId.make("host");
+  const reference = {
+    projectId: ProjectId.make("project-1"),
+    tracker: IssueTrackerKind.make("github"),
+    host: "github.com",
+    scope: "acme/app",
+    key: "42",
+  };
+  const panel = issues.detail({ environmentId, input: { ...reference, expectedAccountId: "1" } });
+  const update = { expectedAccountId: "1", ...reference };
+  expect(issues.detail({ environmentId, input: update })).toBe(panel);
+  expect(issues.detail({ environmentId, input: reference })).not.toBe(panel);
+  expect(
+    issues.detail({ environmentId, input: { ...reference, expectedAccountId: "2" } }),
+  ).not.toBe(panel);
 });
 
 describe("createIssueCommentPager", () => {
@@ -142,10 +176,10 @@ describe("createMergedIssueListAtoms", () => {
       lists.set(key, atom);
       return atom;
     };
-    const listings = createMergedIssueListAtoms(
-      { list, refreshList: (registry, target) => registry.refresh(list(target)) },
-      String,
-    );
+    const listings = createMergedIssueListAtoms({
+      list,
+      refreshList: (registry, target) => registry.refresh(list(target)),
+    });
     const registry = AtomRegistry.make();
     const written = EnvironmentId.make("written");
     const other = EnvironmentId.make("other");
@@ -162,5 +196,60 @@ describe("createMergedIssueListAtoms", () => {
     } finally {
       registry.dispose();
     }
+  });
+
+  it("does not count a retry after a failure as a first load, unless another list is on its first", () => {
+    const initial = (): AsyncResult.AsyncResult<IssueListResult, string> =>
+      AsyncResult.initial(true);
+    const results = { retried: Atom.make(initial()), other: Atom.make(initial()) };
+    const listings = createMergedIssueListAtoms({
+      list: (target) => (target.environmentId === "retried" ? results.retried : results.other),
+      refreshList: () => {},
+    });
+    const registry = AtomRegistry.make();
+    try {
+      const listing = listings.atom(
+        ["retried", "other"].map((id) => ({
+          environmentId: EnvironmentId.make(id),
+          input: { state: "open" },
+        })),
+      );
+      registry.mount(listing);
+      const retrying = AsyncResult.failure<IssueListResult, string>(Cause.fail("offline"), {
+        waiting: true,
+      });
+      registry.set(results.retried, retrying);
+      expect(registry.get(listing)).toMatchObject({ isPending: true, awaitingFirstAnswer: true });
+
+      registry.set(results.other, retrying);
+      expect(registry.get(listing)).toMatchObject({ isPending: true, awaitingFirstAnswer: false });
+    } finally {
+      registry.dispose();
+    }
+  });
+});
+
+describe("issueListPersistence", () => {
+  it.effect("keeps the rows, marked as saved, but no cursor to continue from", () => {
+    const records = new Map<string, string>();
+    const environmentId = EnvironmentId.make("one");
+    const list: IssueListResult = {
+      viewers: {},
+      trackers: [],
+      entries: [entry({ key: "1" })],
+      errors: [{ projectId: ProjectId.make("p"), projectTitle: "App", message: "Rate limited" }],
+      nextCursors: { "github.com acme/app": "cursor" },
+    };
+    return Effect.gen(function* () {
+      yield* issueListPersistence.save(environmentId, "list", list);
+      expect(yield* issueListPersistence.load(environmentId, "list")).toEqual(
+        Option.some({ ...list, errors: [], nextCursors: {}, saved: true }),
+      );
+    }).pipe(
+      Effect.provideService(EnvironmentQueryStore, {
+        load: (_, key) => Effect.sync(() => Option.fromUndefinedOr(records.get(key))),
+        save: (_, key, payload) => Effect.sync(() => void records.set(key, payload)),
+      }),
+    );
   });
 });

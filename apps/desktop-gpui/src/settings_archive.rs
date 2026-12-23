@@ -4,7 +4,7 @@ use crate::settings_labs::{Environment, Scope, ScopeData};
 use crate::settings_scheduled_tasks::{ProjectsByEnvironment, environments_in_scope};
 use crate::status::ThreadGroup;
 use crate::wire::generated::{
-    LineageRelationshipToParent, OrchestrationGetArchivedShellSnapshotSuccess, ThreadsEntry,
+    LineageRelationshipToParent, OrchestrationGetArchivedShellSnapshotSuccess, ThreadsEntry2,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -84,8 +84,8 @@ impl Thread {
     }
 }
 
-impl From<&ThreadsEntry> for Thread {
-    fn from(thread: &ThreadsEntry) -> Self {
+impl From<&ThreadsEntry2> for Thread {
+    fn from(thread: &ThreadsEntry2) -> Self {
         Self {
             id: thread.id.clone(),
             project_id: thread.project_id.clone(),

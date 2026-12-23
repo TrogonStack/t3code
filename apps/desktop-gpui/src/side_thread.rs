@@ -2,7 +2,7 @@
 //! `packages/client-runtime/src/sideThread.ts`, over the shell's lineage and creation source.
 
 use crate::wire::Thread;
-use crate::wire::generated::{Lineage, LineageRelationshipToParent, ThreadsEntryCreationSource};
+use crate::wire::generated::{Lineage, LineageRelationshipToParent, ThreadsEntry2CreationSource};
 
 /// A thread that opens beside the one you are in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +21,7 @@ impl Kind {
 
     pub fn of_parts(
         lineage: &Lineage,
-        creation_source: ThreadsEntryCreationSource,
+        creation_source: ThreadsEntry2CreationSource,
     ) -> Option<Self> {
         if lineage.side_chat == Some(true) && lineage.parent_thread_id.is_some() {
             return Some(Self::SideChat);
@@ -30,7 +30,7 @@ impl Kind {
             return None;
         }
         Some(match creation_source {
-            ThreadsEntryCreationSource::Provider => Self::ProviderSubagent,
+            ThreadsEntry2CreationSource::Provider => Self::ProviderSubagent,
             _ => Self::Subagent,
         })
     }
@@ -55,6 +55,7 @@ mod tests {
             relationship_to_parent: relationship,
             root_thread_id: "root".to_owned(),
             side_chat,
+            side_chat_context_thread_id: None,
             workflow_step: None,
         }
     }
@@ -62,7 +63,7 @@ mod tests {
     #[test]
     fn classifies_like_the_web_side_thread_kind() {
         use LineageRelationshipToParent::{Fork, Subagent};
-        use ThreadsEntryCreationSource::{Provider, Web};
+        use ThreadsEntry2CreationSource::{Provider, Web};
 
         assert_eq!(
             Kind::of_parts(&lineage(Some("parent"), Some(Fork), Some(true)), Web),
