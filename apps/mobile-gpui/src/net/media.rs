@@ -13,9 +13,37 @@ pub enum Request {
         attachment: String,
         reply: async_channel::Sender<String>,
     },
+    /// The full item, with the output that thread events leave out.
+    Item {
+        epoch: u64,
+        thread: String,
+        item: String,
+        reply: async_channel::Sender<Result<Option<Box<super::activity::Activity>>, String>>,
+    },
+}
+
+struct GetTurnItem;
+impl rpc::Method for GetTurnItem {
+    const TAG: &'static str = "orchestration.getTurnItem";
+    type Payload = serde_json::Value;
+    type Success = serde_json::Value;
 }
 
 impl Request {
+    pub(super) fn item_frame(
+        rpc: &mut Session,
+        access: Access,
+        epoch: u64,
+        thread: &str,
+        item: &str,
+    ) -> Option<(String, String)> {
+        if !access.read || access.epoch != epoch {
+            return None;
+        }
+        rpc.request::<GetTurnItem>(&json!({"threadId":thread,"itemId":item}))
+            .ok()
+    }
+
     pub(super) fn html_frame(
         rpc: &mut Session,
         access: Access,

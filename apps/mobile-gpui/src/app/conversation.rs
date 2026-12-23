@@ -4,12 +4,12 @@ use gpui::{
     AnyElement, AvailableSpace, Bounds, Div, PathBuilder, PathStyle, StrokeOptions, canvas, point,
     size,
 };
+use message_files::Place;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 const GUTTER: f32 = 20.;
 const FEED_EDGE: f32 = 16.;
 const REPLY_INSET: f32 = 3.5;
-const WORK_INSET: f32 = 1.75;
 pub(super) const SPOKES: i64 = 8;
 const SPOKE_FADE: [f32; SPOKES as usize] = [1., 0.76, 0.6, 0.42, 0.27, 0.27, 0.27, 0.27];
 
@@ -17,7 +17,8 @@ const SPOKE_FADE: [f32; SPOKES as usize] = [1., 0.76, 0.6, 0.42, 0.27, 0.27, 0.2
 pub(super) struct State {
     pub(super) opened: Option<Opened>,
     pub(super) missing: bool,
-    copied: Option<String>,
+    pub(super) copied: Option<String>,
+    pub(super) fork: Option<message_footer::Fork>,
     spinner: Pulse,
     clock: Pulse,
 }
@@ -68,33 +69,85 @@ pub(super) fn paint_spokes(
     }
 }
 
+fn under_header(scroll: &gpui::ListState, above: f32) -> bool {
+    let offset = scroll.logical_scroll_top();
+    (scroll.max_offset_for_scrollbar().y > px(0.) || scroll.is_scrolled_to_end().is_some())
+        && (offset.item_ix > 0 || offset.offset_in_item > px(above))
+}
+
+/// Whether part of the feed is below the visible end of the list. Rows that were never
+/// measured have no bounds, so they count as below it.
+fn is_away(scroll: &gpui::ListState, bottom: gpui::Pixels) -> bool {
+    let viewport = scroll.viewport_bounds();
+    if scroll.is_following_tail() || viewport.size.height <= px(0.) {
+        return false;
+    }
+    let end = viewport.bottom() - bottom + px(1.);
+    (scroll.logical_scroll_top().item_ix..scroll.item_count()).any(|index| {
+        scroll
+            .bounds_for_item(index)
+            .is_none_or(|b| b.bottom() > end)
+    })
+}
+
 impl App {
     pub(super) fn reset_transcript(&mut self) {
         self.transcript = None;
         self.markdown.clear();
-        self.media = Default::default();
-        self.scroll.reset_with_uniform_height(1, px(60.));
+        self.media.clear();
+        self.work = Default::default();
+        self.align_feed(gpui::ListAlignment::Bottom);
+    }
+
+    /// A thread that starts on this screen reads from the top, any other one ends at the composer.
+    pub(super) fn start_at_top(&mut self) {
+        self.work.started_here = true;
+        self.align_feed(gpui::ListAlignment::Top);
+    }
+
+    fn align_feed(&mut self, alignment: gpui::ListAlignment) {
+        let count = self.work.rows.len() + 1;
+        self.scroll = gpui::ListState::new(0, alignment, px(300.));
+        self.scroll.reset_with_uniform_height(count, px(60.));
         self.scroll.set_follow_mode(gpui::FollowMode::Tail);
     }
 
-    pub(super) fn set_transcript(&mut self, entries: Vec<Entry>) {
-        if let Some(old) = &self.transcript {
-            let shared = old.len().min(entries.len());
-            if let Some(first) = old.iter().zip(&entries).position(|(a, b)| a != b) {
-                self.scroll.remeasure_items(first..shared);
-            }
-            if old.len() != entries.len() {
-                self.scroll
-                    .remeasure_items(shared.saturating_sub(1)..shared);
-                self.scroll
-                    .splice(shared..old.len(), entries.len() - shared);
-            }
-        } else {
+    /// Shows `rows` without moving what the reader is looking at.
+    pub(super) fn set_rows(&mut self, rows: Vec<feed::Shown>) {
+        let old = &self.work.rows;
+        if self.transcript.is_none() {
             self.scroll
-                .reset_with_uniform_height(entries.len() + 1, px(60.));
+                .reset_with_uniform_height(rows.len() + 1, px(60.));
             self.scroll.set_follow_mode(gpui::FollowMode::Tail);
+        } else {
+            let start = old.iter().zip(&rows).take_while(|(a, b)| a == b).count();
+            let (gone, new) = (
+                old.get(start..).unwrap_or_default(),
+                rows.get(start..).unwrap_or_default(),
+            );
+            let same = gone.iter().rev().zip(new.iter().rev());
+            let tail = same.take_while(|(a, b)| a == b).count();
+            let gone = gone.get(..gone.len() - tail).unwrap_or_default();
+            let new = new.get(..new.len() - tail).unwrap_or_default();
+            // A row that only changed keeps its place even while its neighbors come and go.
+            let is_same = |(a, b): &(&feed::Shown, &feed::Shown)| a.entry.id == b.entry.id;
+            let head = gone.iter().zip(new).take_while(is_same).count();
+            let rest = gone
+                .iter()
+                .skip(head)
+                .rev()
+                .zip(new.iter().skip(head).rev());
+            let foot = rest.take_while(is_same).count();
+            self.scroll.remeasure_items(start..start + head);
+            let end = start + gone.len();
+            self.scroll.remeasure_items(end - foot..end);
+            if gone.len() + new.len() > 2 * (head + foot) {
+                self.scroll
+                    .splice(start + head..end - foot, new.len() - head - foot);
+            }
         }
-        self.transcript = Some(entries);
+        self.transcript = Some(rows.iter().map(|row| row.entry.clone()).collect());
+        self.work.rows = rows;
     }
 
     pub(super) fn remeasure_tail(&self) {
@@ -168,7 +221,7 @@ impl App {
             .any(|e| e.id == owner && e.status == Status::Connected)
     }
 
-    fn pulse(&self, clock: bool, cx: &Context<Self>) -> Rc<Cell<bool>> {
+    pub(super) fn pulse(&self, clock: bool, cx: &Context<Self>) -> Rc<Cell<bool>> {
         let pulse = if clock {
             &self.conversation.clock
         } else {
@@ -241,179 +294,52 @@ impl App {
             )
     }
 
-    fn answered_at(&self, index: usize) -> Option<i64> {
-        let entries = self.transcript.as_ref()?;
-        let entry = &entries[index];
-        let extras = self.media.rows.get(&entry.id)?;
-        if extras.streaming || extras.asynchronous || extras.run.is_none() {
-            return None;
-        }
-        let rest = &entries[index + 1..];
-        let turn = rest
-            .iter()
-            .position(|e| e.kind == Kind::User)
-            .unwrap_or(rest.len());
-        let last = turn == rest.len() && self.running_turn();
-        let later = rest[..turn].iter().any(|e| {
-            e.kind == Kind::Assistant && self.media.rows.get(&e.id).is_none_or(|m| !m.asynchronous)
-        });
-        (!last && !later).then_some(extras.updated_ms).flatten()
-    }
-
     pub(super) fn clock_time(&self, at: i64) -> String {
         crate::usage_data::format_clock_time(at, &swipe::zone(), crate::phone::twelve_hour())
     }
 
-    fn message_meta(
-        &self,
-        entry: &Entry,
-        time: Option<i64>,
-        user: bool,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        let copy = !entry.text.trim().is_empty();
-        if time.is_none() && (!user || !copy) {
-            return None;
-        }
-        let p = self.settings.prefs.appearance.palette();
-        Some(
-            meta_row(user, p)
-                .when(!user && copy, |d| {
-                    d.child(self.copy_text(entry.id.clone(), entry.text.to_string(), cx))
-                })
-                .when_some(time, |d, at| {
-                    d.child(
-                        div()
-                            .debug_selector(|| format!("time-{}", entry.id))
-                            .child(self.clock_time(at)),
-                    )
-                })
-                .when(user && copy, |d| {
-                    d.child(self.copy_text(entry.id.clone(), entry.text.to_string(), cx))
-                }),
-        )
-    }
-
-    pub(super) fn copy_text(
-        &self,
-        id: String,
-        text: String,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let p = self.settings.prefs.appearance.palette();
-        let copied = self.conversation.copied.as_ref() == Some(&id);
-        meta_button(
-            format!("copy-{id}"),
-            self.local(if copied { "Copied" } else { "Copy message" }),
-            if copied {
-                crate::icons::Icon::Projects.sized_symbol("checkmark", 13., p.muted)
-            } else {
-                crate::icons::copy(13., p.muted)
-            },
-        )
-        .on_click(cx.listener(move |app, _, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-            app.conversation.copied = Some(id.clone());
-            cx.notify();
-            let id = id.clone();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(1200))
-                    .await;
-                let _ = this.update(cx, |app, cx| {
-                    if app.conversation.copied.as_ref() == Some(&id) {
-                        app.conversation.copied = None;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }))
-    }
-
     fn transcript_item(&mut self, index: usize, width: f32, cx: &Context<Self>) -> Div {
         let row = div().px(px(FEED_EDGE));
-        let Some(entry) = self
-            .transcript
-            .as_ref()
-            .and_then(|entries| entries.get(index))
-            .cloned()
-        else {
+        let Some(shown) = self.work.rows.get(index) else {
             return row.children(self.waiting_messages(width, cx));
         };
-        let palette = self.settings.prefs.appearance.palette();
-        let next_is_work = self
-            .transcript
-            .as_ref()
-            .and_then(|entries| entries.get(index + 1))
-            .is_some_and(|next| next.kind == Kind::Work);
-        let inset = match &entry.kind {
-            Kind::User => 0.,
-            Kind::Work => WORK_INSET,
-            Kind::Assistant | Kind::HtmlRender(_) => REPLY_INSET,
-        };
-        let width = width - 2. * inset;
-        let (content, gap) = match &entry.kind {
-            Kind::HtmlRender(reference) => (
-                self.inline_html(reference, width, cx).into_any_element(),
-                14.,
-            ),
-            Kind::User | Kind::Assistant => {
-                let user = entry.kind == Kind::User;
-                let blocks = self.markdown.blocks(
-                    index,
-                    &entry,
-                    !user && self.settings.prefs.appearance.math,
-                );
-                let measure = if user { bubble_measure(width) } else { width };
-                let body = transcript::message(&blocks, self, index, user, measure, cx);
-                let (pictures, body) = self.message_media(index, &entry, body, cx);
-                if user {
-                    let time = self
-                        .media
-                        .rows
-                        .get(&entry.id)
-                        .and_then(|extras| extras.created_ms);
-                    (
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_end()
-                            .children(pictures.map(|d| d.justify_end().mb(px(7.))))
-                            .children(body.map(|body| user_bubble(body, palette)))
-                            .children(self.message_meta(&entry, time, true, cx))
-                            .into_any_element(),
-                        8.,
-                    )
-                } else {
-                    let time = self.answered_at(index);
-                    let meta = time.and_then(|at| self.message_meta(&entry, Some(at), false, cx));
-                    let gap = if meta.is_some() { 14. } else { 8. };
-                    (
-                        div()
-                            .flex()
-                            .flex_col()
-                            .children(pictures.map(|d| d.mb(px(7.))))
-                            .children(
-                                body.map(|d| d.debug_selector(|| format!("message-{}", entry.id))),
-                            )
-                            .children(meta)
-                            .into_any_element(),
-                        gap,
-                    )
-                }
+        let (entry, kind) = (shown.entry.clone(), shown.row.clone());
+        let row = row.id(("transcript-row", index));
+        let content = match (&entry.kind, kind) {
+            (Kind::HtmlRender(reference), _) => div()
+                .px(px(REPLY_INSET))
+                .pb(px(14.))
+                .child(self.inline_html(reference, width - 2. * REPLY_INSET, cx)),
+            (Kind::User, kind) => {
+                let joined = matches!(kind, feed::Row::User { joined: true });
+                self.user_message(&entry, joined, width, cx)
             }
-            Kind::Work => (
-                self.work_row(&entry, cx).into_any_element(),
-                if next_is_work { 1. } else { 8. },
-            ),
+            (Kind::Assistant, kind) => {
+                let width = width - 2. * REPLY_INSET;
+                let math = self.settings.prefs.appearance.math;
+                let linked = self.linked_entry(&entry);
+                let blocks = self.markdown.blocks(&linked, math);
+                let id = SharedString::from(entry.id.clone());
+                let body = transcript::message(&blocks, self, &id, false, width, cx);
+                let (files, body) = self.message_media(&entry, body, Place::Reply(width), cx);
+                let footer = matches!(kind, feed::Row::Reply { footer: true });
+                let gap = if footer && !self.run_failed(&entry.id) {
+                    17.5
+                } else {
+                    3.5
+                };
+                div()
+                    .px(px(REPLY_INSET))
+                    .pb(px(gap))
+                    .flex()
+                    .flex_col()
+                    .children(body.map(|d| d.debug_selector(|| format!("message-{}", entry.id))))
+                    .children(files.map(|d| d.mt(px(5.25))))
+                    .when(footer, |d| d.children(self.reply_footer(&entry, cx)))
+            }
+            (Kind::Work, _) => self.feed_row(index, width, cx).unwrap_or_else(div),
         };
-        row.pb(px(gap)).when(index == 0, |d| d.pt(px(10.))).child(
-            div()
-                .id(("transcript-row", index))
-                .px(px(inset))
-                .child(content),
-        )
+        div().child(row.child(content))
     }
 
     pub(super) fn thread_screen(
@@ -425,101 +351,158 @@ impl App {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
-        let page = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(self.conversation_header(owner, title, glass, cx));
+        let top = motion::safe_area(window, cx).top + px(HEADER);
+        let rest = motion::bottom_inset(window, cx);
+        let page = div().size_full().relative();
         if let Some(picker) = self.thread_composer_picker(cx) {
-            return page.child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .px(px(10.))
-                    .child(picker),
-            );
+            let header = self.conversation_header(owner, title, top, false, false, cx);
+            return page
+                .child(
+                    div()
+                        .size_full()
+                        .pt(top)
+                        .pb(rest)
+                        .px(px(10.))
+                        .flex()
+                        .flex_col()
+                        .child(picker),
+                )
+                .child(header);
         }
         let empty = self.transcript.as_ref().is_none_or(Vec::is_empty) && !self.has_waiting();
+        let above = if self.work.started_here { 16. } else { 12. };
+        let under = !empty && under_header(&self.scroll, above);
+        let away = self.is_away();
         let feed = (!empty).then(|| {
-            let row = cx.processor(move |app: &mut Self, index, _, cx| {
-                app.transcript_item(index, width - 2. * FEED_EDGE, cx)
+            let row = cx.processor(move |app: &mut Self, index, window, cx| {
+                let width = width - 2. * FEED_EDGE;
+                app.measure_message(index, width, window, cx);
+                div()
+                    .when(index == 0, |d| d.pt(top + px(above)))
+                    .child(app.transcript_item(index, width, cx))
                     .into_any_element()
             });
             (self.scroll.clone(), row)
         });
-        let notice = empty.then(|| self.empty_conversation(owner, cx));
-        let p = self.settings.prefs.appearance.palette();
-        let footer = self.conversation_footer(owner, width, cx);
-        page.children(notice).child(
-            canvas(
-                move |bounds: Bounds<gpui::Pixels>, window, cx| {
-                    let mut overlay = div()
-                        .w_full()
-                        .max_h(bounds.size.height)
-                        .flex()
-                        .flex_col()
-                        .child(footer)
-                        .into_any_element();
-                    let height = overlay
-                        .layout_as_root(
-                            size(
-                                AvailableSpace::Definite(bounds.size.width),
-                                AvailableSpace::MaxContent,
-                            ),
-                            window,
-                            cx,
-                        )
-                        .height;
-                    let mut feed = feed.map(|(scroll, row)| {
-                        list(scroll, row)
-                            .size_full()
-                            .pb(height + px(4.))
-                            .into_any_element()
-                    });
-                    if let Some(feed) = &mut feed {
-                        feed.layout_as_root(bounds.size.map(AvailableSpace::Definite), window, cx);
-                        feed.prepaint_at(bounds.origin, window, cx);
-                    }
-                    overlay.prepaint_at(point(bounds.left(), bounds.bottom() - height), window, cx);
-                    (feed, overlay, height)
-                },
-                move |bounds,
-                      (mut feed, mut overlay, height): (Option<AnyElement>, AnyElement, _),
-                      window,
-                      cx| {
-                    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        let notice = empty.then(|| {
+            self.empty_conversation(owner, cx)
+                .pt(top)
+                .pb(rest + px(80.))
+        });
+        let in_the_way = self.stopping() || self.queued() > 0;
+        let floating = self.floating_row(glass, cx);
+        let footer = self.conversation_footer(width, cx);
+        let spare = if self.asks_question() {
+            let bottom = motion::safe_area(window, cx).bottom;
+            px(12.) + if rest > bottom { bottom } else { px(0.) }
+        } else {
+            px(0.)
+        };
+        let insets = self.work.insets.clone();
+        let placed = self.scroll.clone();
+        let clear = self.media.clear.clone();
+        let hidden = self.covers_thread();
+        let header = self.conversation_header(owner, title, top, under, glass, cx);
+        page.children(notice.map(|d| d.absolute().inset_0()))
+            .child(
+                canvas(
+                    move |bounds: Bounds<gpui::Pixels>, window, cx| {
+                        let mut overlay = div()
+                            .w_full()
+                            .max_h((bounds.size.height - top - rest - spare).max(px(0.)))
+                            .flex()
+                            .flex_col()
+                            .child(footer)
+                            .into_any_element();
+                        let across = AvailableSpace::Definite(bounds.size.width);
+                        let height = overlay
+                            .layout_as_root(size(across, AvailableSpace::MaxContent), window, cx)
+                            .height;
+                        let gap = if in_the_way { 48.5 } else { 12. };
+                        let covered = height + rest + px(gap);
+                        insets.set((0., f32::from(covered)));
+                        let mut feed = feed.map(|(scroll, row)| {
+                            list(scroll, row).size_full().pb(covered).into_any_element()
+                        });
                         if let Some(feed) = &mut feed {
-                            feed.paint(window, cx);
+                            feed.layout_as_root(
+                                bounds.size.map(AvailableSpace::Definite),
+                                window,
+                                cx,
+                            );
+                            feed.prepaint_at(bounds.origin, window, cx);
+                            if (under_header(&placed, above), is_away(&placed, covered))
+                                != (under, away)
+                            {
+                                window.request_animation_frame();
+                            }
                         }
-                        let fade = height + px(24.);
-                        window.paint_quad(gpui::fill(
-                            Bounds::new(
-                                point(bounds.left(), bounds.bottom() - fade),
-                                size(bounds.size.width, fade),
-                            ),
-                            gpui::linear_gradient(
-                                180.,
-                                gpui::linear_color_stop(tint(p.bg, 0.), 0.),
-                                gpui::linear_color_stop(rgb(p.bg), 1. - px(30.) / fade),
-                            ),
-                        ));
-                    });
-                    overlay.paint(window, cx);
-                },
+                        let from = bounds.bottom() - rest - height;
+                        overlay.prepaint_at(point(bounds.left(), from), window, cx);
+                        let end = if floating.is_some() {
+                            from - px(FLOAT_ABOVE)
+                        } else {
+                            from
+                        };
+                        clear.set(if hidden {
+                            Bounds::default()
+                        } else {
+                            Bounds::from_corners(
+                                point(bounds.left(), bounds.top() + top),
+                                point(bounds.right(), end),
+                            )
+                        });
+                        let floating = floating.map(|row| {
+                            let mut row = row.into_any_element();
+                            row.layout_as_root(
+                                size(across, AvailableSpace::MaxContent),
+                                window,
+                                cx,
+                            );
+                            row.prepaint_at(
+                                point(bounds.left(), from - px(FLOAT_ABOVE)),
+                                window,
+                                cx,
+                            );
+                            row
+                        });
+                        (feed, overlay, floating)
+                    },
+                    move |bounds,
+                          (mut feed, mut overlay, mut floating): (
+                        Option<AnyElement>,
+                        AnyElement,
+                        Option<AnyElement>,
+                    ),
+                          window,
+                          cx| {
+                        window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                            if let Some(feed) = &mut feed {
+                                feed.paint(window, cx);
+                            }
+                        });
+                        overlay.paint(window, cx);
+                        if let Some(floating) = &mut floating {
+                            floating.paint(window, cx);
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
             )
-            .when(empty, |d| {
-                d.absolute().left_0().right_0().bottom_0().top(px(HEADER))
-            })
-            .when(!empty, |d| d.flex_1().min_h_0().w_full()),
-        )
+            .child(header)
     }
 
     fn conversation_status(&self, owner: Owner) -> Option<&'static str> {
-        if !self.online(owner) {
-            Some("Reconnecting")
+        let status = self
+            .environments
+            .iter()
+            .find(|e| e.id == owner)
+            .map(|e| &e.status);
+        if matches!(status, Some(Status::Failed(_))) {
+            Some("Retrying connection…")
+        } else if status != Some(&Status::Connected) {
+            Some("Reconnecting…")
         } else if self.transcript.is_some()
             && self.thread_error.is_some()
             && !self.conversation.missing
@@ -534,6 +517,8 @@ impl App {
         &self,
         owner: Owner,
         title: String,
+        height: gpui::Pixels,
+        covered: bool,
         glass: bool,
         cx: &Context<Self>,
     ) -> Div {
@@ -556,41 +541,81 @@ impl App {
                 .join(" · ")
         });
         let back = self.glass_back_button("back", "Back", glass, cx);
-        div()
-            .flex_none()
-            .h(px(HEADER))
-            .px(px(GUTTER))
-            .flex()
-            .items_start()
-            .gap(px(12.5))
-            .child(back)
-            .child(
+        let tint = if status.is_some() {
+            p.accent
+        } else {
+            p.secondary_label()
+        };
+        let bar = div()
+            .debug_selector(|| "thread-header".into())
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(height)
+            .pt(height - px(HEADER));
+        #[cfg(all(target_os = "ios", not(test)))]
+        if self.shows_native_thread_header() {
+            return bar
+                .px(px(GUTTER))
+                .child(
+                    native_controls::ThreadHeader {
+                        title,
+                        subtitle,
+                        ink: p.label(),
+                        tint,
+                        top: height - px(HEADER),
+                        light: p.light,
+                        covered,
+                    }
+                    .element(),
+                )
+                .child(back);
+        }
+        bar.when(covered, |d| {
+            d.bg(rgb(if p.light { 0xffffff } else { 0x151515 })).child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(44.))
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(18.))
-                            .line_height(px(23.))
-                            .font_weight(crate::HEAVY)
-                            .text_color(rgb(p.text))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "thread-subtitle".into())
-                            .truncate()
-                            .text_size(px(13.))
-                            .line_height(px(17.))
-                            .text_color(rgb(if status.is_some() { p.accent } else { p.muted }))
-                            .child(subtitle),
-                    ),
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(px(0.5))
+                    .bg(rgb(p.line)),
             )
+        })
+        .px(px(GUTTER))
+        .flex()
+        .items_start()
+        .gap(px(12.5))
+        .child(back)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h(px(44.))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(18.))
+                        .line_height(px(23.))
+                        .font_weight(crate::HEAVY)
+                        .text_color(rgb(p.label()))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "thread-subtitle".into())
+                        .truncate()
+                        .text_size(px(13.))
+                        .line_height(px(17.))
+                        .text_color(rgb(tint))
+                        .child(subtitle),
+                ),
+        )
     }
 
     fn empty_conversation(&mut self, owner: Owner, cx: &Context<Self>) -> Div {
@@ -609,7 +634,16 @@ impl App {
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(p.text));
         if self.transcript.is_some() {
-            return page.child(self.local("No conversation yet"));
+            return page.gap(px(7.)).child(self.local("No conversation yet")).child(
+                div()
+                    .max_w(px(320.))
+                    .text_center()
+                    .text_size(px(14.))
+                    .line_height(px(21.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(p.muted))
+                    .child(self.local("Ask the agent to inspect the repo, run a command, or continue the active thread.")),
+            );
         }
         if let Some(error) = &self.thread_error {
             let text = if self.online(owner) {
@@ -630,126 +664,145 @@ impl App {
         .child(self.local("Opening thread…"))
     }
 
-    fn working(&self, owner: Owner) -> Option<(&'static str, Option<i64>)> {
-        let state = self.queue.state.as_ref()?;
-        if !self.online(owner) || !self.approvals().is_empty() || self.asks_question() {
-            return None;
-        }
-        let label = if state.stopping {
-            "Stopping…"
-        } else if state.compacting {
-            "Compacting…"
-        } else if state.active.is_some() {
-            "Working"
-        } else {
-            return None;
-        };
-        Some((
-            label,
-            state
-                .started_at
-                .as_deref()
-                .and_then(crate::shell_model::timestamp_ms)
-                .or_else(|| self.opened()?.row.working_since_ms)
-                .filter(|_| label == "Working"),
-        ))
+    fn stopping(&self) -> bool {
+        self.queue.state.as_ref().is_some_and(|s| s.stopping)
     }
 
-    fn working_row(&mut self, owner: Owner, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn queued(&self) -> usize {
+        self.queue.state.as_ref().map_or(0, |s| s.rows.len())
+    }
+
+    fn floating_row(&self, glass: bool, cx: &Context<Self>) -> Option<Div> {
         let p = self.settings.prefs.appearance.palette();
-        let light = self.settings.prefs.appearance.is_light();
-        let working = self.working(owner);
-        let below = self.scroll.is_scrolled_to_end() == Some(false)
-            && self.transcript.as_ref().is_some_and(|t| !t.is_empty());
-        if working.is_none() && !below {
+        let (stopping, queued) = (self.stopping(), self.queued());
+        let away = self.is_away();
+        if !stopping && queued == 0 && !away {
             return None;
         }
         let surface = |d: Div| {
             d.h(px(38.5))
+                .flex_none()
                 .rounded_full()
                 .occlude()
-                .bg(rgb(if light { 0xffffff } else { 0x292929 }))
+                .bg(rgb(if p.light { 0xffffff } else { 0x292929 }))
                 .border_1()
-                .border_color(rgb(if light { 0xe4e4e7 } else { 0x3c3c3d }))
+                .border_color(rgb(if p.light { 0xe4e4e7 } else { 0x3c3c3d }))
+        };
+        let pill = (stopping || queued > 0).then(|| {
+            surface(div())
                 .flex()
                 .items_center()
-                .justify_center()
-        };
-        let mut row = div()
-            .flex_none()
-            .pb(px(2.))
-            .flex()
-            .justify_center()
-            .gap(px(16.));
-        if let Some((label, since)) = working {
-            let painted = since.map(|_| self.pulse(true, cx));
-            row = row.child(
-                surface(div())
-                    .debug_selector(|| "working".into())
-                    .px(px(14.))
-                    .gap(px(7.))
-                    .text_size(px(13.))
-                    .line_height(px(17.))
-                    .font_weight(crate::MEDIUM)
-                    .text_color(rgb(p.muted))
-                    .when(since.is_none(), |d| d.child(self.spinner(16., p.muted, cx)))
-                    .child(self.local(label))
-                    .when_some(since, |d, since| {
+                .text_size(px(13.))
+                .line_height(px(17.))
+                .font_weight(crate::MEDIUM)
+                .text_color(rgb(p.text))
+                .when(stopping, |d| {
+                    d.child(
+                        div()
+                            .px(px(14.))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .child(self.spinner(16., p.muted, cx))
+                            .child(self.local("Stopping…")),
+                    )
+                })
+                .when(stopping && queued > 0, |d| {
+                    d.child(div().w(px(1.)).h(px(14.)).bg(rgb(p.line)))
+                })
+                .when(queued > 0, |d| {
+                    d.child(
+                        div()
+                            .id("show-queue")
+                            .debug_selector(|| "show-queue".into())
+                            .role(gpui::Role::Button)
+                            .aria_label(
+                                self.local_count("Open queue, {count} messages", queued as i64),
+                            )
+                            .h_full()
+                            .px(px(9.5))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .font_features(tabular())
+                            .child(crate::icons::feed("list.number", 13., p.text))
+                            .child(self.local_count("{count} queued", queued as i64))
+                            .on_click(cx.listener(|app, _, window, cx| app.open_queue(window, cx))),
+                    )
+                })
+        });
+        let end = away.then(|| {
+            surface(div())
+                .w(px(38.5))
+                .relative()
+                .map(|d| {
+                    let icon = glass::Layer::ScrollEnd {
+                        light: p.light,
+                        tint: p.label(),
+                    };
+                    if glass {
+                        d.bg(gpui::transparent_black())
+                            .border_0()
+                            .child(icon.element())
+                    } else {
                         d.child(
                             div()
-                                .relative()
-                                .font_features(tabular())
-                                .child(elapsed(now_ms() - since))
-                                .child(
-                                    canvas(
-                                        |_, _, _| (),
-                                        move |_, _, _, _| {
-                                            if let Some(painted) = &painted {
-                                                painted.set(true);
-                                            }
-                                        },
-                                    )
-                                    .absolute()
-                                    .size_full(),
-                                ),
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::icons::feed("chevron.down", 15., p.text)),
                         )
-                    }),
-            );
-        }
-        if below {
-            row = row.child(
-                surface(div().w(px(44.)))
-                    .id("scroll-to-end")
-                    .debug_selector(|| "scroll-to-end".into())
-                    .role(gpui::Role::Button)
-                    .aria_label(self.local("Scroll to end"))
-                    .child(crate::icons::Icon::Projects.sized_symbol("chevron.down", 14., p.text))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.scroll.set_follow_mode(gpui::FollowMode::Tail);
-                        app.scroll.scroll_to_end();
-                        cx.notify();
-                    })),
-            );
-        }
-        Some(row)
+                    }
+                })
+                .id("scroll-to-end")
+                .debug_selector(|| "scroll-to-end".into())
+                .role(gpui::Role::Button)
+                .aria_label(self.local("Scroll to end"))
+                .on_click(cx.listener(|app, _, _, cx| {
+                    crate::phone::selection_tick();
+                    app.follow_end();
+                    cx.notify();
+                }))
+        });
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .gap(px(16.))
+                .children(pill)
+                .children(end),
+        )
     }
 
-    fn conversation_footer(&mut self, owner: Owner, width: f32, cx: &mut Context<Self>) -> Div {
-        let cards = self.request_cards(width - 28., cx);
-        let working = self.working_row(owner, cx);
+    fn is_away(&self) -> bool {
+        is_away(&self.scroll, px(self.work.insets.get().1))
+    }
+
+    pub(super) fn follow_end(&self) {
+        self.scroll.set_follow_mode(gpui::FollowMode::Tail);
+        self.scroll.scroll_to_end();
+    }
+
+    fn conversation_footer(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
+        let (cards, question) = self.request_cards(width - 28., cx);
+        let asks = self.asks_question();
         div()
+            .occlude()
+            .w_full()
             .min_h_0()
             .flex()
             .flex_col()
-            .children(working)
             .when(!cards.is_empty(), |d| {
                 d.child(
                     div()
                         .id("requests")
                         .min_h_0()
+                        .max_h(px(560.))
                         .overflow_y_scroll()
                         .px(px(14.))
-                        .pt(px(6.))
                         .pb(px(10.5))
                         .flex()
                         .flex_col()
@@ -757,23 +810,30 @@ impl App {
                         .children(cards),
                 )
             })
-            .when(!self.asks_question(), |d| {
-                let bg = self.settings.prefs.appearance.palette().bg;
-                d.relative()
-                    .child(self.composer(cx))
-                    .child(draft::shadow_edge(bg, 6.))
-            })
+            .children(
+                question.map(|card| div().min_h_0().flex().flex_col().px(px(14.)).child(card)),
+            )
+            .when(!asks, |d| d.child(self.composer(cx)))
+    }
+
+    #[cfg(all(target_os = "ios", not(test)))]
+    pub(super) fn shows_native_thread_header(&self) -> bool {
+        matches!(self.screen, Screen::Thread { .. })
+            && self.transition.is_none()
+            && !self.draft.has_menu()
+            && !self.covers_thread()
     }
 }
 
+const FLOAT_ABOVE: f32 = 40.5;
 const HEADER: f32 = 54.;
 
 pub(super) fn tabular() -> gpui::FontFeatures {
     gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
 }
 
-const BUBBLE_PART: f32 = 0.85;
-const BUBBLE_INSET: f32 = 12.25;
+pub(super) const BUBBLE_PART: f32 = 0.85;
+pub(super) const BUBBLE_INSET: f32 = 12.25;
 
 pub(super) fn bubble_measure(width: f32) -> f32 {
     width * BUBBLE_PART - 2. * BUBBLE_INSET
@@ -791,7 +851,6 @@ pub(super) fn user_bubble(body: Div, p: appearance::Palette) -> Div {
 pub(super) fn meta_row(user: bool, p: appearance::Palette) -> Div {
     div()
         .mt(px(3.5))
-        .h(px(28.))
         .flex()
         .items_center()
         .gap(px(3.5))
@@ -814,14 +873,4 @@ pub(super) fn meta_button(id: String, label: String, icon: Div) -> gpui::Statefu
         .items_center()
         .justify_center()
         .child(icon)
-}
-
-fn elapsed(ms: i64) -> String {
-    let seconds = (ms / 1000).max(0);
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
 }

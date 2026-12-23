@@ -79,7 +79,7 @@ impl Act {
             Action::Settle => Self::Settle,
             Action::Unsettle => Self::Unsettle,
             Action::Snooze(_) => Self::Snooze,
-            Action::Wake => Self::Wake,
+            Action::Wake | Action::Fork { .. } => Self::Wake,
         }
     }
 
@@ -512,6 +512,7 @@ impl App {
             Action::Unsettle => "The thread could not be un-settled.",
             Action::Snooze(_) => "The thread could not be snoozed.",
             Action::Wake => "The thread could not be woken.",
+            Action::Fork { .. } => "The thread could not be forked.",
         });
     }
 

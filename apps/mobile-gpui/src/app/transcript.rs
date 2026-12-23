@@ -1,21 +1,35 @@
+mod code;
+mod contrast;
+mod inline;
+mod links;
+mod list;
 mod math;
+mod table;
 use super::{
     App, Entry,
     appearance::{Palette, tint},
     draft::syntax::Source,
 };
 use gpui::{
-    ClipboardItem, Context, Div, FontStyle, FontWeight, HighlightStyle, InteractiveText,
-    SharedString, StrikethroughStyle, StyledText, div, prelude::*, px, rgb,
+    Context, Div, FontStyle, FontWeight, HighlightStyle, Rgba, SharedString, StrikethroughStyle,
+    StyledText, Window, div, prelude::*, px, rgb,
 };
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
-use std::{cell::Cell, collections::VecDeque, ops::Range, rc::Rc, sync::Arc};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+};
+
+const HAIRLINE: f32 = 1. / 3.;
 
 #[derive(Default)]
 pub(super) struct Cache(VecDeque<Cached>);
 
 struct Cached {
-    index: usize,
+    id: String,
     math: bool,
     text: Arc<str>,
     blocks: Rc<[Block]>,
@@ -28,19 +42,20 @@ impl Cache {
 
     // Only rows requested by the virtual list are parsed. Streaming replaces the
     // Arc for one row, so unchanged rows keep their tokenization jobs.
-    pub(super) fn blocks(&mut self, index: usize, entry: &Entry, math: bool) -> Rc<[Block]> {
-        if let Some(pos) = self.0.iter().position(|row| row.index == index) {
-            let row = self.0.remove(pos).unwrap();
-            if row.math == math && (Arc::ptr_eq(&row.text, &entry.text) || row.text == entry.text) {
-                let blocks = row.blocks.clone();
-                self.0.push_front(row);
-                return blocks;
-            }
+    pub(super) fn blocks(&mut self, entry: &Entry, math: bool) -> Rc<[Block]> {
+        if let Some(pos) = self.0.iter().position(|row| row.id == entry.id)
+            && let Some(row) = self.0.remove(pos)
+            && row.math == math
+            && (Arc::ptr_eq(&row.text, &entry.text) || row.text == entry.text)
+        {
+            let blocks = row.blocks.clone();
+            self.0.push_front(row);
+            return blocks;
         }
         let blocks: Rc<[Block]> = parse_with_math(&entry.text, math).into();
         self.0.truncate(47);
         self.0.push_front(Cached {
-            index,
+            id: entry.id.clone(),
             math,
             text: entry.text.clone(),
             blocks: blocks.clone(),
@@ -64,12 +79,67 @@ struct Text {
     equations: Vec<(Range<usize>, math::Equation)>,
     spans: Vec<(Range<usize>, Style)>,
     links: Vec<(Range<usize>, String)>,
+    marks: Vec<(Range<usize>, Badge)>,
+}
+
+#[derive(Clone)]
+enum Badge {
+    File(&'static str),
+    Host(String),
+    Chip { look: String, boxed: bool },
+}
+
+struct Look {
+    ink: Ink,
+    fence: Rgba,
+    border: Rgba,
+    code_text: u32,
+    code_size: f32,
+    size: f32,
+    line_height: f32,
+    mono: &'static str,
+    light: bool,
+}
+
+/// The color of a chip that reads on every surface it can stand on.
+pub(super) fn chip_color(color: u32, p: Palette) -> u32 {
+    let surfaces: Vec<_> = [(p.bubble, p.bubble_text), (p.bg, p.text), (p.card, p.text)]
+        .into_iter()
+        .filter(|(_, own)| contrast::dark(*own) == contrast::dark(p.text))
+        .map(|(surface, _)| surface)
+        .collect();
+    contrast::accent(color, &surfaces, 5.)
+}
+
+fn readable(color: u32, p: Palette, user: bool) -> u32 {
+    type Seen = ([u32; 6], HashMap<u32, u32>);
+    thread_local! {
+        static SEEN: RefCell<Seen> = RefCell::default();
+    }
+    let text = if user { p.bubble_text } else { p.text };
+    let key = [p.bubble, p.bubble_text, p.bg, p.card, p.text, text];
+    SEEN.with_borrow_mut(|(kept, colors)| {
+        if *kept != key {
+            colors.clear();
+            *kept = key;
+        }
+        *colors.entry(color).or_insert_with(|| {
+            let surfaces: Vec<_> = [(p.bubble, p.bubble_text), (p.bg, p.text), (p.card, p.text)]
+                .into_iter()
+                .filter(|(_, own)| contrast::dark(*own) == contrast::dark(text))
+                .map(|(surface, _)| surface)
+                .collect();
+            contrast::accent(color, &surfaces, 5.)
+        })
+    })
 }
 
 #[derive(Clone, Copy)]
 struct Ink {
     text: u32,
     link: u32,
+    palette: Palette,
+    user: bool,
     code: gpui::Rgba,
     mono: &'static str,
 }
@@ -79,7 +149,9 @@ impl Ink {
         if user {
             Self {
                 text: p.bubble_text,
-                link: p.link,
+                link: contrast::readable(p.link, p.bubble),
+                palette: p,
+                user,
                 code: tint(p.bubble_text, 0.78),
                 mono,
             }
@@ -87,9 +159,19 @@ impl Ink {
             Self {
                 text: p.text,
                 link: p.link,
+                palette: p,
+                user,
                 code: rgb(p.muted),
                 mono,
             }
+        }
+    }
+
+    fn accent(self, look: &str) -> u32 {
+        if look == "missing" {
+            self.text
+        } else {
+            readable(super::tiles::accent(look), self.palette, self.user)
         }
     }
 }
@@ -103,6 +185,81 @@ impl Text {
         }
     }
 
+    fn file(&mut self, file: links::File) {
+        let start = self.body.len();
+        self.push(&file.label, Style::default());
+        self.marks
+            .push((start..self.body.len(), Badge::File(file.icon)));
+    }
+
+    fn cut(&mut self, end: usize) {
+        self.body.truncate(end);
+        self.spans.retain(|(range, _)| range.end <= end);
+        self.links.retain(|(range, _)| range.end <= end);
+        self.marks.retain(|(range, _)| range.end <= end);
+        self.equations.retain(|(range, _)| range.end <= end);
+    }
+
+    /// The text as runs of one look each, or None when GPUI's own text can draw it.
+    fn runs(&self, ink: Ink) -> Option<Vec<inline::Run>> {
+        let plain = self.marks.is_empty() && self.links.is_empty();
+        if plain && !self.spans.iter().any(|(_, style)| style.code) {
+            return None;
+        }
+        let mut edges: Vec<_> = [0, self.body.len()]
+            .into_iter()
+            .chain(self.spans.iter().flat_map(|(r, _)| [r.start, r.end]))
+            .chain(self.marks.iter().flat_map(|(r, _)| [r.start, r.end]))
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let mut spans = self.spans.iter().peekable();
+        let mut marks = self.marks.iter().peekable();
+        let runs = edges.windows(2).filter_map(|pair| {
+            let &[start, end] = pair else { return None };
+            while spans.next_if(|(range, _)| range.end <= start).is_some() {}
+            while marks.next_if(|(range, _)| range.end <= start).is_some() {}
+            let style = spans
+                .peek()
+                .filter(|(range, _)| range.start <= start)
+                .map_or_else(Style::default, |(_, style)| *style);
+            let badge = marks
+                .peek()
+                .filter(|(range, _)| range.start == start)
+                .map(|(_, badge)| badge);
+            let (mark, chip, pill) = match badge {
+                Some(Badge::File(icon)) => {
+                    let color = ink.accent("mention");
+                    (links::file_mark(icon), Some(color), true)
+                }
+                Some(Badge::Host(host)) => (links::host_mark(host, ink.link), None, false),
+                Some(Badge::Chip { look, boxed }) => {
+                    let color = ink.accent(look);
+                    let label = self.body.get(start..end).unwrap_or_default();
+                    let name = label.rsplit_once(" · ").map_or(label, |(name, _)| name);
+                    (links::chip_mark(look, name, color), Some(color), *boxed)
+                }
+                None => (None, None, false),
+            };
+            let color = if let Some(color) = chip {
+                Some(rgb(color).into())
+            } else if style.link {
+                Some(rgb(ink.link).into())
+            } else {
+                style.code.then(|| ink.code.into())
+            };
+            Some(inline::Run {
+                range: start..end,
+                style,
+                color,
+                mark,
+                chip: chip.is_some(),
+                pill,
+            })
+        });
+        Some(runs.collect())
+    }
+
     fn equation(&mut self, tex: String, display: bool) {
         let start = self.body.len();
         self.body.push_str(&tex);
@@ -112,9 +269,9 @@ impl Text {
         }
     }
 
-    fn rich(&self, ink: Ink, index: usize, size: f32, cx: &Context<App>) -> gpui::AnyElement {
+    fn rich(&self, ink: Ink, row: &SharedString, size: f32, cx: &Context<App>) -> gpui::AnyElement {
         if self.equations.is_empty() {
-            return self.view(ink);
+            return self.view(ink, row, cx);
         }
         let mut line = div().flex().flex_wrap().items_center().min_w_0();
         let mut start = 0;
@@ -124,7 +281,7 @@ impl Text {
                     div()
                         .id(("before", i))
                         .min_w_0()
-                        .child(self.part(start..range.start).view(ink)),
+                        .child(self.part(start..range.start).view(ink, row, cx)),
                 );
             }
             line = line.child(
@@ -132,7 +289,7 @@ impl Text {
                     .id(("math", i))
                     .min_w_0()
                     .max_w_full()
-                    .child(eq.view(index, size, ink.text, cx)),
+                    .child(eq.view(row, size, ink.text, cx)),
             );
             start = range.end;
         }
@@ -140,7 +297,7 @@ impl Text {
             line = line.child(
                 div()
                     .min_w_0()
-                    .child(self.part(start..self.body.len()).view(ink)),
+                    .child(self.part(start..self.body.len()).view(ink, row, cx)),
             );
         }
         line.into_any_element()
@@ -164,22 +321,30 @@ impl Text {
                 .iter()
                 .filter_map(|(r, s)| Some((within(r)?, s.clone())))
                 .collect(),
+            marks: self
+                .marks
+                .iter()
+                .filter_map(|(r, badge)| Some((within(r)?, badge.clone())))
+                .collect(),
             ..Default::default()
         }
     }
 
-    fn view(&self, ink: Ink) -> gpui::AnyElement {
-        let text = StyledText::new(self.body.clone())
+    fn view(&self, ink: Ink, row: &SharedString, cx: &Context<App>) -> gpui::AnyElement {
+        if let Some(runs) = self.runs(ink) {
+            let (app, row) = (cx.weak_entity(), row.clone());
+            let follow = Rc::new(move |url: &str, window: &mut Window, cx: &mut gpui::App| {
+                let _ = app.update(cx, |app, cx| app.follow_link(url, &row, window, cx));
+            });
+            let links = self.links.clone();
+            return inline::Flow::new(self.body.clone(), runs, links, ink.mono, follow)
+                .into_any_element();
+        }
+        StyledText::new(self.body.clone())
             .with_highlights(self.spans.iter().map(|(range, style)| {
-                let color = if style.link {
-                    Some(rgb(ink.link).into())
-                } else {
-                    style.code.then(|| ink.code.into())
-                };
                 (
                     range.clone(),
                     HighlightStyle {
-                        color,
                         font_weight: style.strong.then_some(FontWeight::BOLD),
                         font_style: style.emphasis.then_some(FontStyle::Italic),
                         strikethrough: style.strike.then_some(StrikethroughStyle {
@@ -190,18 +355,6 @@ impl Text {
                     },
                 )
             }))
-            .with_font_family_overrides(
-                self.spans
-                    .iter()
-                    .filter(|(_, style)| style.code)
-                    .map(|(range, _)| (range.clone(), SharedString::from(ink.mono))),
-            );
-        if self.links.is_empty() {
-            return text.into_any_element();
-        }
-        let (ranges, urls): (Vec<_>, Vec<_>) = self.links.iter().cloned().unzip();
-        InteractiveText::new("links", text)
-            .on_click(ranges, move |i, _, cx| cx.open_url(&urls[i]))
             .into_any_element()
     }
 }
@@ -215,62 +368,56 @@ enum Marker {
 
 pub(super) struct Block {
     quote: bool,
-    gutter: f32,
-    marker: Option<(Marker, f32)>,
+    place: Option<list::Place>,
+    marker: Option<Marker>,
+    starts_list: bool,
     content: Content,
 }
 
 impl Block {
-    fn space_before(&self) -> f32 {
-        match self.content {
-            Content::Prose(_, Some(_)) | Content::Divider => 8.,
-            Content::Code { .. } | Content::Table(_) | Content::Image { .. } => 4.,
-            Content::Prose(..) => 0.,
-        }
+    fn apart(&self) -> bool {
+        matches!(
+            self.content,
+            Content::Code(_) | Content::Table(..) | Content::Image { .. }
+        )
     }
 
-    fn space_after(&self) -> f32 {
-        match self.content {
-            Content::Code { .. } | Content::Table(_) | Content::Image { .. } => 12.,
-            _ => 8.,
-        }
-    }
-
+    // A heading keeps its own space only where a text segment starts; after other text the
+    // two margins collapse.
     fn gap(&self, previous: Option<&Self>) -> f32 {
+        let heading = matches!(self.content, Content::Prose(_, Some(_)));
         let Some(previous) = previous else {
-            return 0.;
+            return if heading { 8. } else { 0. };
         };
-        let tight = previous.gutter > 0.
-            && self.marker.is_some()
-            && matches!(previous.content, Content::Prose(_, None))
-            && matches!(self.content, Content::Prose(_, None));
-        if tight {
-            0.
-        } else {
-            previous.space_after() + self.space_before()
+        let plain = |block: &Self| matches!(block.content, Content::Prose(_, None));
+        if previous.place.is_some() && self.marker.is_some() && plain(previous) && plain(self) {
+            let new_list = self.place.map(|place| place.depth) == Some(0) && self.starts_list;
+            return if new_list { 8. } else { 0. };
         }
+        let after = if previous.apart() { 12. } else { 8. };
+        let after_quote = previous.quote && !self.quote;
+        let before = match self.content {
+            Content::Divider => 8.,
+            _ if heading && (previous.apart() || after_quote) => 8.,
+            _ if self.apart() => 4.,
+            _ => 0.,
+        };
+        after + before
     }
 }
 
 enum Content {
-    Image {
-        url: String,
-        alt: String,
-    },
+    Image { url: String, alt: String },
     Prose(Text, Option<usize>),
-    Code {
-        language: String,
-        source: String,
-        syntax: Source,
-        wrap: Rc<Cell<Option<bool>>>,
-    },
-    Table(Vec<Vec<Text>>),
+    Code(code::Fence),
+    Table(Vec<Vec<Text>>, Vec<Alignment>),
     Divider,
 }
 
 struct List {
     next: Option<u64>,
-    column: f32,
+    kind: Marker,
+    first: usize,
 }
 
 #[derive(Default)]
@@ -285,25 +432,43 @@ struct Document {
 
 impl Document {
     fn add(&mut self, content: Content) {
-        let marker = self.marker.take();
         self.blocks.push(Block {
             quote: self.quotes > 0,
-            gutter: self.lists.iter().take(5).map(|list| list.column).sum(),
-            marker: marker.zip(self.lists.last().map(|list| list.column)),
+            place: self.lists.last().map(|list| list::Place {
+                depth: self.lists.len() - 1,
+                kind: list.kind,
+                widest: 0,
+            }),
+            starts_list: self
+                .lists
+                .last()
+                .is_some_and(|list| list.first == self.blocks.len()),
+            marker: self.marker.take(),
             content,
         });
     }
 
     fn mark(&mut self, marker: Marker) {
-        let Some(list) = self.lists.last_mut() else {
+        if let Some(list) = self.lists.last_mut() {
+            list.kind = marker;
+            self.marker = Some(marker);
+        }
+    }
+
+    // Every number in a list is as wide as the last one.
+    fn close_list(&mut self) {
+        self.flush();
+        let Some(list) = self.lists.pop() else {
             return;
         };
-        list.column = match marker {
-            Marker::Bullet => 15.,
-            Marker::Number(n) => (n.checked_ilog10().unwrap_or(0) as f32 * 9. + 20.).max(27.),
-            Marker::Task(_) => 26.,
-        };
-        self.marker = Some(marker);
+        let (depth, widest) = (self.lists.len(), list.next.unwrap_or(1).saturating_sub(1));
+        for block in self.blocks.iter_mut().skip(list.first) {
+            if let Some(place) = &mut block.place
+                && place.depth == depth
+            {
+                place.widest = widest;
+            }
+        }
     }
 
     // An item without text still shows its bullet.
@@ -322,9 +487,53 @@ impl Document {
     }
 }
 
+/// What the chip of a destination looks like, and its label when the destination holds it.
+/// A chip with a label of its own is one unbreakable box, as is a file with its size.
+fn chip(destination: &str) -> Option<(String, Option<String>)> {
+    if let Some(rest) = destination.strip_prefix("t3-context://v1/") {
+        let look = rest.split('/').next().unwrap_or_default();
+        return Some((look.to_owned(), None));
+    }
+    if crate::composer_context::thread_link(destination).is_some() {
+        return Some(("thread".to_owned(), None));
+    }
+    if !destination.starts_with("t3-citation://v1/") {
+        return None;
+    }
+    let url = url::Url::parse(destination).ok()?;
+    let value = |key: &str| {
+        let mut own = url.query_pairs().filter(|(name, _)| name == key);
+        let (_, value) = own.next()?;
+        own.next().is_none().then_some(value)
+    };
+    let place = |key| value(key)?.parse::<u64>().ok();
+    let whole = value("prefix").is_some()
+        && value("suffix").is_some()
+        && !value("text")?.trim().is_empty()
+        && place("start")? < place("end")?
+        && url.path().split('/').count() == 4;
+    if !whole {
+        return None;
+    }
+    let said = ["comment", "text"].into_iter().find_map(|key| {
+        let (_, value) = url.query_pairs().find(|(name, _)| name == key)?;
+        let words = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!words.is_empty()).then_some(words)
+    })?;
+    let mut label: String = said.chars().take(64).collect();
+    if label.len() < said.len() {
+        label.push('…');
+    }
+    Some(("citation".to_owned(), Some(label)))
+}
+
 fn web_link(destination: &str) -> bool {
     url::Url::parse(destination)
         .is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.has_host())
+}
+
+pub(super) fn file_icon(name: &str) -> Option<Arc<gpui::Image>> {
+    links::file_mark(links::icon(name)).map(|mark| mark.image)
 }
 
 pub(super) fn images(blocks: &[Block]) -> Vec<(String, String)> {
@@ -398,6 +607,7 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     options.set(Options::ENABLE_MATH, enabled);
     let mut in_table = false;
+    let mut align = Vec::new();
     let mut events = Parser::new_ext(markdown, options).into_offset_iter();
     while let Some((event, span)) = events.next() {
         match event {
@@ -419,6 +629,12 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
                 doc.flush();
             }
             Event::DisplayMath(tex) => doc.text.equation(tex.into_string(), true),
+            Event::Code(code)
+                if links.is_empty()
+                    && let Some(file) = links::inline_file(&code) =>
+            {
+                doc.text.file(file)
+            }
             Event::Code(code) => doc.text.push(
                 &code,
                 Style {
@@ -458,15 +674,33 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
                 });
             }
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
-                links.push((doc.text.body.len(), style.link, dest_url));
-                style.link = style.link || web_link(&links.last().unwrap().2);
+                let start = doc.text.body.len();
+                let previous = style.link;
+                style.link = previous || web_link(&dest_url);
+                links.push((start, previous, dest_url));
             }
-            Event::End(TagEnd::Link | TagEnd::Image) => {
+            Event::End(end @ (TagEnd::Link | TagEnd::Image)) => {
                 if let Some((start, previous, dest)) = links.pop() {
-                    if dest.starts_with("t3-context://v1/") {
-                        if doc.text.body.len() == start {
+                    if end == TagEnd::Link
+                        && !style.link
+                        && let Some(file) = links::file(&dest)
+                    {
+                        doc.text.cut(start);
+                        doc.text.file(file);
+                    } else if let Some((look, label)) = chip(&dest) {
+                        if let Some(label) = label {
+                            doc.text.cut(start);
+                            doc.text.push(&label, style);
+                        } else if doc.text.body.len() == start {
                             doc.text.push("Attachment", style);
                         }
+                        let range = start..doc.text.body.len();
+                        let boxed = matches!(&*look, "image" | "video" | "file" | "citation");
+                        let chip = Badge::Chip { look, boxed };
+                        doc.text.marks.push((range.clone(), chip));
+                        doc.text.links.push((range, dest.to_string()));
+                        style.link = previous;
+                        continue;
                     } else if doc.text.body.len() == start {
                         let host = url::Url::parse(&dest)
                             .ok()
@@ -477,6 +711,15 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
                         doc.text
                             .links
                             .push((start..doc.text.body.len(), dest.to_string()));
+                        if let Some(host) = url::Url::parse(&dest)
+                            .ok()
+                            .and_then(|url| url.host_str().map(str::to_owned))
+                            .filter(|host| links::host_mark(host, 0).is_some())
+                        {
+                            doc.text
+                                .marks
+                                .push((start..doc.text.body.len(), Badge::Host(host)));
+                        }
                     }
                     style.link = previous;
                 }
@@ -501,13 +744,11 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
                 doc.close_item();
                 doc.lists.push(List {
                     next: start,
-                    column: 0.,
+                    kind: Marker::Bullet,
+                    first: doc.blocks.len(),
                 });
             }
-            Event::End(TagEnd::List(_)) => {
-                doc.flush();
-                doc.lists.pop();
-            }
+            Event::End(TagEnd::List(_)) => doc.close_list(),
             Event::Start(Tag::Item) => {
                 doc.flush();
                 let next = doc.lists.last_mut().and_then(|list| list.next.as_mut());
@@ -547,19 +788,20 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
                     doc.flush();
                     continue;
                 }
-                doc.add(Content::Code {
+                doc.add(Content::Code(code::Fence {
                     language,
                     source,
                     syntax: Source::default(),
                     wrap: Rc::default(),
-                });
+                }));
             }
             Event::Rule => {
                 doc.flush();
                 doc.add(Content::Divider);
             }
-            Event::Start(Tag::Table(_)) => {
+            Event::Start(Tag::Table(columns)) => {
                 doc.flush();
+                align = columns;
                 in_table = true;
             }
             Event::End(TagEnd::TableCell) => row.push(std::mem::take(&mut doc.text)),
@@ -568,7 +810,10 @@ fn parse_with_math(markdown: &str, enabled: bool) -> Vec<Block> {
             }
             Event::End(TagEnd::Table) => {
                 in_table = false;
-                doc.add(Content::Table(std::mem::take(&mut table)));
+                doc.add(Content::Table(
+                    std::mem::take(&mut table),
+                    std::mem::take(&mut align),
+                ));
             }
             _ => {}
         }
@@ -585,79 +830,62 @@ pub(super) fn blocks(markdown: &str) -> Rc<[Block]> {
     parse_with_math(markdown, false).into()
 }
 
-const WRAP_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round"><path d="M4 6h16M4 10h10M4 14h16M4 18h10"/></svg>"#;
-const CHECKED_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/></svg>"#;
-const UNCHECKED_GLYPH: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>"#;
-
-fn bullet(marker: Marker, column: f32, line: f32, scale: f32, ink: Ink) -> Div {
-    let slot = div()
-        .absolute()
-        .top_0()
-        .w(px(column))
-        .h(px(line))
-        .flex()
-        .items_center();
-    match marker {
-        Marker::Bullet => slot.child(div().size(px(6. * scale)).rounded_full().bg(rgb(ink.text))),
-        Marker::Number(n) => slot
-            .justify_end()
-            .pr(px(6. * scale))
-            .whitespace_nowrap()
-            .child(format!("{n}.")),
-        Marker::Task(done) => {
-            let (name, color, glyph) = if done {
-                ("checkmark.square.fill", ink.link, CHECKED_GLYPH)
-            } else {
-                ("square", ink.text, UNCHECKED_GLYPH)
-            };
-            slot.child(crate::icons::symbol(name, 17. * scale, false, color, glyph))
-        }
-    }
-}
-
 // `width` is the space the text itself has.
 pub(super) fn message(
     blocks: &[Block],
     app: &mut App,
-    index: usize,
+    row: &SharedString,
     user: bool,
     width: f32,
     cx: &Context<App>,
 ) -> Div {
     let prefs = &app.settings.prefs.appearance;
     let p = prefs.palette();
-    let text_size = prefs.text_size();
-    let size = prefs.transcript_code_size();
+    let size = prefs.text_size();
+    let scale = size / 16.;
     let mono = prefs.mono();
-    let light = prefs.is_light();
-    let default_wrap = prefs.wrap_code();
-    let scale = text_size / 16.;
-    let line_height = (23. * scale).round().max(18.);
-    let ink = Ink::new(p, user, mono);
     let (fence, border) = if user {
         (tint(0, 0.16), tint(p.bubble_text, 0.3))
     } else {
         (rgb(p.code_bg), rgb(p.line))
     };
+    let look = Look {
+        ink: Ink::new(p, user, mono),
+        fence,
+        border,
+        code_text: if user { p.bubble_text } else { p.code_text },
+        code_size: prefs.transcript_code_size(),
+        size,
+        line_height: (23. * scale).round().max(18.),
+        mono,
+        light: prefs.is_light(),
+    };
+    let font = gpui::font(prefs.font());
     div()
         .flex()
         .flex_col()
         .min_w_0()
-        .line_height(px(line_height))
+        .line_height(px(look.line_height))
         .children(blocks.iter().enumerate().map(|(i, block)| {
-            let gutter = block.gutter * scale;
-            let inner = width - gutter - if block.quote { 14. } else { 0. };
-            let mut lead = line_height;
+            let indent = block
+                .place
+                .map_or(0., |place| place.indent(&font, size, cx));
+            let inner = width - indent - if block.quote { 14. } else { 0. };
+            let mut lead = look.line_height;
             let body = match &block.content {
-                Content::Image { url, alt } => app.markdown_image(index, i, url, alt, inner, cx),
+                Content::Image { url, alt } => app.markdown_image(row, i, url, alt, inner, cx),
                 Content::Prose(text, heading) => {
                     let heading = heading.map(|level| {
-                        let base: f32 = [21., 19., 17., 15., 15., 15.][level - 1];
-                        let minimum: f32 = [16., 14., 13., 12., 12., 12.][level - 1];
+                        let (base, minimum) = match level {
+                            1 => (21., 16.),
+                            2 => (19., 14.),
+                            3 => (17., 13.),
+                            _ => (15., 12.),
+                        };
                         (base * scale).round().max(minimum)
                     });
                     if let Some(size) = heading {
-                        lead = (size * 1.35).round();
+                        lead = size * 1.35;
                     }
                     div()
                         .min_h(px(lead))
@@ -666,151 +894,10 @@ pub(super) fn message(
                                 .text_size(px(size))
                                 .line_height(px(lead))
                         })
-                        .child(text.rich(ink, index, text_size, cx))
+                        .child(text.rich(look.ink, row, size, cx))
                 }
-                Content::Code {
-                    language,
-                    source,
-                    syntax,
-                    wrap,
-                } => {
-                    let wrapped = wrap.get().unwrap_or(default_wrap);
-                    let wrap = wrap.clone();
-                    let copy = source.clone();
-                    let code = div()
-                        .p_3()
-                        .font_family(mono)
-                        .text_size(px(size))
-                        .line_height(px((size * 1.6).round()))
-                        .when(!wrapped, |d| d.whitespace_nowrap())
-                        .child(syntax.highlight(language, source.clone(), light, cx));
-                    div()
-                        .min_w_0()
-                        .rounded(px(8.))
-                        .border(px(0.5))
-                        .border_color(border)
-                        .overflow_hidden()
-                        .bg(fence)
-                        .text_color(rgb(if user { p.bubble_text } else { p.code_text }))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .min_h(px(32.))
-                                .pl(px(12.))
-                                .pr(px(5.))
-                                .text_size(px(size * 0.85))
-                                .text_color(tint(ink.text, 0.6))
-                                .font_weight(crate::MEDIUM)
-                                .border_b(px(0.5))
-                                .border_color(tint(ink.text, 0.2))
-                                .child(div().flex_1().min_w_0().truncate().child(language.clone()))
-                                .child(
-                                    div()
-                                        .id("wrap")
-                                        .debug_selector(|| "wrap-code".into())
-                                        .role(gpui::Role::Button)
-                                        .aria_label(app.local(if wrapped {
-                                            "Disable line wrap"
-                                        } else {
-                                            "Wrap lines"
-                                        }))
-                                        .px(px(7.))
-                                        .py(px(9.))
-                                        .opacity(if wrapped { 1. } else { 0.6 })
-                                        .child(crate::icons::symbol(
-                                            "text.alignleft",
-                                            14.,
-                                            false,
-                                            ink.text,
-                                            WRAP_GLYPH,
-                                        ))
-                                        .on_click(cx.listener(move |app, _, _, cx| {
-                                            wrap.set(Some(!wrapped));
-                                            if app
-                                                .transcript
-                                                .as_ref()
-                                                .is_some_and(|rows| index < rows.len())
-                                            {
-                                                app.scroll.remeasure_items(index..index + 1);
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .id("copy")
-                                        .debug_selector(|| "copy-code".into())
-                                        .role(gpui::Role::Button)
-                                        .aria_label(app.local("Copy"))
-                                        .px(px(7.))
-                                        .py(px(9.))
-                                        .opacity(0.6)
-                                        .child(crate::icons::copy(14., ink.text))
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                copy.clone(),
-                                            ))
-                                        }),
-                                ),
-                        )
-                        .child(if wrapped {
-                            code.into_any_element()
-                        } else {
-                            div()
-                                .id("source")
-                                .overflow_x_scroll()
-                                .child(code)
-                                .into_any_element()
-                        })
-                }
-                Content::Table(rows) => {
-                    let columns = rows.first().map_or(0, Vec::len);
-                    let mut widths: Vec<_> = (0..columns)
-                        .map(|column| {
-                            let length = rows
-                                .iter()
-                                .filter_map(|r| r.get(column))
-                                .map(|cell| cell.body.chars().take(26).count())
-                                .max()
-                                .unwrap_or(0);
-                            (length as f32 * 8. * scale + 20.).clamp(60., 240.)
-                        })
-                        .collect();
-                    let spare = inner - 1. - widths.iter().sum::<f32>();
-                    if spare > 0. {
-                        for column in &mut widths {
-                            *column += spare / columns as f32;
-                        }
-                    }
-                    div()
-                        .rounded(px(8.))
-                        .border(px(0.5))
-                        .border_color(border)
-                        .overflow_hidden()
-                        .child(div().id("table").overflow_x_scroll().child(
-                            div().w(px(widths.iter().sum())).flex().flex_col().children(
-                                rows.iter().enumerate().map(|(r, row)| {
-                                    div()
-                                        .id(("row", r))
-                                        .flex()
-                                        .when(r == 0, |d| d.bg(fence).font_weight(FontWeight::BOLD))
-                                        .when(r > 0, |d| d.border_t(px(0.5)).border_color(border))
-                                        .children(row.iter().zip(&widths).enumerate().map(
-                                            |(c, (cell, width))| {
-                                                div()
-                                                    .id(("cell", c))
-                                                    .w(px(*width))
-                                                    .flex_none()
-                                                    .px(px(10.))
-                                                    .py(px(7.))
-                                                    .child(cell.rich(ink, index, text_size, cx))
-                                            },
-                                        ))
-                                }),
-                            ),
-                        ))
-                }
+                Content::Code(fence) => code::view(fence, &look, app, row, cx),
+                Content::Table(rows, align) => table::view(rows, align, &look, row, cx),
                 Content::Divider => div().h(px(1.)).bg(border),
             };
             let previous = i.checked_sub(1).and_then(|i| blocks.get(i));
@@ -831,12 +918,9 @@ pub(super) fn message(
                     div()
                         .relative()
                         .min_w_0()
-                        .pl(px(gutter))
-                        .when_some(block.marker, |d, (marker, column)| {
-                            d.child(
-                                bullet(marker, column * scale, lead, scale, ink)
-                                    .left(px(gutter - column * scale)),
-                            )
+                        .pl(px(indent))
+                        .when_some(block.place.zip(block.marker), |d, (place, marker)| {
+                            d.child(place.marker(marker, indent, lead, look.ink))
                         })
                         .child(body),
                 )
@@ -877,12 +961,12 @@ mod tests {
         let on = parse_with_math(input, true);
         assert!(matches!(&on[0].content,Content::Prose(t,_) if t.equations.len()==1));
         assert!(matches!(&on[1].content,Content::Prose(t,_) if t.equations.len()==1));
-        assert!(matches!(&on[2].content, Content::Code { .. }));
+        assert!(matches!(&on[2].content, Content::Code(_)));
         let off = parse(input);
         assert!(
             matches!(&off[0].content,Content::Prose(t,_) if t.equations.is_empty() && t.body.contains("$x^2$"))
         );
-        assert!(matches!(&off[1].content, Content::Code { .. }));
+        assert!(matches!(&off[1].content, Content::Code(_)));
     }
 
     #[gpui::test]
@@ -938,12 +1022,12 @@ mod tests {
                 .iter()
                 .any(|(_, style)| style.strong && style.link)
         );
-        assert!(text.body.contains("local <b>literal</b>"));
+        assert!(text.body.contains("test <b>literal</b>"));
         let Content::Prose(done, _) = &blocks[2].content else {
             panic!()
         };
         assert_eq!(done.body, "done");
-        assert!(matches!(blocks[2].marker, Some((Marker::Task(true), _))));
+        assert_eq!(blocks[2].marker, Some(Marker::Task(true)));
     }
 
     #[test]
@@ -954,24 +1038,24 @@ mod tests {
             kind: Kind::Assistant,
             text: "~~~rust\nfn main".into(),
         };
-        let old = cache.blocks(0, &entry, false);
-        assert!(Rc::ptr_eq(&old, &cache.blocks(0, &entry, false)));
+        let old = cache.blocks(&entry, false);
+        assert!(Rc::ptr_eq(&old, &cache.blocks(&entry, false)));
         entry.text = "~~~rust\nfn main() {}\n~~~\n\n| a | b |\n|---|---|\n| α | β |".into();
-        let current = cache.blocks(0, &entry, false);
+        let current = cache.blocks(&entry, false);
         assert!(!Rc::ptr_eq(&current, &old));
-        let Content::Code {
+        let Content::Code(code::Fence {
             language, source, ..
-        } = &current[0].content
+        }) = &current[0].content
         else {
             panic!()
         };
         assert_eq!(language, "rust");
         assert_eq!(source, "fn main() {}");
-        let Content::Table(rows) = &current[1].content else {
+        let Content::Table(rows, _) = &current[1].content else {
             panic!()
         };
         assert_eq!(rows[1][1].body, "β");
         cache.clear();
-        assert!(!Rc::ptr_eq(&current, &cache.blocks(0, &entry, false)));
+        assert!(!Rc::ptr_eq(&current, &cache.blocks(&entry, false)));
     }
 }

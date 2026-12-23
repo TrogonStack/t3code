@@ -238,6 +238,22 @@ pub fn import(
 const HOSTED: &str = "https://app.t3.codes/threads/";
 const CUSTOM: &str = "t3-thread://v2/";
 
+/// The environment and the thread that a link names.
+pub fn thread_link(href: &str) -> Option<(Option<String>, String)> {
+    if let Some(thread) = href.strip_prefix("t3-thread://v1/") {
+        return Some((None, decode_segment(thread)?));
+    }
+    let path = href
+        .strip_prefix(CUSTOM)
+        .or_else(|| href.strip_prefix(HOSTED))?;
+    let (environment, thread) = path.split_once('/')?;
+    Some((Some(decode_segment(environment)?), decode_segment(thread)?))
+}
+
+pub fn links_threads(text: &str) -> bool {
+    text.contains(HOSTED) || text.contains("t3-thread://v")
+}
+
 pub fn contains_threads(text: &str) -> bool {
     text.contains(HOSTED) || text.contains(CUSTOM) || text.contains("t3-context://v1/thread/")
 }

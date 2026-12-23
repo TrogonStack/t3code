@@ -86,6 +86,17 @@ impl Calls {
                     .insert(key, (request, Instant::now() + Duration::from_secs(20)));
                 Some(frame)
             }
+            media::Request::Item {
+                epoch,
+                ref thread,
+                ref item,
+                ..
+            } => {
+                let (key, frame) = media::Request::item_frame(rpc, access, epoch, thread, item)?;
+                self.pending
+                    .insert(key, (request, Instant::now() + Duration::from_secs(20)));
+                Some(frame)
+            }
         }
     }
     pub fn expire(&mut self) -> Vec<String> {
@@ -103,13 +114,23 @@ impl Calls {
         let Some((req, _)) = self.pending.remove(id) else {
             return false;
         };
+        if let media::Request::Item { reply, .. } = req {
+            let _ = reply.try_send(match event {
+                Event::Failed { message, .. } => Err(message.clone()),
+                Event::Done { value, .. } => {
+                    Ok(super::activity::Activity::read(&value["item"]).map(Box::new))
+                }
+                _ => Ok(None),
+            });
+            return true;
+        }
         if let Some(url) = reqwest::Url::parse(base)
             .ok()
             .and_then(|base| favicons::resolve(&base, path?))
         {
             self.active.push(Box::pin(async move {
                 match req {
-                    media::Request::Remote { .. } => unreachable!("external images have no RPC"),
+                    media::Request::Remote { .. } | media::Request::Item { .. } => {}
                     media::Request::File(req) => {
                         if !req.reply.is_closed()
                             && let Some(file) = download(req.record, url).await

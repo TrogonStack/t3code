@@ -231,7 +231,6 @@ impl App {
         self.input
             .update(cx, |field, cx| field.reset(&share.text, cx));
         self.draft.attachments = files;
-        self.load_thumbnails(0, cx);
         if self.save_draft_checked(cx) {
             if share.consume().is_ok() {
                 self.incoming.pending.remove(0);

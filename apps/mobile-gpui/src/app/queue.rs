@@ -1,13 +1,14 @@
 use super::*;
 use crate::net::queue::{Action, Edit, Request, Row, State};
+use gpui::{Div, Stateful};
 use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Editor {
     pub(super) state: Option<Arc<State>>,
-    expanded: bool,
+    pub(super) sheet: Option<queue_sheet::Sheet>,
     pub(super) edit: Option<Draft>,
-    pending: bool,
+    pub(super) pending: bool,
 }
 
 pub(super) struct Draft {
@@ -17,7 +18,12 @@ pub(super) struct Draft {
     pub(super) files: crate::net::uploads::Files,
     pub(super) removed: Vec<String>,
     pub(super) picking: bool,
-    selecting: bool,
+}
+
+pub(super) struct Allowed {
+    pub(super) send: bool,
+    pub(super) edit: bool,
+    pub(super) remove: bool,
 }
 
 impl Editor {
@@ -27,6 +33,25 @@ impl Editor {
     pub(super) fn disconnected(&mut self) {
         self.pending = false;
         self.edit = None;
+        self.sheet = None;
+    }
+    pub(super) fn row(&self, run: &str) -> Option<&Row> {
+        self.state.as_ref()?.rows.iter().find(|row| row.id == run)
+    }
+    pub(super) fn edited(&self) -> Option<(&Row, &Draft)> {
+        let draft = self.edit.as_ref()?;
+        Some((self.row(&draft.id)?, draft))
+    }
+    /// A question must be answered before a queued message can change.
+    pub(super) fn asks(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|state| !state.requests.inputs.is_empty())
+    }
+    pub(super) fn waits(&self) -> bool {
+        self.state.as_ref().is_some_and(|state| {
+            (state.held || state.continuation.is_some()) && !state.blocked && state.active.is_none()
+        })
     }
     pub(super) fn receive(&mut self, state: Arc<State>) {
         if self.edit.as_ref().is_some_and(|draft| {
@@ -42,30 +67,8 @@ impl Editor {
         }) {
             self.edit = None;
         }
-        if state.rows.is_empty() {
-            self.expanded = false;
-        }
         self.state = Some(state);
     }
-}
-
-fn button(id: impl Into<String>, title: String, color: u32) -> gpui::Stateful<gpui::Div> {
-    let id = id.into();
-    div()
-        .id(id.clone())
-        .debug_selector(|| id)
-        .role(gpui::Role::Button)
-        .aria_label(title.clone())
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .min_h(px(44.))
-        .min_w(px(44.))
-        .px_1()
-        .text_size(px(14.))
-        .text_color(rgb(color))
-        .child(title)
 }
 
 impl App {
@@ -117,6 +120,7 @@ impl App {
         } else {
             "Could not update the queue. Check the thread before retrying."
         };
+        let edits = matches!(action, Action::Edit(_));
         let (reply, rx) = async_channel::bounded(1);
         let editor = self.input.entity_id();
         let request = Request {
@@ -145,7 +149,9 @@ impl App {
                     }
                     app.queue.pending = false;
                     if success {
-                        app.queue.edit = None;
+                        if edits {
+                            app.queue.edit = None;
+                        }
                     } else {
                         app.send_error = Some(app.local(failure));
                     }
@@ -157,249 +163,198 @@ impl App {
         cx.notify();
     }
 
-    pub(super) fn queue_panel(&self, cx: &Context<Self>) -> Option<gpui::Div> {
-        let state = self.queue.state.as_ref()?;
-        let p = self.settings.prefs.appearance.palette();
-        let action = |id: String, label: &str, action: Action| {
-            let color = if matches!(action, Action::Remove(_)) {
-                p.danger
-            } else {
-                p.accent
-            };
-            button(id, self.local(label), color).on_click(
-                cx.listener(move |app, _, w, cx| app.control_queue(action.clone(), w, cx)),
-            )
-        };
-        let panel = div()
-            .flex_none()
-            .rounded(px(16.))
-            .px_2()
-            .bg(rgb(p.panel))
-            .text_color(rgb(p.text))
-            .flex()
-            .flex_col();
-        if self.queue.pending {
-            return Some(panel.py_2().child(self.local("Updating…")));
-        }
-        if let Some(draft) = &self.queue.edit {
-            let row = state.rows.iter().find(|row| row.id == draft.id)?;
-            return Some(self.queued_editor(panel, row, draft, cx));
-        }
-        if state.rows.is_empty() && state.continuation.is_none() && !state.held {
-            return None;
-        }
-        let mut header = div().flex().items_center().gap_1();
-        if !state.rows.is_empty() {
-            let title = if self.queue.expanded {
-                "Done"
-            } else if state.held {
-                "Paused"
-            } else {
-                "Queued"
-            };
-            header = header.child(
-                button(
-                    "show-queue",
-                    format!("{} ({})", self.local(title), state.rows.len()),
-                    p.accent,
-                )
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.queue.expanded = !app.queue.expanded;
-                    cx.notify();
-                })),
-            );
-        }
-        let status = if state.blocked {
-            "Waiting for input"
-        } else {
-            ""
-        };
-        header = header.child(
-            div()
-                .min_w_0()
-                .flex_1()
-                .truncate()
-                .text_size(px(14.))
-                .text_color(rgb(p.muted))
-                .child(self.local(status)),
-        );
-        if (state.held || state.continuation.is_some()) && !state.blocked && state.active.is_none()
-        {
-            header = header.child(action("resume-queue".into(), "Resume", Action::Resume));
-        }
-        let mut panel = panel.child(header);
-        if self.queue.expanded {
-            let mut list = div().id("queue-list").max_h(px(190.)).overflow_y_scroll();
-            for (i, row) in state.rows.iter().enumerate() {
-                let id = row.id.clone();
-                let mut buttons = div().flex().flex_wrap().items_center().gap_1();
-                if state.active.is_none() {
-                    buttons = buttons.child(action(
-                        format!("start-queued-{i}"),
-                        "Send now",
-                        Action::Start(id.clone()),
-                    ));
-                } else if state.promote && !row.own_turn {
-                    buttons = buttons.child(action(
-                        format!("steer-queued-{i}"),
-                        "Steer",
-                        Action::Promote(id.clone()),
-                    ));
-                }
-                if row.editable {
-                    let run = id.clone();
-                    buttons = buttons.child(
-                        button(format!("edit-queued-{i}"), self.local("Edit"), p.accent).on_click(
-                            cx.listener(move |app, _, window, cx| {
-                                let Some(row) = app
-                                    .queue
-                                    .state
-                                    .as_ref()
-                                    .and_then(|s| s.rows.iter().find(|r| r.id == run))
-                                else {
-                                    return;
-                                };
-                                let field = cx.new(|cx| {
-                                    TextInput::new(
-                                        "",
-                                        if row.text == crate::net::uploads::ONLY_FILES {
-                                            ""
-                                        } else {
-                                            &row.text
-                                        },
-                                        cx,
-                                    )
-                                    .multiline(px(23.), px(115.))
-                                    .inline()
-                                });
-                                window.focus(&field.read(cx).focus_handle(cx), cx);
-                                app.queue.edit = Some(Draft {
-                                    id: run.clone(),
-                                    field,
-                                    model: None,
-                                    removed: vec![],
-                                    files: vec![],
-                                    picking: false,
-                                    selecting: false,
-                                });
-                                cx.notify();
-                            }),
-                        ),
-                    );
-                }
-                if i > 0 {
-                    buttons = buttons.child(action(
-                        format!("up-queued-{i}"),
-                        "Up",
-                        Action::Move(id.clone(), true),
-                    ));
-                }
-                if i + 1 < state.rows.len() {
-                    buttons = buttons.child(action(
-                        format!("down-queued-{i}"),
-                        "Down",
-                        Action::Move(id.clone(), false),
-                    ));
-                }
-                buttons = buttons.child(action(
-                    format!("remove-queued-{i}"),
-                    "Remove",
-                    Action::Remove(id),
-                ));
-                let title = if row.text == crate::net::uploads::ONLY_FILES || row.text.is_empty() {
-                    format!("{} ({})", self.local("Attachments"), row.attachments.len())
-                } else {
-                    row.text.clone()
-                };
-                list = list.child(
-                    div()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(rgb(p.line))
-                        .child(div().truncate().child(title))
-                        .child(buttons),
-                );
-            }
-            panel = panel.child(list);
-        }
-        Some(panel)
+    pub(super) fn can_send_queued(&self, row: &Row) -> bool {
+        self.queue
+            .state
+            .as_ref()
+            .is_some_and(|state| state.active.is_none() || (state.promote && !row.own_turn))
     }
-}
 
-impl App {
-    fn queued_editor(
-        &self,
-        panel: gpui::Div,
-        row: &Row,
-        draft: &Draft,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
-        let p = self.settings.prefs.appearance.palette();
-        let models = self
-            .environments
-            .iter()
-            .find(|env| matches!(self.screen,Screen::Thread{owner,..} if owner==env.id))
-            .map(|e| e.models.as_slice())
-            .unwrap_or_default();
-        let current = if row.follows_thread {
-            self.local("Thread default")
+    pub(super) fn queue_allowed(&self, row: &Row) -> Allowed {
+        let free = !self.queue.pending && self.destination(false).is_ok();
+        let editing = self.queue.edit.as_ref().is_some_and(|d| d.id == row.id);
+        Allowed {
+            send: free && !editing && self.can_send_queued(row),
+            edit: free && !editing && row.editable && !self.queue.asks(),
+            remove: free,
+        }
+    }
+
+    pub(super) fn send_queued(&mut self, run: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = &self.queue.state else {
+            return;
+        };
+        let action = if state.active.is_none() {
+            Action::Start(run.into())
         } else {
-            models
+            Action::Promote(run.into())
+        };
+        crate::phone::selection_tick();
+        self.control_queue(action, window, cx);
+    }
+
+    pub(super) fn edit_queued(&mut self, run: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.queue.row(run) else {
+            return;
+        };
+        if !self.queue_allowed(row).edit {
+            return;
+        }
+        let text = if row.text == crate::net::uploads::ONLY_FILES {
+            String::new()
+        } else {
+            row.text.clone()
+        };
+        let prompt = self.reply_prompt();
+        let field = cx.new(|cx| {
+            TextInput::new(&prompt, &text, cx)
+                .prose()
+                .multiline(px(23.), px(92.))
+                .inline()
+        });
+        cx.subscribe(&field, |_, _, _: &Edited, cx| cx.notify())
+            .detach();
+        crate::phone::selection_tick();
+        window.focus(&field.read(cx).focus_handle(cx), cx);
+        self.queue.edit = Some(Draft {
+            id: run.into(),
+            field,
+            model: None,
+            removed: vec![],
+            files: vec![],
+            picking: false,
+        });
+        self.send_error = None;
+        self.close_queue(cx);
+        cx.notify();
+    }
+
+    fn cancel_queue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.blur(cx);
+        window.dismiss_virtual_keyboard();
+        self.queue.edit = None;
+        self.send_error = None;
+        cx.notify();
+    }
+
+    pub(super) fn queue_edit_ready(&self, cx: &Context<Self>) -> bool {
+        self.queue.edited().is_some_and(|(row, draft)| {
+            !self.queue.pending
+                && !draft.picking
+                && (!draft.field.read(cx).text().trim().is_empty()
+                    || !draft.files.is_empty()
+                    || row.attachments.len() > draft.removed.len())
+        })
+    }
+
+    pub(super) fn save_queue_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.queue_edit_ready(cx) {
+            return;
+        }
+        let Some((row, draft)) = self.queue.edited() else {
+            return;
+        };
+        let edit = Edit {
+            id: draft.id.clone(),
+            text: draft.field.read(cx).text(),
+            model: draft.model.clone(),
+            removed: draft.removed.clone(),
+            files: draft.files.clone(),
+            uploaded: vec![],
+        };
+        if row.edited(&edit).is_none() {
+            self.send_error = Some(self.local("Check the queued message and its attachments."));
+            cx.notify();
+            return;
+        }
+        self.control_queue(Action::Edit(edit), window, cx);
+    }
+
+    pub(super) fn queue_models(&self) -> &[Model] {
+        self.environments
+            .iter()
+            .find(|env| matches!(self.screen, Screen::Thread { owner, .. } if owner == env.id))
+            .map(|env| env.models.as_slice())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn queued_model(&self, row: &Row) -> Option<Model> {
+        let instance = row.model["instanceId"].as_str()?;
+        let slug = row.model["model"].as_str()?;
+        Some(
+            self.queue_models()
                 .iter()
-                .find(|m| row.model["instanceId"] == m.instance_id && row.model["model"] == m.slug)
-                .map(|m| m.label.clone())
-                .or_else(|| row.model["model"].as_str().map(String::from))
-                .unwrap_or_else(|| self.local("Model"))
+                .find(|m| m.instance_id == instance && m.slug == slug)
+                .cloned()
+                .unwrap_or_else(|| Model {
+                    label: slug.into(),
+                    instance_id: instance.into(),
+                    slug: slug.into(),
+                }),
+        )
+    }
+
+    pub(super) fn queued_model_label(&self, row: &Row) -> String {
+        let model = if row.follows_thread {
+            self.composer_env()
+                .and_then(|(env, _)| self.chosen_model(env))
+        } else {
+            self.queued_model(row)
         };
-        let model_button = |i: usize, label: String, model: Option<Model>| {
-            controls::row_button(format!("queue-select-model-{i}"), label.clone().into())
-                .child(div().truncate().child(label))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    if let Some(draft) = &mut app.queue.edit {
-                        draft.model = model.clone();
-                        draft.selecting = false;
-                        cx.notify();
-                    }
-                }))
-        };
-        if draft.selecting {
-            return panel
+        model.map_or_else(|| self.local("Choose model"), |model| model.label)
+    }
+
+    pub(super) fn queue_edit_banner(&self, cx: &Context<Self>) -> Option<Div> {
+        let (_, _) = self.queue.edited()?;
+        let p = self.settings.prefs.appearance.palette();
+        let saving = self.queue.pending;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .pl(px(2.))
+                .pr(px(16.))
+                .pb(px(20.))
+                .text_size(px(13.))
+                .line_height(px(17.))
+                .child(crate::icons::feed("pencil", 12., p.muted))
                 .child(
                     div()
-                        .id("queue-model-list")
-                        .max_h(px(260.))
-                        .overflow_y_scroll()
-                        .child(model_button(0, current, None))
-                        .children(
-                            models
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, m)| {
-                                    row.follows_thread
-                                        || row.model["instanceId"] != m.instance_id
-                                        || row.model["model"] != m.slug
-                                })
-                                .map(|(i, m)| {
-                                    model_button(i + 1, m.label.clone(), Some(m.clone()))
-                                }),
-                        ),
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(p.muted))
+                        .child(self.local("Editing queued message")),
                 )
                 .child(
-                    button("queue-close-model", self.local("Cancel"), p.muted).on_click(
-                        cx.listener(|app, _, _, cx| {
-                            if let Some(d) = &mut app.queue.edit {
-                                d.selecting = false;
-                                cx.notify();
-                            }
+                    div()
+                        .id("cancel-queue-edit")
+                        .debug_selector(|| "cancel-queue-edit".into())
+                        .role(gpui::Role::Button)
+                        .aria_label(self.local("Cancel editing queued message"))
+                        .px(px(7.))
+                        .py(px(6.))
+                        .text_size(px(14.))
+                        .line_height(px(19.))
+                        .font_weight(crate::MEDIUM)
+                        .text_color(rgb(p.accent))
+                        .child(self.local("Cancel"))
+                        .when(saving, |d| d.opacity(0.4))
+                        .when(!saving, |d| {
+                            d.on_click(cx.listener(|app, _, window, cx| {
+                                app.cancel_queue_edit(window, cx);
+                            }))
                         }),
-                    ),
-                );
-        }
-        let mut files = div()
-            .id("queue-edit-files")
-            .max_h(px(100.))
-            .overflow_y_scroll();
-        let mut count = 0;
+                ),
+        )
+    }
+
+    pub(super) fn queue_edit_files(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+        let Some((row, draft)) = self.queue.edited() else {
+            return vec![];
+        };
+        let mut chips = vec![];
         for (i, file) in row.attachments.iter().enumerate() {
             let Some(id) = file["id"].as_str().map(String::from) else {
                 continue;
@@ -407,7 +362,6 @@ impl App {
             if draft.removed.contains(&id) {
                 continue;
             }
-            count += 1;
             let refs: Vec<_> = row.context["records"]
                 .as_array()
                 .into_iter()
@@ -416,136 +370,104 @@ impl App {
                 .filter_map(|r| r["contextId"].as_str().map(String::from))
                 .collect();
             let name = file["name"].as_str().unwrap_or("Attachment").to_owned();
-            files = files.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(div().flex_1().truncate().child(name))
-                    .child(
-                        button(
-                            format!("queue-remove-file-{i}"),
-                            self.local("Remove"),
-                            p.danger,
-                        )
-                        .on_click(cx.listener(move |app, _, w, cx| {
-                            if let Some(d) = &mut app.queue.edit {
-                                d.removed.push(id.clone());
-                                for key in &refs {
-                                    d.field
-                                        .update(cx, |field, cx| field.remove_reference(key, w, cx));
-                                }
-                                cx.notify();
-                            }
-                        })),
-                    ),
-            );
+            let image = file["mimeType"]
+                .as_str()
+                .is_some_and(|mime| mime.starts_with("image/"));
+            let remove = cx.listener(move |app, _: &gpui::ClickEvent, window, cx| {
+                if let Some(draft) = &mut app.queue.edit {
+                    draft.removed.push(id.clone());
+                    for key in &refs {
+                        draft.field.update(cx, |field, cx| {
+                            field.remove_reference(key, window, cx);
+                        });
+                    }
+                    cx.notify();
+                }
+            });
+            chips.push(self.queue_file(format!("queue-remove-file-{i}"), name, image, remove));
         }
-        for (i, file) in draft.files.iter().enumerate() {
-            let picked = file.clone();
-            files = files.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(div().flex_1().truncate().child(file.name.clone()))
-                    .child(
-                        button(
-                            format!("queue-remove-new-{i}"),
-                            self.local("Remove"),
-                            p.danger,
-                        )
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if let Some(d) = &mut app.queue.edit {
-                                d.files.retain(|f| !Arc::ptr_eq(f, &picked));
-                                cx.notify();
-                            }
-                        })),
-                    ),
-            );
-        }
-        let title = draft
-            .model
-            .as_ref()
-            .map(|m| m.label.clone())
-            .unwrap_or(current);
-        panel
-            .pt_2()
-            .child(self.local("Edit queued message"))
-            .child(draft.field.clone())
-            .when(count > 0 || !draft.files.is_empty(), |p| p.child(files))
+        let added: Vec<_> = draft
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, file)| {
+                let picked = file.clone();
+                self.removable(
+                    self.tile(file, format!("queue-new-{i}"), false, cx),
+                    format!("queue-remove-new-{i}"),
+                    &file.name,
+                    cx.listener(move |app, _, _, cx| {
+                        if let Some(draft) = &mut app.queue.edit {
+                            draft.files.retain(|file| !Arc::ptr_eq(file, &picked));
+                            cx.notify();
+                        }
+                    }),
+                )
+            })
+            .collect();
+        let kept = (!chips.is_empty()).then(|| {
+            div()
+                .id("queue-edit-files")
+                .overflow_x_scroll()
+                .flex()
+                .gap(px(7.))
+                .children(chips)
+        });
+        let added = (!added.is_empty()).then(|| tiles::strip("queue-new-files".into(), added));
+        kept.into_iter().chain(added).collect()
+    }
+
+    pub(super) fn queue_file(
+        &self,
+        id: String,
+        name: String,
+        image: bool,
+        remove: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ) -> Div {
+        let p = self.settings.prefs.appearance.palette();
+        let symbol = if image { "photo" } else { "doc" };
+        div()
+            .flex_none()
+            .max_w(px(180.))
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .rounded(px(10.5))
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.card))
+            .py(px(3.5))
+            .pl(px(3.5))
+            .pr(px(7.))
             .child(
                 div()
+                    .size(px(21.))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .child(
-                        controls::row_button("queue-model", title.clone().into())
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().text_color(rgb(p.accent)).child(title))
-                            .on_click(cx.listener(|app, _, w, cx| {
-                                w.blur(cx);
-                                w.dismiss_virtual_keyboard();
-                                if let Some(d) = &mut app.queue.edit {
-                                    d.selecting = true;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .child(
-                        button("queue-add-files", self.local("Add files"), p.accent).on_click(
-                            cx.listener(|app, _, w, cx| {
-                                app.pick_queue_files(w, cx);
-                            }),
-                        ),
-                    ),
+                    .justify_center()
+                    .rounded(px(6.))
+                    .bg(rgb(p.subtle))
+                    .child(crate::icons::feed(symbol, 12., p.tertiary)),
             )
             .child(
                 div()
-                    .flex()
-                    .justify_between()
-                    .child(
-                        button("cancel-queue-edit", self.local("Cancel"), p.muted).on_click(
-                            cx.listener(|app, _, w, cx| {
-                                w.blur(cx);
-                                w.dismiss_virtual_keyboard();
-                                app.queue.edit = None;
-                                app.send_error = None;
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        button("save-queue-edit", self.local("Save"), p.accent).on_click(
-                            cx.listener(|app, _, w, cx| {
-                                let Some(d) = app.queue.edit.as_ref().filter(|d| !d.picking) else {
-                                    return;
-                                };
-                                let edit = Edit {
-                                    id: d.id.clone(),
-                                    text: d.field.read(cx).text(),
-                                    model: d.model.clone(),
-                                    removed: d.removed.clone(),
-                                    files: d.files.clone(),
-                                    uploaded: vec![],
-                                };
-                                let Some(row) = app
-                                    .queue
-                                    .state
-                                    .as_ref()
-                                    .and_then(|s| s.rows.iter().find(|r| r.id == edit.id))
-                                else {
-                                    return;
-                                };
-                                if row.edited(&edit).is_none() {
-                                    app.send_error = Some(
-                                        app.local("Check the queued message and its attachments."),
-                                    );
-                                    cx.notify();
-                                    return;
-                                }
-                                app.control_queue(Action::Edit(edit), w, cx);
-                            }),
-                        ),
-                    ),
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(13.))
+                    .line_height(px(17.))
+                    .child(name.clone()),
+            )
+            .child(
+                div()
+                    .id(id.clone())
+                    .debug_selector(|| id)
+                    .role(gpui::Role::Button)
+                    .aria_label(self.local("Remove {name}").replace("{name}", &name))
+                    .flex_none()
+                    .py(px(4.))
+                    .child(crate::icons::feed("xmark.circle.fill", 14., p.tertiary))
+                    .on_click(remove),
             )
     }
 }
@@ -553,7 +475,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::tests::{draw, tap};
+    use crate::app::tests::{advance_motion, draw, tap};
     #[gpui::test]
     fn editing_a_queued_row_keeps_the_reply_intact_on_failure_and_retry(
         cx: &mut gpui::TestAppContext,
@@ -589,6 +511,7 @@ mod tests {
                 editable: true,
                 own_turn: false,
                 follows_thread: true,
+                sender: None,
             };
             app.apply(
                 2,
@@ -605,7 +528,12 @@ mod tests {
         });
         draw(cx);
         tap(cx, "show-queue");
+        advance_motion(cx, 400);
+        draw(cx);
         tap(cx, "edit-queued-0");
+        advance_motion(cx, 400);
+        draw(cx);
+        assert!(cx.debug_bounds("queue-sheet").is_none());
         cx.simulate_input(" now");
         draw(cx);
         for success in [false, true] {

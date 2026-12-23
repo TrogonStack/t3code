@@ -45,6 +45,53 @@ fn records(id: u8, text: &str) -> Vec<u32> {
 
 type Span = (Range<usize>, usize);
 
+/// The colors mobile's native markdown fences use, by lexer token.
+fn fence_color(token: usize, light: bool) -> Option<u32> {
+    let (on_light, on_dark) = match token {
+        1..=3 | 6 | 7 | 24 | 29 | 30 | 42 | 43 | 66 => (0x0550ae, 0x79c0ff),
+        4 | 5 => (0x6e7781, 0x8b949e),
+        8 | 23 | 55..=57 | 61 | 68 | 70 => (0x953800, 0xffa657),
+        14..=16 => (0x8250df, 0xd2a8ff),
+        17..=20 | 27 | 63 => (0xcf222e, 0xff7b72),
+        44..=48 | 65 => (0x0a3069, 0xa5d6ff),
+        41 | 49 | 51 | 67 => (0x116329, 0x7ee787),
+        _ => return None,
+    };
+    Some(if light { on_light } else { on_dark })
+}
+
+/// Fences mobile's markdown view colors itself; every other language takes the editor theme.
+fn native_fence(language: &str) -> bool {
+    matches!(
+        language,
+        "bash"
+            | "c"
+            | "css"
+            | "go"
+            | "golang"
+            | "html"
+            | "java"
+            | "javascript"
+            | "js"
+            | "json"
+            | "jsx"
+            | "markdown"
+            | "md"
+            | "py"
+            | "python"
+            | "rs"
+            | "rust"
+            | "sh"
+            | "shell"
+            | "ts"
+            | "tsx"
+            | "typescript"
+            | "yaml"
+            | "yml"
+            | "zsh"
+    )
+}
+
 fn spans(id: u8, text: &str) -> Vec<Span> {
     let mut spans = vec![];
     let words = records(id, text);
@@ -91,27 +138,57 @@ impl Source {
         light: bool,
         cx: &Context<App>,
     ) -> StyledText {
+        self.styled(path, text, cx, |token| {
+            let theme = if light { LIGHT } else { DARK };
+            let &(color, flags) = theme.get(token)?;
+            Some(HighlightStyle {
+                color: Some(rgb(color).into()),
+                font_style: (flags & 1 != 0).then_some(FontStyle::Italic),
+                font_weight: (flags & 2 != 0).then_some(FontWeight::BOLD),
+                ..Default::default()
+            })
+        })
+    }
+
+    pub(in crate::app) fn fence(
+        &self,
+        language: &str,
+        text: String,
+        light: bool,
+        cx: &Context<App>,
+    ) -> StyledText {
+        let language = language.trim().to_lowercase();
+        if !native_fence(&language) {
+            return self.highlight(&language, text, light, cx);
+        }
+        self.styled(&language, text, cx, |token| {
+            Some(HighlightStyle {
+                color: Some(rgb(fence_color(token, light)?).into()),
+                ..Default::default()
+            })
+        })
+    }
+
+    fn styled(
+        &self,
+        path: &str,
+        text: String,
+        cx: &Context<App>,
+        style: impl Fn(usize) -> Option<HighlightStyle>,
+    ) -> StyledText {
         let id = lexer(path);
         if id == 0 || text.is_empty() {
             return StyledText::new(text);
         }
         let mut cache = self.0.borrow_mut();
         if let Some(entry) = cache.as_ref().filter(|e| e.lexer == id && e.text == text) {
-            let theme = if light { LIGHT } else { DARK };
-            return StyledText::new(text).with_highlights(entry.spans.borrow().iter().filter_map(
-                |(range, token)| {
-                    let &(color, flags) = theme.get(*token)?;
-                    Some((
-                        range.clone(),
-                        HighlightStyle {
-                            color: Some(rgb(color).into()),
-                            font_style: (flags & 1 != 0).then_some(FontStyle::Italic),
-                            font_weight: (flags & 2 != 0).then_some(FontWeight::BOLD),
-                            ..Default::default()
-                        },
-                    ))
-                },
-            ));
+            return StyledText::new(text).with_highlights(
+                entry
+                    .spans
+                    .borrow()
+                    .iter()
+                    .filter_map(|(range, token)| Some((range.clone(), style(*token)?))),
+            );
         }
         let source = text.clone();
         let output = Rc::new(RefCell::new(Vec::new()));

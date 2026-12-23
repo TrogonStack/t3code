@@ -5,6 +5,17 @@ use futures_util::future::BoxFuture;
 use std::{path::PathBuf, sync::Arc};
 
 pub const ONLY_FILES: &str = "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+
+/// What a thread is called when its first message has files and no words.
+pub fn title<'a>(mut files: impl Iterator<Item = &'a Arc<Picked>> + Clone) -> String {
+    match files.clone().filter(|file| file.image()).count() {
+        0 => files.next().map_or_else(String::new, |file| {
+            crate::compose::title(&format!("File: {}", file.name))
+        }),
+        1 => "Attached image".into(),
+        _ => "Attached images".into(),
+    }
+}
 const MIB: u64 = 1024 * 1024;
 
 pub struct Picked {
@@ -492,6 +503,20 @@ impl Calls {
             return queue.advance(rpc, link, access.epoch);
         }
         let mut request = self.edit_request.take().unwrap();
+        let uploaded = || {
+            queue
+                .jobs
+                .iter()
+                .map(|job| {
+                    let mut meta = job.file.metadata();
+                    meta["id"] = json!(job.id);
+                    meta
+                })
+                .collect()
+        };
+        if let queue::Action::Answer(_, requests::Answer::Submit(answer)) = &mut request.action {
+            answer.uploaded = uploaded();
+        }
         if let queue::Action::Edit(edit) = &mut request.action {
             if edit
                 .model
@@ -501,15 +526,7 @@ impl Calls {
             {
                 return queue.reconcile(vec![], None, rpc);
             }
-            edit.uploaded = queue
-                .jobs
-                .iter()
-                .map(|job| {
-                    let mut meta = job.file.metadata();
-                    meta["id"] = json!(job.id);
-                    meta
-                })
-                .collect();
+            edit.uploaded = uploaded();
         }
         if let Some((id, frame)) =
             open.and_then(|thread| thread.control(rpc, shell, access, &request))
@@ -529,6 +546,13 @@ impl Calls {
                     return vec![];
                 }
                 edit.files.clone()
+            }
+            queue::Action::Answer(_, requests::Answer::Submit(answer)) => {
+                let files = answer.all_files();
+                if validate(&files, self.file_limit).is_err() {
+                    return vec![];
+                }
+                files
             }
             _ => vec![],
         };
@@ -632,6 +656,10 @@ impl Calls {
                     .ok_or("This thread is no longer available for messages.")?;
                 let mut plan = compose::reply(&id, running, queue, &text)?;
                 plan.payload["attachments"] = attachments;
+                if text == ONLY_FILES {
+                    let files = self.upload.jobs.iter().map(|job| &job.file);
+                    plan.payload["titleSeed"] = json!(title(files));
+                }
                 (plan, context, ticket, false)
             }
         };

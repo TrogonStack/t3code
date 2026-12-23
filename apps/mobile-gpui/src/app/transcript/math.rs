@@ -76,7 +76,7 @@ impl Equation {
         }
     }
 
-    pub(super) fn view(&self, index: usize, size: f32, ink: u32, cx: &Context<App>) -> Div {
+    pub(super) fn view(&self, row: &SharedString, size: f32, ink: u32, cx: &Context<App>) -> Div {
         let tex = self.tex.clone();
         let display = self.display;
 
@@ -84,6 +84,7 @@ impl Equation {
         let job = slot.get_or_insert_with(|| {
             let result = Rc::new(RefCell::new(None));
             let target = result.clone();
+            let row = row.clone();
             let task = cx.spawn(async move |this, cx| {
                 let picture = cx
                     .background_executor()
@@ -96,14 +97,8 @@ impl Equation {
                 if let Some(picture) = picture {
                     *target.borrow_mut() = Some(picture);
                     let _ = this.update(cx, |app, cx| {
-                        if app
-                            .transcript
-                            .as_ref()
-                            .is_some_and(|rows| index < rows.len())
-                        {
-                            app.scroll.remeasure_items(index..index + 1);
-                            cx.notify();
-                        }
+                        app.remeasure_row(&row);
+                        cx.notify();
                     });
                 }
             });

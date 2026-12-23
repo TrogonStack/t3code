@@ -7,6 +7,11 @@ pub enum Action {
     Unsettle,
     Snooze(String),
     Wake,
+    Fork {
+        run: String,
+        target: String,
+        title: String,
+    },
 }
 
 pub struct Request {
@@ -29,18 +34,23 @@ impl Request {
     }
 
     fn payload(&self, command: String) -> Value {
-        let kind = match self.action {
+        let kind = match &self.action {
             Action::Archive => "thread.archive",
             Action::Settle => "thread.settle",
             Action::Unsettle => "thread.unsettle",
             Action::Snooze(_) => "thread.snooze",
             Action::Wake => "thread.unsnooze",
+            Action::Fork { run, target, title } => {
+                return json!({"type":"thread.fork","commandId":command,"createdBy":"user",
+                    "creationSource":"mobile","sourceThreadId":self.thread,"targetThreadId":target,
+                    "sourcePoint":{"type":"run","runId":run},"title":title});
+            }
         };
         let mut payload = json!({"type":kind,"commandId":command,"threadId":self.thread});
         match &self.action {
             Action::Snooze(until) => payload["snoozedUntil"] = json!(until),
             Action::Unsettle | Action::Wake => payload["reason"] = json!("user"),
-            Action::Archive | Action::Settle => {}
+            Action::Archive | Action::Settle | Action::Fork { .. } => {}
         }
         payload
     }

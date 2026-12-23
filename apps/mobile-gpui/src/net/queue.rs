@@ -13,6 +13,8 @@ pub struct State {
     pub stopping: bool,
     pub steer: bool,
     pub promote: bool,
+    /// The provider is known to be unable to fork a turn.
+    pub no_fork: bool,
     pub started_at: Option<String>,
     pub requests: Requests,
 }
@@ -28,6 +30,7 @@ pub struct Row {
     pub follows_thread: bool,
     pub own_turn: bool,
     pub editable: bool,
+    pub sender: Option<transcript::Sender>,
 }
 
 #[derive(Default)]
@@ -41,6 +44,7 @@ pub(super) struct Projection {
     messages: HashMap<String, Value>,
     provider_threads: HashMap<String, String>,
     sessions: HashMap<String, Value>,
+    unforkable: std::collections::HashSet<String>,
     active_provider: Option<String>,
     latest_session: Option<String>,
     turns: HashMap<String, bool>,
@@ -133,8 +137,19 @@ impl Projection {
                     self.sessions.remove(id);
                 } else {
                     self.latest_session = Some(id.into());
-                    self.sessions
-                        .insert(id.into(), v["capabilities"]["turns"].clone());
+                    let can = &v["capabilities"];
+                    let native = can["threads"]["canForkThread"] == true
+                        && can["threads"]["canForkFromTurn"] == true
+                        && can["identity"]["nativeThreadIds"] == "strong";
+                    if native
+                        || can["threads"].is_null()
+                        || can["context"]["supportsFullThreadHandoff"] == true
+                    {
+                        self.unforkable.remove(id);
+                    } else {
+                        self.unforkable.insert(id.into());
+                    }
+                    self.sessions.insert(id.into(), can["turns"].clone());
                 }
             }
             "provider-turn.updated" => {
@@ -268,6 +283,12 @@ impl Projection {
                 .as_str()
                 .and_then(|m| self.messages.get(m))
         };
+        state.no_fork = self
+            .active_provider
+            .as_ref()
+            .and_then(|p| self.provider_threads.get(p))
+            .or(self.latest_session.as_ref())
+            .is_some_and(|session| self.unforkable.contains(session));
         for r in queued {
             state.held |= r["queueHeld"] == true;
             let Some(m) = message(r) else { continue };
@@ -288,6 +309,7 @@ impl Projection {
                 follows_thread: m["followsThreadSelection"] == true,
                 own_turn: r["freshContext"] == true || !r["outputSchema"].is_null(),
                 editable: guest.is_none() && m["createdBy"] != "agent",
+                sender: transcript::Sender::read(m),
             });
         }
         if let Some(r) = self
@@ -360,7 +382,6 @@ pub enum Action {
     Promote(String),
     Remove(String),
     Edit(Edit),
-    Move(String, bool),
     Answer(String, Answer),
     Model(compose::Model),
     Runtime(String),
@@ -504,17 +525,6 @@ impl State {
                 "modelSelection":{"instanceId":model.instance_id,"model":model.slug}
             }),
             Action::Runtime(mode) => json!({"type":"thread.runtime-mode.set","runtimeMode":mode}),
-            Action::Move(id, up) => {
-                let i = self.rows.iter().position(|r| r.id == id)?;
-                let target = if up {
-                    i.checked_sub(1)?
-                } else if i + 1 < self.rows.len() {
-                    i + 2
-                } else {
-                    return None;
-                };
-                json!({"type":"queued-run.reorder","runId":id,"beforeRunId":self.rows.get(target).map(|r|&r.id)})
-            }
             _ => return None,
         };
         body["threadId"] = json!(thread);
@@ -578,14 +588,6 @@ mod tests {
         assert!(state.held && state.promote);
         assert_eq!(state.rows.len(), 2);
         assert_eq!(state.rows[0].text, "first");
-        assert_eq!(
-            state.command("t", Action::Move("b".into(), true)).unwrap()["beforeRunId"],
-            "c"
-        );
-        assert_eq!(
-            state.command("t", Action::Move("c".into(), false)).unwrap()["beforeRunId"],
-            Value::Null
-        );
         assert!(state.command("t", Action::Start("b".into())).is_none());
         assert_eq!(
             state.command("t", Action::Promote("b".into())).unwrap()["targetRunId"],
@@ -803,7 +805,15 @@ mod tests {
             )
         );
         assert_eq!(
-            send(&thread, access, "ask", Answer::Submit(json!({"q":["a"]}))),
+            send(
+                &thread,
+                access,
+                "ask",
+                Answer::Submit(requests::Submission {
+                    answers: json!({"q":["a"]}),
+                    ..Default::default()
+                })
+            ),
             Some(
                 json!({"type":"runtime-request.respond","threadId":"t","requestId":"ask","answers":{"q":["a"]}})
             )

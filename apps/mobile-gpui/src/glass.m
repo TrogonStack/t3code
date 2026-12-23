@@ -1,8 +1,8 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 
-enum { T3Dock, T3Compose, T3Menu, T3Back, T3SurfaceCount };
-enum { T3ComposeIcon = 4, T3BackIcon, T3IconCount };
+enum { T3Dock, T3Compose, T3Menu, T3Back, T3Scroll, T3SurfaceCount };
+enum { T3ComposeIcon = 4, T3BackIcon, T3ScrollIcon, T3IconCount };
 enum { T3Viewport = -3, T3Indicator, T3Heading };
 
 @interface T3Glass : NSObject {
@@ -109,20 +109,24 @@ void t3_glass_icon(void *host, int icon, uint32_t tint, float x, float y, float 
                    float weight, bool selected) {
     static NSString *const names[] = {
         @"text.bubble", @"arrow.triangle.branch", @"chart.bar.xaxis", @"gearshape", @"square.and.pencil",
-        @"chevron.left"
+        @"chevron.left", @"chevron.down"
     };
     static NSString *const fallback[] = {
-        @"message", @"folder", @"chart.bar", @"gear", @"pencil", @"chevron.backward"
+        @"message", @"folder", @"chart.bar", @"gear", @"pencil", @"chevron.backward", @"chevron.down"
     };
     T3Glass *g = glass(host);
     if (!g || icon < 0 || icon >= T3IconCount) return;
     UIVisualEffectView *surface = g->surfaces[icon == T3ComposeIcon ? T3Compose
-                                              : icon == T3BackIcon ? T3Back : T3Dock];
+                                              : icon == T3BackIcon ? T3Back
+                                              : icon == T3ScrollIcon ? T3Scroll : T3Dock];
     if (!surface) return;
     UIImageView *image = g->icons[icon];
     if (!image) {
         CGFloat box = icon == T3ComposeIcon ? 28 : 24;
-        UIImage *drawn = icon == T3BackIcon
+        UIImage *drawn = icon == T3ScrollIcon
+            ? [UIImage systemImageNamed:names[icon] withConfiguration:
+                  [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightMedium]]
+            : icon == T3BackIcon
             ? [UIImage systemImageNamed:names[icon] withConfiguration:
                   [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold
                                                                     scale:UIImageSymbolScaleLarge]]

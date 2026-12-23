@@ -46,6 +46,28 @@ unsafe extern "C" {
         title: *const c_char,
     );
     fn t3_usage_header_hide(host: Host);
+    fn t3_thread_header(
+        host: Host,
+        w: f32,
+        h: f32,
+        top: f32,
+        light: bool,
+        covered: bool,
+        ink: u32,
+        tint: u32,
+        title: *const c_char,
+        subtitle: *const c_char,
+    );
+    fn t3_thread_header_hide(host: Host);
+    fn t3_present_menu(
+        host: Host,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        light: bool,
+        json: *const c_char,
+    ) -> bool;
     fn t3_filter_hide(host: Host, slot: i32, preserve: bool);
     fn t3_complete_options(completion: *mut c_void, json: *const c_char);
     fn t3_search_supported() -> bool;
@@ -80,10 +102,12 @@ impl Drop for Options {
 }
 
 const USAGE_SLOT: i32 = 2;
+const POPUP_SLOT: i32 = 3;
 
 enum Menu {
     Thread(Filter),
     Usage,
+    Popup,
 }
 
 enum Event {
@@ -110,6 +134,7 @@ fn menu(slot: i32) -> Option<Menu> {
         0 => Some(Menu::Thread(Filter::Environment)),
         1 => Some(Menu::Thread(Filter::Project)),
         USAGE_SLOT => Some(Menu::Usage),
+        POPUP_SLOT => Some(Menu::Popup),
         _ => None,
     }
 }
@@ -189,6 +214,8 @@ pub(super) fn register(window: &Window, cx: &mut Context<App>) {
                             app.choose_usage_option(&id, cx);
                         }
                     }
+                    Event::Request(Menu::Popup, _) => {}
+                    Event::Choose(Menu::Popup, id) => app.choose_popup(&id, window, cx),
                     _ if !app.shows_native_thread_controls() => {}
                     Event::Request(Menu::Thread(filter), mut options) => {
                         options.rows = CString::new(app.native_options(filter)).ok();
@@ -227,6 +254,74 @@ pub(super) fn hide_usage(window: &Window) {
 pub(super) fn hide_usage_header(window: &Window) {
     if let Some(view) = host(window) {
         unsafe { t3_usage_header_hide(view) }
+    }
+}
+
+pub(super) fn hide_thread_header(window: &Window) {
+    if let Some(view) = host(window) {
+        unsafe { t3_thread_header_hide(view) }
+    }
+}
+
+pub(super) struct ThreadHeader {
+    pub(super) title: String,
+    pub(super) subtitle: String,
+    pub(super) ink: u32,
+    pub(super) tint: u32,
+    pub(super) top: gpui::Pixels,
+    pub(super) light: bool,
+    pub(super) covered: bool,
+}
+
+impl ThreadHeader {
+    pub(super) fn element(self) -> impl IntoElement {
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let Some(view) = host(window) else { return };
+                let title = CString::new(self.title).unwrap_or_default();
+                let subtitle = CString::new(self.subtitle).unwrap_or_default();
+                unsafe {
+                    t3_thread_header(
+                        view,
+                        bounds.size.width.into(),
+                        bounds.size.height.into(),
+                        self.top.into(),
+                        self.light,
+                        self.covered,
+                        self.ink,
+                        self.tint,
+                        title.as_ptr(),
+                        subtitle.as_ptr(),
+                    );
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+/// Opens the system menu from a button GPUI drew. The choice comes back through `Menu::Popup`.
+pub(super) fn present_menu(
+    window: &Window,
+    from: gpui::Bounds<gpui::Pixels>,
+    light: bool,
+    rows: String,
+) -> bool {
+    let (Some(view), Ok(rows)) = (host(window), CString::new(rows)) else {
+        return false;
+    };
+    unsafe {
+        t3_present_menu(
+            view,
+            from.origin.x.into(),
+            from.origin.y.into(),
+            from.size.width.into(),
+            from.size.height.into(),
+            light,
+            rows.as_ptr(),
+        )
     }
 }
 

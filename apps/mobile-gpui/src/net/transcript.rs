@@ -1,9 +1,10 @@
-use super::{ThreadState, Value, uploads};
+use super::{ThreadState, Value, activity::Activity, uploads};
 use crate::thread::{Entry, Kind};
+use std::sync::Arc;
 
 // The shared reducer drops empty streaming rows. Give attachment-only messages
 // visible content before reduction, without putting remote URLs into Markdown.
-pub(super) fn apply(state: &mut ThreadState, mut frame: Value) -> bool {
+pub(crate) fn apply(state: &mut ThreadState, mut frame: Value) -> bool {
     match frame["kind"].as_str() {
         Some("snapshot") => {
             if let Some(rows) = frame
@@ -26,24 +27,54 @@ pub(super) fn apply(state: &mut ThreadState, mut frame: Value) -> bool {
     }
     let mut accepted = false;
     let changed = state.apply_with(&frame, |item, entry| {
-        let entry = entry.or_else(|| {
-            if item["type"] != "dynamic_tool" {
-                return None;
-            }
+        let work = |kind, text: &str| {
             Some(Entry {
                 id: item["id"].as_str()?.into(),
-                kind: Kind::Work,
-                text: item["title"]
-                    .as_str()
-                    .or_else(|| item["toolName"].as_str())
-                    .unwrap_or("Tool")
-                    .into(),
+                kind,
+                text: if text.trim().is_empty() { "…" } else { text }.into(),
             })
-        })?;
+        };
+        let entry = match entry {
+            Some(entry) if entry.kind != Kind::Work => Some(entry),
+            _ => match (sent_text(item), Activity::read(item)) {
+                (Some(text), _) => work(Kind::Assistant, text),
+                (_, Some(activity)) => work(Kind::Work, &activity.label),
+                _ => None,
+            },
+        }?;
         accepted = true;
         Some(entry)
     });
     changed || accepted
+}
+
+/// What the sender wrote, which is empty when they only sent files.
+fn written(item: &Value) -> &str {
+    let guest = item.pointer("/context/guest/text").and_then(Value::as_str);
+    let text = guest.or_else(|| item["text"].as_str()).unwrap_or_default();
+    if text.trim().is_empty() || text == uploads::ONLY_FILES {
+        ""
+    } else {
+        text
+    }
+}
+
+/// The files that the text mentions, and whether it says nothing else.
+fn linked(item: &Value, text: &str) -> (Vec<String>, bool) {
+    let refs = crate::composer_context::refs(text);
+    let mut rest = text.to_owned();
+    let mut files = Vec::new();
+    for reference in refs.iter().rev() {
+        let mut records = item["context"]["records"].as_array().into_iter().flatten();
+        let file = records
+            .find(|r| r["contextId"] == reference.id && r["kind"] == reference.kind)
+            .and_then(|record| record["attachmentId"].as_str());
+        if let Some(file) = file {
+            files.push(file.to_owned());
+            rest.replace_range(reference.range.clone(), "");
+        }
+    }
+    (files, rest.trim().is_empty())
 }
 
 fn describe_files(item: &mut Value) {
@@ -53,40 +84,19 @@ fn describe_files(item: &mut Value) {
     ) {
         return;
     }
-    let Some(files) = item["attachments"]
-        .as_array()
-        .filter(|files| !files.is_empty())
-    else {
-        return;
-    };
-    let mut text = item["text"].as_str().unwrap_or_default().to_owned();
-    if text == uploads::ONLY_FILES {
-        text.clear();
-    }
-    let refs = crate::composer_context::refs(&text);
-    let inline: std::collections::HashSet<_> = item["context"]["records"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|record| {
-            refs.iter()
-                .any(|r| record["contextId"] == r.id && record["kind"] == r.kind)
-        })
-        .filter_map(|record| record["attachmentId"].as_str())
-        .collect();
-    for file in files {
-        if file["id"].as_str().is_some_and(|id| inline.contains(id)) {
-            continue;
+    let mut text = written(item).to_owned();
+    if text.is_empty() {
+        for file in item["attachments"].as_array().into_iter().flatten() {
+            let Some(name) = file["name"].as_str() else {
+                continue;
+            };
+            let name = name.replace(['\n', '\r'], " ");
+            let fence = "`".repeat(1 + name.split(|c| c != '`').map(str::len).max().unwrap_or(0));
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&format!("{fence} {name} {fence}"));
         }
-        let Some(name) = file["name"].as_str() else {
-            continue;
-        };
-        let name = name.replace(['\n', '\r'], " ");
-        let fence = "`".repeat(1 + name.split(|c| c != '`').map(str::len).max().unwrap_or(0));
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        text.push_str(&format!("{fence} {name} {fence}"));
     }
     item["text"] = text.into();
 }
@@ -100,7 +110,7 @@ pub struct File {
 }
 
 impl File {
-    fn read(file: &Value) -> Option<Self> {
+    pub fn read(file: &Value) -> Option<Self> {
         Some(Self {
             id: file["id"].as_str()?.into(),
             name: file["name"].as_str()?.into(),
@@ -119,150 +129,186 @@ impl File {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Outcome {
-    Running,
-    Success,
-    Failure,
-    Cancelled,
-    Unknown,
+/// Something a message refers to with a chip.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Mention {
+    pub id: String,
+    /// The look of its chip, which says more than the kind of its record.
+    pub look: String,
+    pub label: String,
+    pub size: Option<u64>,
+    pub record: Arc<Value>,
+    pub file: Option<String>,
+    pub thread: Option<(String, String)>,
 }
 
-#[derive(Debug)]
-pub struct Work {
-    pub symbol: &'static str,
-    pub outcome: Outcome,
-    pub detail: String,
-    pub summary: String,
-}
-
-fn failure_hint(output: &str) -> bool {
-    static HINT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)file not found|no files found|enoent|no such file|commandnotfoundexception|command not found|is not recognized as the name of a cmdlet|a parameter cannot be found that matches parameter name|cannot find path[^\n]*because it does not exist|the term '[^\n]*is not recognized|exit code[ :\t]+[1-9]\d*\b").unwrap()
-    });
-    HINT.is_match(output)
-}
-
-impl Work {
-    fn read(item: &Value) -> Option<Self> {
-        let kind = item["type"].as_str()?;
-        let input = match kind {
-            "command_execution" => "input",
-            "file_change" => "fileName",
-            "file_search" => "pattern",
-            "web_search" => "patterns",
-            "dynamic_tool" => "input",
-            _ => return None,
-        };
-        let output = match kind {
-            "file_change" => "diffStr",
-            "file_search" | "web_search" => "results",
-            _ => "output",
-        };
-        let mut detail = String::new();
-        for field in [input, output] {
-            let value = &item[field];
-            if value.is_null() {
-                continue;
-            }
-            if !detail.is_empty() {
-                detail.push_str("\n\n");
-            }
-            if let Some(s) = value.as_str() {
-                detail.push_str(&s[..s.floor_char_boundary(32768)]);
-                if s.len() > 32768 {
-                    detail.push_str("\n…");
-                }
-            } else {
-                let mut buf = std::io::Cursor::new([0u8; 32768]);
-                let clipped = serde_json::to_writer_pretty(&mut buf, value).is_err();
-                detail.push_str(&String::from_utf8_lossy(
-                    &buf.get_ref()[..buf.position() as usize],
-                ));
-                if clipped {
-                    detail.push_str("\n…");
+impl Mention {
+    pub fn read(record: &Value) -> Option<Self> {
+        let text = |key: &str| record[key].as_str().map(str::to_owned);
+        let kind = record["kind"].as_str()?;
+        let mime = record["mimeType"].as_str().unwrap_or_default();
+        let name = record["name"].as_str().unwrap_or_default();
+        let pull = &record["pullRequest"];
+        let look = match (kind, pull["state"].as_str()) {
+            ("file", _) if mime.starts_with("video/") => "video",
+            ("file", _) if mime.starts_with("image/") => "image",
+            ("review-comment", state)
+                if record["sectionId"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("pull-request:")) =>
+            {
+                match state {
+                    Some("open") if pull["isDraft"] == true => "pull-request-draft",
+                    Some("open") => "pull-request-open",
+                    Some("merged") => "pull-request-merged",
+                    Some("closed") => "pull-request-closed",
+                    _ => "pull-request",
                 }
             }
-        }
-        if item["outputOmitted"] == true {
-            detail.push_str("\n…");
-        }
-        let exit = item["exitCode"].as_i64();
-        let failed = exit.map_or_else(
-            || {
-                item["outputIndicatesFailure"] == true
-                    || item["output"]["isError"] == true
-                    || item["output"]["success"] == false
-                    || item["output"]
-                        .as_str()
-                        .is_some_and(|s| failure_hint(&s[..s.floor_char_boundary(32768)]))
-            },
-            |code| code != 0,
-        );
-        let outcome = match item["status"].as_str() {
-            Some("failed") => Outcome::Failure,
-            Some("cancelled" | "interrupted") => Outcome::Cancelled,
-            _ if failed => Outcome::Failure,
-            Some("completed") => Outcome::Success,
-            Some("running" | "waiting" | "pending") => Outcome::Running,
-            _ => Outcome::Unknown,
+            _ => kind,
         };
-        let summary = match kind {
-            "command_execution" => exit.map(|code| format!("Exit {code}")),
-            "file_change" if item["additions"].is_number() || item["deletions"].is_number() => {
-                Some(format!(
-                    "+{} −{}",
-                    item["additions"].as_u64().unwrap_or(0),
-                    item["deletions"].as_u64().unwrap_or(0)
-                ))
-            }
-            "file_search" | "web_search" => item["results"]
-                .as_array()
-                .map(|rows| rows.len().to_string()),
-            _ => None,
-        }
-        .unwrap_or_default();
+        let sized = matches!(kind, "image" | "file");
         Some(Self {
-            symbol: match kind {
-                "command_execution" => "terminal",
-                "file_change" => "square.and.pencil",
-                "file_search" => "magnifyingglass",
-                "web_search" => "globe",
-                _ => "wrench",
-            },
-            outcome,
-            detail,
-            summary,
+            id: text("contextId")?,
+            look: look.into(),
+            label: text("label").unwrap_or_else(|| name.to_owned()),
+            size: record["sizeBytes"].as_u64().filter(|_| sized),
+            record: Arc::new(record.clone()),
+            file: text("attachmentId"),
+            thread: text("environmentId").zip(text("threadId")),
         })
     }
 }
 
-#[derive(Default)]
+/// Who wrote a user message, when it was not the user.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Sender {
+    Automation,
+    Server,
+    Agent {
+        environment: Option<String>,
+        thread: Option<String>,
+        title: String,
+    },
+    Guest(String),
+}
+
+impl Sender {
+    pub fn read(message: &Value) -> Option<Self> {
+        if let Some(name) = message.pointer("/context/guest/name") {
+            return name.as_str().map(|name| Self::Guest(name.into()));
+        }
+        if message["scheduledTaskId"].is_string() {
+            return Some(Self::Automation);
+        }
+        if message["createdBy"] != "agent" {
+            return None;
+        }
+        if message["creationSource"] == "server" {
+            return Some(Self::Server);
+        }
+        let linked = &message["linkedSender"];
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        Some(Self::Agent {
+            environment: text(&linked["environmentId"]),
+            thread: text(&linked["threadId"]).or_else(|| text(&message["senderThreadId"])),
+            title: text(&linked["title"]).unwrap_or_default(),
+        })
+    }
+}
+
+/// A turn of the thread, as far as folding needs it.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Run {
+    pub id: String,
+    pub ordinal: i64,
+    pub status: String,
+    pub started_ms: Option<i64>,
+    pub completed_ms: Option<i64>,
+    /// Never started, so the turn before it is still the latest one.
+    pub waiting: bool,
+}
+
+impl Run {
+    pub fn unsettled(&self) -> bool {
+        self.completed_ms.is_none()
+            || matches!(
+                self.status.as_str(),
+                "preparing" | "starting" | "running" | "waiting"
+            )
+    }
+
+    pub fn interrupted(&self) -> bool {
+        matches!(self.status.as_str(), "interrupted" | "cancelled")
+    }
+
+    fn read(run: &Value) -> Option<Self> {
+        let time = |key: &str| run[key].as_str().and_then(crate::shell_model::timestamp_ms);
+        Some(Self {
+            id: run["id"].as_str()?.into(),
+            ordinal: run["ordinal"].as_i64().unwrap_or_default(),
+            status: run["status"].as_str().unwrap_or_default().into(),
+            started_ms: time("workStartedAt")
+                .or_else(|| time("startedAt"))
+                .or_else(|| time("requestedAt")),
+            completed_ms: time("completedAt"),
+            waiting: match run["status"].as_str() {
+                Some("queued") => true,
+                Some("cancelled") => run["startedAt"].is_null(),
+                _ => false,
+            },
+        })
+    }
+}
+
+/// The text of a message the agent sent with its own tool, shown as a reply.
+fn sent_text(item: &Value) -> Option<&str> {
+    item["output"]["sentMessage"].as_str().filter(|text| {
+        item["type"] == "dynamic_tool"
+            && !text.trim().is_empty()
+            && matches!(item["status"].as_str(), Some("completed"))
+    })
+}
+
+#[derive(Default, PartialEq, Debug)]
 pub struct Extras {
-    pub work: Option<Work>,
+    pub activity: Option<Arc<Activity>>,
     pub run: Option<String>,
     pub streaming: bool,
     pub message: Option<String>,
     pub final_answer: bool,
     pub asynchronous: bool,
     pub steer: bool,
+    pub promoted: bool,
+    pub queued: bool,
+    pub pending: bool,
+    pub commentary: bool,
+    pub sent: bool,
+    pub sender: Option<Sender>,
     pub files: Vec<File>,
+    /// The files that the text mentions itself.
+    pub linked: Vec<String>,
+    pub mentions: Vec<Mention>,
     pub context: String,
     pub only_files: bool,
     pub created_ms: Option<i64>,
     pub updated_ms: Option<i64>,
 }
 
+#[derive(Default)]
 pub struct Media {
     pub reset: bool,
+    pub runs: Vec<Run>,
     pub changes: Vec<(String, Extras)>,
 }
 
 impl Media {
     pub fn read(frame: &Value) -> Option<Self> {
         let read = |item: &Value| {
-            let work = Work::read(item);
-            if work.is_none()
+            let sent = sent_text(item).is_some();
+            let activity = (!sent).then(|| Activity::read(item)).flatten();
+            if activity.is_none()
+                && !sent
                 && !matches!(
                     item["type"].as_str(),
                     Some("user_message" | "assistant_message")
@@ -276,13 +322,20 @@ impl Media {
                 .flatten()
                 .filter_map(File::read)
                 .collect::<Vec<_>>();
+            let text = written(item);
+            let refs = crate::composer_context::refs(text);
             let mut context = String::new();
+            let mut mentions = Vec::new();
             for record in item["context"]["records"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .take(200)
             {
+                if refs.iter().any(|item| record["contextId"] == item.id) {
+                    mentions.extend(Mention::read(record));
+                    continue;
+                }
                 if matches!(record["kind"].as_str(), Some("image" | "file")) {
                     continue;
                 }
@@ -303,14 +356,18 @@ impl Media {
                     .as_str()
                     .and_then(crate::shell_model::timestamp_ms)
             };
-            let only_files = !files.is_empty()
-                && item["text"]
-                    .as_str()
-                    .is_some_and(|s| s.is_empty() || s == uploads::ONLY_FILES);
+            let (linked, only_links) = linked(item, text);
+            let media = |f: &File| {
+                ["image/", "video/", "audio/"]
+                    .iter()
+                    .any(|kind| f.mime.starts_with(kind))
+            };
+            let only_files =
+                !files.is_empty() && (text.is_empty() || (only_links && !files.iter().any(media)));
             Some((
                 item["id"].as_str()?.to_owned(),
                 Extras {
-                    work,
+                    activity: activity.map(Arc::new),
                     run: item["runId"].as_str().map(str::to_owned),
                     streaming: item["type"] == "assistant_message" && item["streaming"] == true,
                     message: item["messageId"].as_str().map(str::to_owned),
@@ -320,7 +377,15 @@ impl Media {
                         item["inputIntent"].as_str(),
                         Some("steer" | "promoted_queued_to_steer")
                     ),
+                    promoted: item["inputIntent"] == "promoted_queued_to_steer",
+                    queued: item["inputIntent"] == "queued_turn",
+                    pending: item["status"] == "pending",
+                    commentary: item["phase"] == "commentary",
+                    sent,
+                    sender: Sender::read(item),
                     files,
+                    linked,
+                    mentions,
                     context,
                     only_files,
                     created_ms: time("startedAt").or_else(|| time("updatedAt")),
@@ -331,6 +396,13 @@ impl Media {
         match frame["kind"].as_str()? {
             "snapshot" => Some(Self {
                 reset: true,
+                runs: frame
+                    .pointer("/projection/runs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Run::read)
+                    .collect(),
                 changes: frame
                     .pointer("/projection/visibleTurnItems")?
                     .as_array()?
@@ -341,8 +413,19 @@ impl Media {
             "event" if frame["event"]["type"] == "turn-item.updated" => {
                 let item = &frame["event"]["payload"];
                 Some(Self {
-                    reset: false,
                     changes: vec![read(item)?],
+                    ..Default::default()
+                })
+            }
+            "event"
+                if matches!(
+                    frame["event"]["type"].as_str(),
+                    Some("run.created" | "run.updated")
+                ) =>
+            {
+                Some(Self {
+                    runs: vec![Run::read(&frame["event"]["payload"])?],
+                    ..Default::default()
                 })
             }
             _ => None,
@@ -392,14 +475,14 @@ mod outcomes {
         ));
         item["status"] = "completed".into();
         item["output"] = "file not found".into();
-        assert_eq!(Work::read(&item).unwrap().outcome, Outcome::Failure);
+        assert!(Activity::read(&item).unwrap().failed);
         item["exitCode"] = 0.into();
-        assert_eq!(Work::read(&item).unwrap().outcome, Outcome::Success);
+        assert!(!Activity::read(&item).unwrap().failed);
         let event = json!({"kind":"event","sequence":2,"event":{"type":"turn-item.updated","payload":item}});
         assert!(apply(&mut state, event.clone()));
         assert!(!apply(&mut state, event));
         let tool = json!({"type":"dynamic_tool","id":"d","ordinal":2,"toolName":"test","status":"completed","output":{"isError":true}});
-        assert_eq!(Work::read(&tool).unwrap().outcome, Outcome::Failure);
+        assert!(Activity::read(&tool).unwrap().failed);
         assert!(apply(
             &mut state,
             json!({"kind":"event","sequence":3,"event":{"type":"turn-item.updated","payload":tool}})

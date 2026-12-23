@@ -1,6 +1,16 @@
 use gpui::{Div, Image, ImageFormat, Svg, div, img, prelude::*, px, svg};
 use std::sync::{Arc, LazyLock};
 
+macro_rules! glyph {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            "../../mobile-nitro/src/ui/icons/android/",
+            $name,
+            ".svg"
+        ))
+    };
+}
+
 #[derive(Clone, Copy)]
 pub enum Icon {
     Account,
@@ -34,6 +44,9 @@ impl Icon {
         self.sized_symbol(_name, 22., color)
     }
     pub fn sized_symbol(self, _name: &'static str, size: f32, color: u32) -> Div {
+        if let Some(source) = drawn(_name) {
+            return symbol(_name, size, false, color, source);
+        }
         let slot = div()
             .size(px(if size == 22. { 21. } else { size }))
             .flex_none()
@@ -175,6 +188,8 @@ fn native_symbol(name: &'static str, size: f32, bold: bool, color: u32) -> Optio
     })
 }
 
+pub const X: &[u8] = glyph!("x");
+
 pub fn symbol(
     _name: &'static str,
     size: f32,
@@ -183,26 +198,19 @@ pub fn symbol(
     fallback: &'static [u8],
 ) -> Div {
     let icon = div().size(px(size)).flex_none();
+    let own = drawn(_name);
     #[cfg(all(target_os = "ios", not(test)))]
-    if let Some(image) = native_symbol(_name, size, _semibold, color) {
+    if own.is_none()
+        && let Some(image) = native_symbol(_name, size, _semibold, color)
+    {
         return icon.child(img(image).size_full());
     }
     icon.child(
         svg()
-            .data(fallback)
+            .data(own.unwrap_or(fallback))
             .size_full()
             .text_color(gpui::rgb(color)),
     )
-}
-
-macro_rules! glyph {
-    ($name:literal) => {
-        include_bytes!(concat!(
-            "../../mobile-nitro/src/ui/icons/android/",
-            $name,
-            ".svg"
-        ))
-    };
 }
 
 // Match the mobile controls by intent. An expanding row turns up, while a
@@ -254,12 +262,103 @@ impl Chevron {
 }
 
 pub fn composer_action(name: &'static str, size: f32, color: u32) -> Div {
-    let fallback: &[u8] = if name == "stop.fill" {
-        glyph!("player-stop-filled")
-    } else {
-        glyph!("arrow-up")
+    let fallback: &[u8] = match name {
+        "stop.fill" => glyph!("player-stop-filled"),
+        "play" | "play.fill" => glyph!("player-play-filled"),
+        "checkmark" => glyph!("check"),
+        "xmark" => glyph!("x"),
+        "list.number" => glyph!("list-numbers"),
+        "arrow.turn.left.up" => glyph!("arrow-back-up"),
+        _ => glyph!("arrow-up"),
     };
     symbol(name, size, true, color, fallback)
+}
+
+/// The symbol of a reference inside the composer's text, for the kinds that have one.
+pub fn reference(kind: &str) -> Option<(&'static str, &'static [u8])> {
+    Some(match kind {
+        "image" => (
+            "image",
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>"#,
+        ),
+        "video" => (
+            "video",
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18M3 7.5h4M3 12h18M3 16.5h4M17 3v18M17 7.5h4M17 16.5h4"/></svg>"#,
+        ),
+        "terminal" => ("terminal", glyph!("terminal2")),
+        "thread" => ("thread", glyph!("messages")),
+        "environment" => ("environment", glyph!("server")),
+        "review-comment" | "citation" => ("comment", glyph!("message")),
+        _ => return None,
+    })
+}
+
+/// The git symbols the mobile app draws itself, because Apple's look nothing like them.
+fn drawn(name: &str) -> Option<&'static [u8]> {
+    macro_rules! git {
+        ($body:literal) => {
+            concat!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d=""##,
+                $body,
+                r##""/></svg>"##
+            )
+            .as_bytes()
+        };
+    }
+    Some(match name {
+        "arrow.triangle.branch" => git!(
+            "M5 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M5 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M15 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M7 8l0 8M9 18h6a2 2 0 0 0 2 -2v-5M14 14l3 -3l3 3"
+        ),
+        "arrow.triangle.pull" => git!(
+            "M4 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M4 6a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M16 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M6 8l0 8M11 6h5a2 2 0 0 1 2 2v8M14 9l-3 -3l3 -3"
+        ),
+        "arrow.triangle.merge" => glyph!("git-merge"),
+        _ => return None,
+    })
+}
+
+/// The symbols of the feed: work rows, their states and the buttons under a message.
+pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
+    let fallback: &[u8] = match name {
+        "brain" => glyph!("brain"),
+        "terminal" => glyph!("terminal2"),
+        "square.and.pencil" => glyph!("edit"),
+        "magnifyingglass" => glyph!("search"),
+        "globe" | "safari" => glyph!("world"),
+        "lock" => glyph!("lock"),
+        "bubble.left" => glyph!("message"),
+        "bubble.left.and.bubble.right" => glyph!("messages"),
+        "calendar.badge.clock" => glyph!("calendar-clock"),
+        "eye" => glyph!("eye"),
+        "chevron.left.forwardslash.chevron.right" => glyph!("code"),
+        "hammer" => glyph!("hammer"),
+        "bolt" => glyph!("bolt"),
+        "xmark" => glyph!("x"),
+        "checkmark" => glyph!("check"),
+        "exclamationmark.triangle" => glyph!("alert-triangle"),
+        "exclamationmark.circle" => glyph!("alert-circle"),
+        "stop.fill" => glyph!("player-stop-filled"),
+        "desktopcomputer" => glyph!("device-desktop"),
+        "iphone" => glyph!("device-mobile"),
+        "square.and.arrow.up" => glyph!("share"),
+        "arrow.uturn.forward" => glyph!("arrow-forward-up"),
+        "arrow.up.arrow.down" => glyph!("arrows-left-right"),
+        "chevron.up" => glyph!("chevron-up"),
+        "chevron.down" => glyph!("chevron-down"),
+        "chevron.right" => glyph!("chevron-right"),
+        "pencil" => glyph!("pencil"),
+        "plus" => glyph!("plus"),
+        "arrow.up" => glyph!("arrow-up"),
+        "list.number" => glyph!("list-numbers"),
+        "trash" => glyph!("trash"),
+        "camera" => glyph!("camera"),
+        "photo" => glyph!("photo"),
+        "folder" => glyph!("folder"),
+        "doc" | "doc.text" => glyph!("file-text"),
+        "xmark.circle.fill" => glyph!("circle-xfilled"),
+        _ => glyph!("tool"),
+    };
+    symbol(name, size, false, color, fallback)
 }
 
 pub fn refresh(size: f32, color: u32) -> Div {

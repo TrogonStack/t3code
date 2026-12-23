@@ -3,7 +3,6 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct FollowUp {
-    choosing: bool,
     last_tick: Option<Instant>,
     stream: Option<Mark>,
 }
@@ -66,7 +65,6 @@ impl App {
     }
 
     pub(super) fn reset_input(&mut self, cx: &mut Context<Self>) {
-        self.follow_up.choosing = false;
         let new = matches!(self.screen, Screen::New { .. });
         let prompt = if new {
             self.local("Ask anything")
@@ -75,6 +73,7 @@ impl App {
         };
         self.input = cx.new(|cx| {
             TextInput::new(&prompt, "", cx)
+                .prose()
                 .multiline(px(23.), px(92.))
                 .inline()
         });
@@ -96,7 +95,6 @@ impl App {
             }
             this.prune_attachment_refs(cx);
             this.defer_save_draft(cx);
-            this.follow_up.choosing = false;
             this.send_error = None;
             cx.notify();
         })
@@ -280,7 +278,6 @@ impl App {
         }
         window.dismiss_virtual_keyboard();
         window.blur(cx);
-        self.follow_up.choosing = false;
         self.send_error = None;
         if self
             .commands
@@ -298,6 +295,7 @@ impl App {
             self.send_error = Some("Environment offline".into());
         } else {
             self.pending = Some(owner);
+            self.follow_end();
         }
         cx.notify();
     }
@@ -310,7 +308,7 @@ impl App {
             .py(px(6.))
             .flex()
             .flex_col()
-            .gap_2();
+            .gap(px(0.));
         let Screen::Thread { owner, .. } = self.screen else {
             return bar;
         };
@@ -320,14 +318,9 @@ impl App {
         if let Some(menu) = self.thread_composer_picker(cx) {
             return div().flex_1().min_h_0().flex().flex_col().child(menu);
         }
-        let problem = self.send_error.clone().or_else(|| {
-            self.has_failed_upload()
-                .then(|| self.local("Retry or remove the failed attachment"))
-        });
+        let problem = self.send_error.clone();
         let queue = self.settings.prefs.queue;
-        if let Some(controls) = self.queue_panel(cx) {
-            bar = bar.child(controls);
-        }
+        bar = bar.children(self.queue_edit_banner(cx));
         bar = bar.children(problem.map(|text| {
             div()
                 .debug_selector(|| "composer-error".into())
@@ -340,65 +333,6 @@ impl App {
                 .text_color(rgb(palette.danger))
                 .child(text)
         }));
-        if self.queue.edit.is_some() {
-            return bar;
-        }
-        if self.follow_up.choosing
-            && self.running_turn()
-            && !self.must_queue()
-            && self.composer_ready(cx)
-        {
-            let mut menu = div()
-                .flex()
-                .flex_col()
-                .rounded(px(20.))
-                .bg(rgb(palette.panel))
-                .text_color(rgb(palette.text));
-            for queued in [queue, !queue] {
-                let (id, title, detail) = if queued {
-                    ("send-queue", "Queue", "Run after the current turn")
-                } else {
-                    ("send-steer", "Steer", "Interrupt what the agent is doing")
-                };
-                let title = self.local(title);
-                menu = menu.child(
-                    controls::row_button(id, title.clone().into())
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(title)
-                                .child(
-                                    div()
-                                        .text_color(rgb(palette.muted))
-                                        .text_size(px(14.))
-                                        .child(self.local(detail)),
-                                ),
-                        )
-                        .when(queue == queued, |d| {
-                            d.child(crate::icons::checkmark(palette.accent))
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.running_turn() && this.follow_up.choosing {
-                                this.send(queued, window, cx);
-                            }
-                        })),
-                );
-            }
-            let cancel = self.local("Cancel");
-            bar = bar.child(
-                menu.child(
-                    controls::row_button("cancel-follow-up", cancel.clone().into())
-                        .child(cancel)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.follow_up.choosing = false;
-                            cx.notify();
-                        })),
-                ),
-            );
-        }
         bar.child(self.thread_editor(env, cx))
             .children(match self.route(queue) {
                 Route::Blocked(note) => Some(
@@ -412,42 +346,6 @@ impl App {
                 ),
                 _ => None,
             })
-    }
-
-    pub(super) fn with_follow_up_choice(
-        &self,
-        button: gpui::Stateful<gpui::Div>,
-        cx: &Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let choose = cx.listener(|app, _: &(), _, cx| {
-            app.follow_up.choosing = true;
-            cx.notify();
-        });
-        button
-            .relative()
-            .aria_description(self.local("Choose how to send this message"))
-            .child(
-                gpui::canvas(
-                    |bounds, window, _| window.insert_hitbox(bounds, Default::default()),
-                    move |_, hit, window, _| {
-                        window.on_mouse_event(
-                            move |event: &gpui::LongPressEvent, phase, window, cx| {
-                                if phase == gpui::DispatchPhase::Bubble
-                                    && event.phase == gpui::TouchPhase::Started
-                                    && hit.is_hovered_at(event.start_position, window)
-                                {
-                                    window.prevent_default();
-                                    choose(&(), window, cx);
-                                }
-                            },
-                        );
-                    },
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
     }
 }
 
@@ -512,8 +410,8 @@ mod tests {
         draw(cx);
         tap(cx, "draft-options");
         assert!(cx.debug_bounds("draft-attach-library").is_some());
-        assert!(cx.debug_bounds("pick-model").is_none());
-        tap(cx, "close-draft-menu");
+        tap(cx, "popup-dismiss");
+        assert!(cx.debug_bounds("draft-attach-library").is_none());
         tap(cx, "message-input");
         cx.simulate_input(
             "first

@@ -73,7 +73,7 @@ impl App {
             .any(|file| self.upload_status(file) != UploadStatus::Ready)
     }
 
-    fn upload_status(&self, file: &Arc<Picked>) -> UploadStatus {
+    pub(super) fn upload_status(&self, file: &Arc<Picked>) -> UploadStatus {
         self.draft
             .uploads
             .iter()
@@ -81,49 +81,11 @@ impl App {
             .map_or(UploadStatus::Uploading(0), |(_, status)| *status)
     }
 
-    pub(super) fn upload_indicator(
-        &self,
-        index: usize,
-        file: &Arc<Picked>,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
-        let p = self.settings.prefs.appearance.palette();
-        let field = div()
-            .flex_none()
-            .text_size(px(12.))
-            .text_color(rgb(p.muted));
-        match self.upload_status(file) {
-            UploadStatus::Ready => field.child(crate::icons::checkmark(p.accent)),
-            UploadStatus::Uploading(percent) => field.child(format!("{percent}%")),
-            UploadStatus::Failed => {
-                let picked = file.clone();
-                let id = format!("retry-attachment-{index}");
-                field.child(
-                    div()
-                        .id(id.clone())
-                        .debug_selector(move || id)
-                        .role(gpui::Role::Button)
-                        .aria_label(
-                            self.local("Retry uploading {name}")
-                                .replace("{name}", &file.name),
-                        )
-                        .min_w(px(44.))
-                        .h(px(44.))
-                        .flex()
-                        .items_center()
-                        .text_color(rgb(p.danger))
-                        .child(self.local("Retry"))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if app.pending.is_none()
-                                && app.upload_status(&picked) == UploadStatus::Failed
-                            {
-                                app.send_error = None;
-                                app.request_uploads(Some(picked.clone()));
-                                cx.notify();
-                            }
-                        })),
-                )
-            }
+    pub(super) fn retry_upload(&mut self, file: &Arc<Picked>, cx: &mut Context<Self>) {
+        if self.pending.is_none() && self.upload_status(file) == UploadStatus::Failed {
+            self.send_error = None;
+            self.request_uploads(Some(file.clone()));
+            cx.notify();
         }
     }
 }

@@ -1,3 +1,4 @@
+use super::uploads;
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, ops::Range};
 
@@ -75,6 +76,7 @@ pub struct QuestionChoice {
 pub struct Draft {
     pub selected: Vec<String>,
     pub custom: Option<String>,
+    pub files: uploads::Files,
 }
 
 #[derive(Clone)]
@@ -83,8 +85,46 @@ pub enum Answer {
         decision: String,
         feedback: Option<String>,
     },
-    Submit(Value),
+    Submit(Submission),
     Dismiss,
+}
+
+#[derive(Clone, Default)]
+pub struct Submission {
+    pub answers: Value,
+    /// Files by question, uploaded before the answer is sent.
+    pub files: Vec<(String, uploads::Files)>,
+    pub uploaded: Vec<Value>,
+}
+
+impl Submission {
+    pub(super) fn all_files(&self) -> uploads::Files {
+        self.files
+            .iter()
+            .flat_map(|(_, files)| files.iter().cloned())
+            .collect()
+    }
+
+    fn body(self) -> Option<Value> {
+        let mut body = json!({"type":"runtime-request.respond","answers":self.answers});
+        let mut uploaded = self.uploaded.into_iter();
+        let mut attached = Map::new();
+        for (question, files) in self
+            .files
+            .into_iter()
+            .filter(|(_, files)| !files.is_empty())
+        {
+            let sent: Vec<_> = uploaded.by_ref().take(files.len()).collect();
+            if sent.len() != files.len() {
+                return None;
+            }
+            attached.insert(question, Value::Array(sent));
+        }
+        if !attached.is_empty() {
+            body["attachmentsByQuestionId"] = Value::Object(attached);
+        }
+        Some(body)
+    }
 }
 
 fn text(v: &Value, key: &str) -> Option<String> {
@@ -203,7 +243,7 @@ impl Requests {
                 }
                 body
             }
-            Answer::Submit(answers) => json!({"type":"runtime-request.respond","answers":answers}),
+            Answer::Submit(submission) => submission.body()?,
             Answer::Dismiss => json!({"type":"thread.user-input.dismiss"}),
         };
         body["requestId"] = json!(id);
@@ -284,6 +324,7 @@ impl Question {
         if self.required == Some(false) && self.choices.is_empty() {
             return Some(json!(""));
         }
+        let custom = custom.or((self.custom && !draft.files.is_empty()).then_some(""));
         if !self.multiple {
             return draft
                 .selected
@@ -317,6 +358,22 @@ impl UserInput {
             }
         }
         Some(Value::Object(answers))
+    }
+
+    pub fn submission(&self, drafts: &HashMap<String, Draft>) -> Option<Submission> {
+        Some(Submission {
+            answers: self.answers(drafts)?,
+            files: self
+                .questions
+                .iter()
+                .filter(|question| question.custom)
+                .filter_map(|question| {
+                    let files = &drafts.get(&question.id)?.files;
+                    (!files.is_empty()).then(|| (question.id.clone(), files.clone()))
+                })
+                .collect(),
+            uploaded: vec![],
+        })
     }
 }
 
@@ -462,6 +519,36 @@ mod tests {
         let prefilled = question(json!({"id":"q","options":[],"initialAnswer":" kept "}));
         let draft = prefilled.questions[0].seed();
         assert_eq!(answer(&prefilled, draft), Some(json!({"q":" kept "})));
+    }
+
+    #[test]
+    fn files_answer_a_question_and_travel_beside_the_answers() {
+        let file = |name: &str| {
+            std::sync::Arc::new(uploads::Picked {
+                reference: None,
+                name: name.into(),
+                mime: "image/png".into(),
+                path: Default::default(),
+                size: 1,
+                is_pasted_text: false,
+            })
+        };
+        let input = question(json!({"id":"q","options":[{"label":"One"}]}));
+        let draft = Draft {
+            files: vec![file("a.png"), file("b.png")],
+            ..Draft::default()
+        };
+        let mut sent = input
+            .submission(&HashMap::from([("q".into(), draft)]))
+            .unwrap();
+        assert_eq!(sent.answers, json!({"q":""}));
+        assert_eq!(sent.all_files().len(), 2);
+        assert!(sent.clone().body().is_none());
+        sent.uploaded = vec![json!({"id":"1"}), json!({"id":"2"})];
+        assert_eq!(
+            sent.body().unwrap()["attachmentsByQuestionId"],
+            json!({"q":[{"id":"1"},{"id":"2"}]})
+        );
     }
 
     #[test]
