@@ -6,6 +6,7 @@ mod open_thread;
 mod panels;
 mod review;
 mod thread_settings;
+mod voice;
 
 use super::tests::{TestServerFile, advance_motion, draw, tap};
 use super::*;

@@ -76,6 +76,10 @@ impl Equation {
         }
     }
 
+    pub(super) fn source(&self) -> (String, bool) {
+        (self.tex.clone(), self.display)
+    }
+
     pub(super) fn view(&self, row: &SharedString, size: f32, ink: u32, cx: &Context<App>) -> Div {
         let tex = self.tex.clone();
         let display = self.display;

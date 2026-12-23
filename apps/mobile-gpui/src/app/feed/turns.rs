@@ -7,6 +7,7 @@ use super::{
 use crate::{
     net::{
         activity::{Activity, Kind as Act},
+        mcp_app::Reference,
         transcript::{Extras, Run},
     },
     thread::{Entry, Kind},
@@ -44,6 +45,7 @@ pub enum Body<'a> {
     Reply,
     Sent,
     Render,
+    App(&'a std::sync::Arc<Reference>),
     Work(Vec<Step<'a>>),
 }
 
@@ -100,7 +102,7 @@ impl<'a> Block<'a> {
 
     pub fn stays_out(&self) -> bool {
         match &self.body {
-            Body::Sent | Body::Render => true,
+            Body::Sent | Body::Render | Body::App(_) => true,
             Body::Work(steps) => steps.iter().any(|step| {
                 let activity = step.activity;
                 activity.prominent
@@ -135,7 +137,7 @@ impl<'a> Block<'a> {
                 })
                 .collect(),
             Body::User => vec![],
-            Body::Sent | Body::Render => vec![Said::Tool("")],
+            Body::Sent | Body::Render | Body::App(_) => vec![Said::Tool("")],
         }
     }
 }
@@ -154,6 +156,25 @@ impl Key<'_> {
             Self::Prompt(id) => format!("runless:{id}"),
         }
     }
+}
+
+/// The app that a tool answered with follows its call as a block of its own.
+fn shown_app<'a>(
+    entry: &'a Entry,
+    extras: Option<&'a Extras>,
+    run: Option<&'a str>,
+    created: Option<i64>,
+) -> Option<Block<'a>> {
+    let app = extras?.activity.as_ref()?.app.as_ref()?;
+    Some(Block {
+        id: &app.id,
+        entry,
+        extras,
+        run,
+        created,
+        ended: created,
+        body: Body::App(app),
+    })
 }
 
 /// The feed as blocks: one per message, and one per run of neighbouring work.
@@ -219,6 +240,7 @@ pub fn blocks<'a>(source: &Source<'a>) -> Vec<Block<'a>> {
                         || first.activity.provider_turn == activity.provider_turn)
                 {
                     steps.push(step);
+                    blocks.extend(shown_app(entry, extras, run, created));
                     continue;
                 }
                 Body::Work(vec![step])
@@ -234,6 +256,7 @@ pub fn blocks<'a>(source: &Source<'a>) -> Vec<Block<'a>> {
             ended: if work { created } else { ended },
             body,
         });
+        blocks.extend(shown_app(entry, extras, run, created));
     }
     blocks
 }

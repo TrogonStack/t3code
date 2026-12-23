@@ -366,6 +366,11 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "pencil" => glyph!("pencil"),
         "plus" => glyph!("plus"),
         "arrow.up" => glyph!("arrow-up"),
+        "arrow.down" => glyph!("arrow-down"),
+        "pause.fill" => glyph!("player-pause"),
+        "speaker.wave.2" => {
+            br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8a5 5 0 0 1 0 8M17.7 5a9 9 0 0 1 0 14M6 15h-2a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h2l3.5-4.5a.8.8 0 0 1 1.5.5v14a.8.8 0 0 1-1.5.5l-3.5-4.5"/></svg>"#
+        }
         "list.number" => glyph!("list-numbers"),
         "trash" => glyph!("trash"),
         "camera" => glyph!("camera"),

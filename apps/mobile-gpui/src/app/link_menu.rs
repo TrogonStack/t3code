@@ -792,6 +792,11 @@ impl App {
     }
 }
 
+/// Hands a file to the share sheet, and tells whether there is one.
+pub(super) fn share_file(window: &Window, file: &Picked) -> bool {
+    native::share(window, file)
+}
+
 /// Runs `action` when a finger rests on `body`, ahead of what holding the row around it does.
 /// The row still answers when `action` returns false.
 pub(super) fn on_hold_first(

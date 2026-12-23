@@ -102,6 +102,12 @@ impl App {
         self.save_preferences(cx);
     }
 
+    pub(in crate::app) fn language(&self) -> &str {
+        match self.settings.prefs.language.as_str() {
+            "" => crate::phone::language(),
+            lang => lang,
+        }
+    }
     pub(in crate::app) fn local(&self, label: &str) -> String {
         let lang = self.settings.prefs.language.as_str();
         let lang = if lang.is_empty() {
@@ -507,6 +513,7 @@ impl App {
         panel()
                 .child(p.section(self.local("Transcribe on"),devices))
                 .child(p.section(self.local("Preferred order"),order))
+                .children(self.read_aloud_panel(cx))
                 .child(p.muted("Scheduled task dictation uses this iPhone and the system microphone. Server transcription and microphone selection are unavailable in this build."))
     }
 }

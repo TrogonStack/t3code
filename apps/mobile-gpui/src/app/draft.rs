@@ -31,8 +31,9 @@ enum Menu {
 
 // Keep unsent replies local to the selected conversation. Upload handles and
 // in-flight UI callbacks belong to a single open editor and must never be restored.
+#[derive(Default)]
 pub(super) struct Reply {
-    text: String,
+    pub(super) text: String,
     files: crate::net::uploads::Files,
     context: Vec<serde_json::Value>,
 }
@@ -72,6 +73,10 @@ impl Draft {
     #[cfg(any(target_os = "ios", test))]
     pub(super) fn forget_reply_slot(&mut self) {
         self.reply_slot = None;
+    }
+
+    pub(super) fn reply_slot(&self) -> Option<&crate::outbox::Slot> {
+        self.reply_slot.as_ref()
     }
 
     pub(super) fn has_menu(&self) -> bool {
@@ -124,6 +129,7 @@ impl App {
             return;
         }
         if self.save_draft_checked(cx) {
+            self.leave_voice(cx);
             self.discard_draft_uploads();
             return;
         }
@@ -141,6 +147,7 @@ impl App {
                 },
             );
         }
+        self.leave_voice(cx);
         self.discard_draft_uploads();
     }
 
@@ -1188,6 +1195,7 @@ impl App {
     fn composer_card(&self, env: &Environment, cx: &Context<Self>) -> Div {
         div()
             .relative()
+            .children(self.voice_error_row(cx))
             .child(self.draft_composer(env, cx))
             .children(self.command_popover(cx))
     }
@@ -1454,13 +1462,37 @@ impl App {
             })
     }
 
+    /// The plate that the composer and what belongs to it sit on.
+    pub(super) fn composer_surface(&self, plate: Div, radius: f32) -> Div {
+        let light = self.settings.prefs.appearance.is_light();
+        plate
+            .rounded(px(radius))
+            .border_1()
+            .border_color(rgb(if light { 0xffffff } else { 0x3c3c3d }))
+            .bg(if light {
+                gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(rgb(0xf8f8f8), 0.),
+                    gpui::linear_color_stop(rgb(0xfcfcfc), 0.6),
+                )
+            } else {
+                rgb(0x292929).into()
+            })
+            .shadow(vec![gpui::BoxShadow {
+                color: appearance::tint(0, if light { 0.15 } else { 0.35 }).into(),
+                offset: gpui::point(px(0.), px(6.)),
+                blur_radius: px(28.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+    }
+
     fn draft_composer(&self, env: &Environment, cx: &Context<Self>) -> Div {
         if let Some(bar) = self.draft_voice_bar(cx) {
             return bar;
         }
         let a = &self.settings.prefs.appearance;
         let p = a.palette();
-        let light = a.is_light();
         let new = matches!(self.screen, Screen::New { .. });
         let edited = (!new).then(|| self.queue.edited()).flatten();
         let editing = edited.is_some();
@@ -1589,25 +1621,7 @@ impl App {
             .flex_col()
             .min_h(px(48.))
             .p(px(1.))
-            .rounded(px(27.))
-            .border_1()
-            .border_color(rgb(if light { 0xffffff } else { 0x3c3c3d }))
-            .bg(if light {
-                gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(rgb(0xf8f8f8), 0.),
-                    gpui::linear_color_stop(rgb(0xfcfcfc), 0.6),
-                )
-            } else {
-                rgb(0x292929).into()
-            })
-            .shadow(vec![gpui::BoxShadow {
-                color: appearance::tint(0, if light { 0.15 } else { 0.35 }).into(),
-                offset: gpui::point(px(0.), px(6.)),
-                blur_radius: px(28.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .map(|d| self.composer_surface(d, 27.))
             .on_key_down(
                 cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                     let key = &event.keystroke;

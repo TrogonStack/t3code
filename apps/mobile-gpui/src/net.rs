@@ -667,6 +667,7 @@ pub(crate) mod git_reads;
 pub(crate) mod host_pressure;
 pub(crate) mod inspect;
 pub(crate) mod lifecycle;
+pub mod mcp_app;
 pub(crate) mod model_settings;
 pub(crate) mod notices;
 pub(crate) mod queue;
@@ -684,6 +685,7 @@ pub(crate) mod turns;
 pub(crate) mod uploads;
 mod usage_access;
 mod usage_report;
+mod voice;
 pub use usage_access::Choice as UsageAccessChoice;
 pub use usage_report::{CLIENT_BEHIND, SERVER_BEHIND, UsageReport};
 

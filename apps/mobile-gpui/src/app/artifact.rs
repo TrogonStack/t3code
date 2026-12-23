@@ -118,10 +118,12 @@ pub(super) fn end_frame() -> impl IntoElement {
                 unsafe extern "C" {
                     fn t3_inline_artifact_end(host: *mut std::ffi::c_void);
                     fn t3_file_views_end(host: *mut std::ffi::c_void);
+                    fn t3_mcp_apps_end();
                 }
                 unsafe {
                     t3_inline_artifact_end(host);
                     t3_file_views_end(host);
+                    t3_mcp_apps_end();
                 }
             }
         },

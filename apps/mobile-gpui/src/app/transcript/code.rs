@@ -17,6 +17,7 @@ pub(super) struct Fence {
     pub source: String,
     pub syntax: Source,
     pub wrap: Rc<Cell<Option<bool>>>,
+    pub seat: u32,
 }
 
 fn language_name(tag: &str) -> String {

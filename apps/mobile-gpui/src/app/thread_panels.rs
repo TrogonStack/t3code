@@ -390,7 +390,7 @@ impl App {
         Some(&self.panel_env()?.info.as_ref()?.features)
     }
 
-    fn call_on(
+    pub(super) fn call_on(
         &self,
         owner: Owner,
         method: Method,

@@ -12,6 +12,7 @@ use crate::{
     environment_settings::Provider,
     net::{
         activity::{Activity, Kind as Act, Logo, Stage, thought},
+        mcp_app::Reference,
         subagents::Subagent,
         transcript::{Extras, Run},
     },
@@ -63,6 +64,7 @@ pub enum Row {
     },
     Sent,
     Render,
+    App(std::sync::Arc<Reference>),
     Fold {
         key: String,
         label: String,
@@ -334,6 +336,14 @@ pub fn present(source: &Source) -> Vec<Shown> {
             Body::Reply => Row::Reply { footer: false },
             Body::Sent => Row::Sent,
             Body::Render => Row::Render,
+            Body::App(app) => {
+                rows.push(Shown {
+                    entry: line(&app.id, ""),
+                    row: Row::App(app.clone()),
+                    continues: false,
+                });
+                continue;
+            }
             Body::Work(ref steps) => {
                 if let Some(step) = steps.first() {
                     let mark = match step.activity.kind {

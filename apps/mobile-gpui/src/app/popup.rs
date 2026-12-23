@@ -33,6 +33,8 @@ pub(super) enum Kind {
     FileMedia,
     /// A thread in the list.
     Row(Owner, String),
+    /// How fast a reply is read aloud.
+    Speed,
 }
 
 #[derive(Default)]
@@ -105,6 +107,7 @@ impl App {
             || self.media.context.is_some()
             || self.thread_settings.sheet.is_some()
             || self.open_thread.sheet.is_some()
+            || self.shows_full_app()
             || self.popup.as_ref().is_some_and(|popup| !popup.native)
     }
 
@@ -115,6 +118,7 @@ impl App {
             Kind::FileActions => return self.file_items(),
             Kind::FileMedia => return self.media_items(),
             Kind::Row(owner, id) => return self.row_items(*owner, id),
+            Kind::Speed => return self.speed_items(),
             _ => {}
         }
         if !matches!(self.screen, Screen::Thread { .. }) || self.pending.is_some() {
@@ -205,7 +209,8 @@ impl App {
             | Kind::ModelProviders
             | Kind::FileActions
             | Kind::FileMedia
-            | Kind::Row(..) => {
+            | Kind::Row(..)
+            | Kind::Speed => {
                 vec![]
             }
             Kind::Link(target) => self.link_items(target),
@@ -227,6 +232,7 @@ impl App {
             Kind::Git => Some(self.local("Git controls")),
             Kind::PullRequest(link) => self.request_title(link),
             Kind::FileActions => Some(self.local("File actions")),
+            Kind::Speed => Some(self.local("Playback speed")),
             Kind::ModelFilters => Some(self.local("Model filters")),
             Kind::Link(target) => Some(self.link_title(target)).filter(|title| !title.is_empty()),
             Kind::Review => Some(self.local("Select diff")),
@@ -334,6 +340,7 @@ impl App {
                     self.open_popup(kind, popup.anchor, window, cx);
                 }
             }
+            Kind::Speed => self.choose_speed(id, cx),
             Kind::FileActions | Kind::FileMedia => self.choose_file(id, cx),
             Kind::Row(owner, thread) => self.choose_row(owner, thread, id, window, cx),
             Kind::ModelFilters if id == "provider" => {

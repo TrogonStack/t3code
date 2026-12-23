@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 mod about;
 mod archive;
 mod panels;
+pub(super) mod read_aloud;
 mod server;
 mod threads;
 mod worktrees;
@@ -496,6 +497,7 @@ pub(super) struct Preferences {
     pub(super) notifications: bool,
     transcribe_on: Option<String>,
     microphones: Vec<String>,
+    pub(super) read_aloud: super::read_aloud::Preferences,
     pub(super) searches: crate::search::History,
     /// The options last used with a model, by provider instance and model.
     pub(super) model_options: std::collections::HashMap<
@@ -528,6 +530,7 @@ impl Default for Preferences {
             notifications: Default::default(),
             transcribe_on: Default::default(),
             microphones: Default::default(),
+            read_aloud: Default::default(),
             searches: Default::default(),
             model_options: Default::default(),
         }
@@ -772,6 +775,9 @@ impl App {
         }
         if page == Page::Scheduled {
             self.open_scheduled(cx);
+        }
+        if page == Page::Voice {
+            self.load_speech(cx);
         }
         cx.notify();
     }

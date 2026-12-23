@@ -97,6 +97,8 @@ impl App {
         self.markdown.clear();
         self.media.clear();
         self.clips = Default::default();
+        self.drop_reading();
+        self.drop_apps();
         self.work = Default::default();
         self.align_feed(gpui::ListAlignment::Bottom);
     }
@@ -118,6 +120,7 @@ impl App {
     pub(super) fn set_rows(&mut self, rows: Vec<feed::Shown>) {
         let old = &self.work.rows;
         if self.transcript.is_none() {
+            self.warm_reading();
             self.scroll
                 .reset_with_uniform_height(rows.len() + 1, px(60.));
             self.scroll.set_follow_mode(gpui::FollowMode::Tail);
@@ -840,6 +843,7 @@ impl App {
             .flex()
             .flex_col()
             .children(self.thread_banners(room, cx))
+            .children(self.reading_bar(cx))
             .when(!cards.is_empty(), |d| {
                 d.child(
                     div()

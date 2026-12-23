@@ -119,6 +119,11 @@ impl State {
         }
     }
 
+    pub(super) fn plays(&self) -> bool {
+        let stage = self.current.as_ref().map(|current| &current.stage);
+        matches!(stage, Some(Stage::Ready(player)) if player.progress().plays)
+    }
+
     pub(super) fn end_frame(&self) -> Option<impl IntoElement + use<>> {
         match self.current.as_ref()? {
             Current {

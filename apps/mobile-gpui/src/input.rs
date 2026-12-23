@@ -457,31 +457,10 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut text = transcript.trim().to_owned();
-        if text.is_empty() {
-            return;
-        }
         let range = self.selected_range.clone();
-        if range.is_empty()
-            && !matches!(
-                crate::phone::language(),
-                "zh" | "ja" | "cmn" | "yue" | "th" | "lo" | "km" | "my"
-            )
-        {
-            let left = self.content[..range.start].chars().next_back();
-            let right = self.content[range.end..].chars().next();
-            if left.is_some_and(|c| c.is_alphanumeric() || ".!?,:;)]}'\"".contains(c))
-                && right.is_none_or(char::is_whitespace)
-            {
-                text.insert(0, ' ');
-            }
-            if right.is_some_and(|c| c.is_alphanumeric() || "([{'\"".contains(c))
-                && left.is_none_or(char::is_whitespace)
-            {
-                text.push(' ');
-            }
+        if let Some(text) = spaced_dictation(&self.content, &range, transcript) {
+            self.replace_text_in_range(Some(self.range_to_utf16(&range)), &text, window, cx);
         }
-        self.replace_text_in_range(Some(self.range_to_utf16(&range)), &text, window, cx);
     }
 
     fn on_mouse_down(
@@ -1349,4 +1328,32 @@ impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+/// The transcript as it goes into `content` over `range`, with the spaces that set it apart.
+pub fn spaced_dictation(content: &str, range: &Range<usize>, transcript: &str) -> Option<String> {
+    let mut text = transcript.trim().to_owned();
+    if text.is_empty() {
+        return None;
+    }
+    if range.is_empty()
+        && !matches!(
+            crate::phone::language(),
+            "zh" | "ja" | "cmn" | "yue" | "th" | "lo" | "km" | "my"
+        )
+    {
+        let left = content[..range.start].chars().next_back();
+        let right = content[range.end..].chars().next();
+        if left.is_some_and(|c| c.is_alphanumeric() || ".!?,:;)]}'\"".contains(c))
+            && right.is_none_or(char::is_whitespace)
+        {
+            text.insert(0, ' ');
+        }
+        if right.is_some_and(|c| c.is_alphanumeric() || "([{'\"".contains(c))
+            && left.is_none_or(char::is_whitespace)
+        {
+            text.push(' ');
+        }
+    }
+    Some(text)
 }

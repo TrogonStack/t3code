@@ -94,6 +94,7 @@ impl App {
                         .as_ref()
                         .and_then(|run| self.fork_button(&entry.id, run, cx)),
                 )
+                .children(copy.then(|| self.read_button(&entry.id, cx)).flatten())
                 .children(extras.updated_ms.map(|at| self.sent_at(entry, at))),
         )
     }

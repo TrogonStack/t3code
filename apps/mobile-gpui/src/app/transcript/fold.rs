@@ -16,6 +16,10 @@ impl Fold {
     pub(super) fn body(&self) -> &[Block] {
         &self.body
     }
+
+    pub(super) fn body_mut(&mut self) -> &mut Rc<[Block]> {
+        &mut self.body
+    }
 }
 
 /// The blocks of a reply, whose text starts at `base` in the message.

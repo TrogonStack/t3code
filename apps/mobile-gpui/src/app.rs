@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod appearance;
 mod artifact;
+mod away_voice;
 mod clips;
 mod context_sheet;
 mod controls;
@@ -40,6 +41,7 @@ mod host_pressure;
 mod inbox;
 mod link_menu;
 mod linked_requests;
+mod mcp_apps;
 mod media;
 mod mentions;
 mod message_files;
@@ -56,6 +58,7 @@ mod popup;
 mod queue;
 mod queue_sheet;
 mod quotes;
+mod read_aloud;
 mod requests;
 mod review;
 mod row_menu;
@@ -233,6 +236,8 @@ pub struct App {
     replies: std::collections::HashMap<(Owner, String), draft::Reply>,
     draft: draft::Draft,
     draft_voice: Option<draft_voice::Capture>,
+    voice_error: Option<&'static str>,
+    away_voice: Option<away_voice::Away>,
     generation: u64,
     search_task: Option<gpui::Task<()>>,
     search: Option<Entity<TextInput>>,
@@ -249,6 +254,8 @@ pub struct App {
     thread_settings: thread_settings::State,
     links: link_menu::State,
     clips: clips::State,
+    aloud: read_aloud::State,
+    apps: mcp_apps::State,
     requests: requests::State,
     panels: thread_panels::State,
     conversation: conversation::State,
@@ -358,6 +365,8 @@ impl App {
             replies: Default::default(),
             draft: Default::default(),
             draft_voice: None,
+            voice_error: None,
+            away_voice: None,
             generation: 0,
             search_task: None,
             search: None,
@@ -374,6 +383,8 @@ impl App {
             thread_settings: Default::default(),
             links: Default::default(),
             clips: Default::default(),
+            aloud: Default::default(),
+            apps: Default::default(),
             requests: Default::default(),
             panels: Default::default(),
             conversation: Default::default(),
@@ -919,6 +930,7 @@ impl App {
         self.environment_settings.reset(owner);
         self.scheduled.offline(owner);
         self.settings.offline(owner);
+        self.forget_away_voice(owner);
         self.archive_disconnected(owner);
         if self.settings.owner == Some(owner) {
             self.settings.owner = None;
@@ -982,6 +994,7 @@ impl App {
         self.review.closed();
         self.remember_open(owner);
         self.restore_reply(cx);
+        self.return_voice();
         let _ = self.commands.try_send((owner, Command::Open(id)));
         cx.notify();
     }
@@ -998,7 +1011,7 @@ impl App {
             self.stash_reply(cx);
         }
         if matches!(self.screen, Screen::New { .. } | Screen::Thread { .. }) {
-            self.draft_voice = None;
+            self.leave_voice(cx);
             self.discard_draft_uploads();
             self.draft.clear();
         }
@@ -1305,6 +1318,7 @@ impl Render for App {
             .pt(insets.safe_area.top)
             .pb(bottom)
             .child(screen)
+            .children(self.away_voice_pill(window, cx))
     }
 }
 

@@ -378,6 +378,7 @@ impl App {
             Row::Plan(item) => self.plan_card(&item, &id, width, cx).mb(px(10.5)),
             Row::Images(images) => self.images_row(&id, images, width, cx).mb(px(7.)),
             Row::Mark(mark) => self.mark(&id, mark, cx).mb(px(10.5)),
+            Row::App(app) => self.app_row(&app, width, cx),
             Row::Setup(look) => self.setup_row(&look, cx),
             Row::Agents(items) => self.agents(&id, items, cx).mb(px(3.5)),
             Row::Thinking(label) => self.thinking(&label, cx),
@@ -602,7 +603,9 @@ impl App {
         let light = self.settings.prefs.appearance.is_light();
         let activity = &item.activity;
         let signed_in = self.signed_in(activity);
-        let expands = activity.expands && signed_in != Some(false);
+        let turned_off = signed_in == Some(false) && self.server_off(activity);
+        let signs_in = signed_in == Some(false) && !turned_off;
+        let expands = activity.expands && !signs_in;
         let open = expands && self.work.open.contains(&item.id);
         let destructive = activity.kind != Act::Notice
             && !activity.limited
@@ -632,6 +635,10 @@ impl App {
         if signed_in == Some(true) {
             spoken = self
                 .local("{preview}, signed in")
+                .replace("{preview}", &spoken);
+        } else if turned_off {
+            spoken = self
+                .local("{preview}, turned off")
                 .replace("{preview}", &spoken);
         }
         let copied = self.is_copied(&item.id);
@@ -688,6 +695,8 @@ impl App {
             .children(signed_in.filter(|_| !copied).map(|done| {
                 let (text, color) = if done {
                     ("Signed in", emerald(light))
+                } else if turned_off {
+                    ("Turned off", p.muted)
                 } else {
                     ("Sign in", p.accent)
                 };
@@ -730,10 +739,7 @@ impl App {
             })
             .child(trailing(expands.then_some(open), p))
             .when_some(
-                activity
-                    .sign_in
-                    .clone()
-                    .filter(|_| signed_in == Some(false)),
+                activity.sign_in.clone().filter(|_| signs_in),
                 |d, target| {
                     d.on_click(cx.listener(move |app, _, window, cx| {
                         app.open_sign_in(target.clone(), window, cx)

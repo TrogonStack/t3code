@@ -1,6 +1,51 @@
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Which MCP servers come from T3, and which of the agents' own ones T3 keeps off.
+#[derive(Default)]
+pub struct AgentServers {
+    ours: std::collections::HashSet<String>,
+    /// None on a server that cannot turn them off.
+    off: Option<Vec<String>>,
+}
+
+impl AgentServers {
+    fn decode(settings: &Value) -> Self {
+        let own = settings["mcpServers"].as_object().into_iter().flatten();
+        let projects = settings["projectSettingsOverrides"].as_object();
+        let projects = projects
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, project)| project["mcpServers"].as_object())
+            .flatten()
+            .filter(|(_, server)| !server["transport"].is_null());
+        Self {
+            ours: own.chain(projects).map(|(name, _)| name.clone()).collect(),
+            off: settings["disabledAgentMcpServers"]
+                .as_array()
+                .map(|names| names.iter().filter_map(text).map(str::to_owned).collect()),
+        }
+    }
+
+    pub fn is_off(&self, name: &str) -> bool {
+        !self.ours.contains(name)
+            && self
+                .off
+                .as_ref()
+                .is_some_and(|off| off.iter().any(|off| off == name))
+    }
+
+    /// The servers that are off once this one is too, or None when it cannot be turned off here.
+    /// Codex splits the keys of its overrides on every dot, so a dotted name never matches there.
+    pub fn with_off(&self, name: &str) -> Option<Vec<String>> {
+        let off = self.off.as_ref()?;
+        (!name.contains('.') && !self.ours.contains(name)).then(|| {
+            let others = off.iter().filter(|off| *off != name).cloned();
+            others.chain([name.to_owned()]).collect()
+        })
+    }
+}
+
 pub struct Info {
     pub environment_id: Option<String>,
     pub file_limit: u64,
@@ -17,6 +62,7 @@ pub struct Info {
     pub snooze_presets: Vec<crate::snooze::Preset>,
     /// The servers of agents whose sign-in notices the user turned off, once the settings are known.
     pub dismissed_sign_ins: Option<Vec<String>>,
+    pub agent_servers: AgentServers,
     pub threads: crate::thread_controls::Values,
     pub catalog: crate::model_catalog::Catalog,
     pub features: crate::thread_features::Features,
@@ -344,6 +390,7 @@ impl Info {
             dismissed_sign_ins: config["settings"]["dismissedMcpSignIns"]
                 .as_array()
                 .map(|names| names.iter().filter_map(text).map(str::to_owned).collect()),
+            agent_servers: AgentServers::decode(&config["settings"]),
             threads: crate::thread_controls::Values::decode(config),
             catalog: crate::model_catalog::Catalog::decode(config),
             features: crate::thread_features::Features::decode(config),
@@ -371,6 +418,25 @@ impl Info {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_the_agents_own_servers_can_be_turned_off() {
+        let servers = AgentServers::decode(&json!({
+            "mcpServers": {"mine": {}},
+            "projectSettingsOverrides": {"p": {"mcpServers": {
+                "shared": {"transport": {"type": "http"}},
+                "flag": {"enabled": false}
+            }}},
+            "disabledAgentMcpServers": ["old", "mine"]
+        }));
+        assert!(servers.is_off("old") && !servers.is_off("mine"));
+        assert_eq!(servers.with_off("flag").unwrap(), ["old", "mine", "flag"]);
+        assert_eq!(servers.with_off("old").unwrap(), ["mine", "old"]);
+        for name in ["mine", "shared", "a.b"] {
+            assert!(servers.with_off(name).is_none());
+        }
+        assert!(AgentServers::decode(&json!({})).with_off("flag").is_none());
+    }
 
     #[test]
     fn config_keeps_scoped_instances_and_only_safe_route_labels() {
