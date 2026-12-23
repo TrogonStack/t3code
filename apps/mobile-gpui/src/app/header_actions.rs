@@ -21,6 +21,7 @@ pub(super) enum Slot {
     FileMenu,
     Terminal,
     TerminalOptions,
+    SaveZip,
 }
 
 impl Slot {
@@ -34,6 +35,7 @@ impl Slot {
             Self::Diff => ("ellipsis", 4),
             Self::FileMenu => ("ellipsis", 4),
             Self::Terminal | Self::TerminalOptions => ("terminal", 5),
+            Self::SaveZip => ("square.and.arrow.up", 6),
         }
     }
 
@@ -44,7 +46,7 @@ impl Slot {
             Self::Devin | Self::Terminal | Self::TerminalOptions => 32.,
             Self::Files => 31.,
             Self::Agents => 36.,
-            Self::Diff | Self::FileMenu => 24.,
+            Self::Diff | Self::FileMenu | Self::SaveZip => 24.,
         }
     }
 }
@@ -175,6 +177,7 @@ impl App {
             Slot::FileMenu => ("file-actions", self.local("File actions")),
             Slot::Terminal => ("thread-terminal", self.local("Terminal")),
             Slot::TerminalOptions => ("terminal-options", self.local("Terminal options")),
+            Slot::SaveZip => ("zip-save", self.local("Save ZIP")),
         };
         let enabled = slot != Slot::Devin || self.operates_thread();
         let tint = if enabled { p.label() } else { p.tertiary };
@@ -213,6 +216,7 @@ impl App {
             Slot::TerminalOptions => {
                 self.opens_popup(button, popup::Kind::TerminalOptions, false, cx)
             }
+            Slot::SaveZip => button.on_click(cx.listener(|app, _, _, cx| app.save_zip(cx))),
             Slot::Devin if !enabled => button,
             Slot::Devin => button.on_click(cx.listener(|app, _, _, cx| {
                 if let Some(cwd) = app.devin_folder().map(str::to_owned) {

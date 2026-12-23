@@ -8,6 +8,8 @@ pub enum Request {
         reply: async_channel::Sender<super::uploads::Picked>,
     },
     File(Box<context_file::Request>),
+    Fetch(Box<super::fetch::Request>),
+    Lookup(Box<super::lookup::Request>),
     /// `picture` turns the file into an image GPUI draws.
     Asset {
         epoch: u64,

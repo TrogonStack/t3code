@@ -95,7 +95,9 @@ impl Request {
             Operation::Metadata(path) if self.may_open(path) => {
                 rpc.request::<GetMetadata>(&self.payload(json!({"paths":[join(cwd, path)]})))
             }
-            Operation::Whole(path) | Operation::Download(path) if self.may_open(path) => {
+            Operation::Archive(path) | Operation::Whole(path) | Operation::Download(path)
+                if self.may_open(path) =>
+            {
                 rpc.request::<rpc::AssetsCreateUrl>(&self.asset(path, true))
             }
             Operation::Asset(path) if self.may_open(path) => {
@@ -137,7 +139,7 @@ pub(super) async fn whole(client: reqwest::Client, url: reqwest::Url) -> Option<
     })
 }
 
-fn mime(path: &str) -> &'static str {
+pub fn mime(path: &str) -> &'static str {
     let extension = path
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase());

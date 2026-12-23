@@ -17,6 +17,8 @@ pub(in crate::app) mod media {
             path: *const c_char,
             name: *const c_char,
             failure: *const c_char,
+            context: *mut c_void,
+            closed: Option<extern "C" fn(*mut c_void)>,
         ) -> bool;
         fn t3_attachment_share(host: *mut c_void, path: *const c_char, name: *const c_char)
         -> bool;
@@ -28,7 +30,16 @@ pub(in crate::app) mod media {
             send: extern "C" fn(*mut c_void, *const u8, usize),
         );
     }
-    pub(in crate::app) fn preview(window: &Window, file: &Picked, failure: &str) -> bool {
+    /// With `closed`, it opens only what the viewer can show and drops the sender when it closes.
+    pub(in crate::app) fn preview(
+        window: &Window,
+        file: &Picked,
+        failure: &str,
+        closed: Option<async_channel::Sender<()>>,
+    ) -> bool {
+        extern "C" fn close(context: *mut c_void) {
+            drop(unsafe { Box::from_raw(context.cast::<async_channel::Sender<()>>()) });
+        }
         let (Some(host), Ok(path), Ok(name), Ok(failure)) = (
             glass::native::host(window),
             CString::new(file.path.as_os_str().as_bytes()),
@@ -37,7 +48,18 @@ pub(in crate::app) mod media {
         ) else {
             return false;
         };
-        unsafe { t3_attachment_preview(host, path.as_ptr(), name.as_ptr(), failure.as_ptr()) }
+        let (path, name, failure) = (path.as_ptr(), name.as_ptr(), failure.as_ptr());
+        let Some(closed) = closed else {
+            let none = std::ptr::null_mut();
+            return unsafe { t3_attachment_preview(host, path, name, failure, none, None) };
+        };
+        let context = Box::into_raw(Box::new(closed)).cast();
+        let shown =
+            unsafe { t3_attachment_preview(host, path, name, failure, context, Some(close)) };
+        if !shown {
+            close(context);
+        }
+        shown
     }
     pub(in crate::app) fn share(window: &Window, file: &Picked) -> bool {
         let (Some(host), Ok(path), Ok(name)) = (
@@ -78,7 +100,12 @@ pub(in crate::app) mod media {
 #[cfg(any(not(target_os = "ios"), test))]
 pub(in crate::app) mod media {
     use super::*;
-    pub(in crate::app) fn preview(_: &Window, _: &Picked, _: &str) -> bool {
+    pub(in crate::app) fn preview(
+        _: &Window,
+        _: &Picked,
+        _: &str,
+        _: Option<async_channel::Sender<()>>,
+    ) -> bool {
         false
     }
     pub(in crate::app) fn share(_: &Window, _: &Picked) -> bool {
@@ -441,6 +468,52 @@ impl App {
         self.receive_attachment(source, None, window, cx);
     }
 
+    /// Files of any type can go into the message.
+    pub(in crate::app) fn takes_files(&self) -> bool {
+        self.composer_env().is_some_and(|(env, _)| {
+            env.info.as_ref().is_some_and(|info| info.file_limit > 0)
+                && env.access.operate
+                && env.access.read
+        })
+    }
+
+    /// Adds a copy of a file on the phone to the message.
+    pub(in crate::app) fn attach_copy(
+        &mut self,
+        file: &Picked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), &'static str> {
+        if self.draft.attachments.len() >= 100 {
+            return Err("This message already has as many attachments as it can hold.");
+        }
+        let limit = self
+            .composer_env()
+            .filter(|(env, _)| env.status == Status::Connected)
+            .and_then(|(env, _)| Some(env.info.as_ref()?.file_limit))
+            .ok_or("")?;
+        let path = std::env::temp_dir().join(crate::compose::new_id().map_err(|_| "")?);
+        std::fs::copy(&file.path, &path).map_err(|_| "")?;
+        let files = vec![Arc::new(Picked {
+            reference: None,
+            name: file.name.clone(),
+            mime: file.mime.clone(),
+            path,
+            size: file.size,
+            is_pasted_text: false,
+        })];
+        uploads::validate(&files, limit)?;
+        let (sender, selection) = async_channel::bounded(1);
+        let files = files.into_iter().filter_map(Arc::into_inner).collect();
+        let sent = sender.try_send(Selection {
+            files,
+            ..Default::default()
+        });
+        sent.map_err(|_| "")?;
+        self.receive_attachment(Source::Documents, Some(selection), window, cx);
+        Ok(())
+    }
+
     fn receive_attachment(
         &mut self,
         source: Source,
@@ -764,7 +837,7 @@ impl App {
 
     pub(in crate::app) fn preview_picked(
         &mut self,
-        file: &Picked,
+        file: &Arc<Picked>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -773,8 +846,17 @@ impl App {
         if self.show_pictures(file, window) {
             return;
         }
+        if !crate::app::media::opens_alone(&file.mime) {
+            let mut own = self.draft.attachments.iter();
+            let attachment = files::Attachment::Here {
+                file: file.clone(),
+                draft: own.any(|own| Arc::ptr_eq(own, file)),
+            };
+            self.open_attachment(attachment, window, cx);
+            return;
+        }
         let failure = self.local("Could not display file preview.");
-        if !media::preview(window, file, &failure) {
+        if !media::preview(window, file, &failure, None) {
             self.send_error = Some(failure);
             cx.notify();
         }

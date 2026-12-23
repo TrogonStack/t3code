@@ -349,7 +349,7 @@ impl App {
                 }
             }
             Kind::Speed => self.choose_speed(id, cx),
-            Kind::FileActions | Kind::FileMedia => self.choose_file(id, cx),
+            Kind::FileActions | Kind::FileMedia => self.choose_file(id, window, cx),
             Kind::Row(owner, thread) => self.choose_row(owner, thread, id, window, cx),
             Kind::Terminal | Kind::TerminalOptions => self.choose_terminal(id, window, cx),
             Kind::ModelFilters if id == "provider" => {

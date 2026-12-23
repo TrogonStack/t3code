@@ -23,6 +23,8 @@ pub(super) enum Kind {
     Audio,
     Epub,
     Zip,
+    /// Only the system's viewer may be able to show it.
+    Other,
 }
 
 fn extension(path: &str) -> String {
@@ -47,6 +49,91 @@ impl Kind {
             }
             "epub" => Self::Epub,
             "zip" => Self::Zip,
+            _ => Self::Text,
+        }
+    }
+
+    /// The kind of a file that names its own type, like an attachment.
+    pub(super) fn held(path: &str, mime: &str) -> Self {
+        let mime = mime.split(';').next().unwrap_or_default().trim();
+        let mime = mime.to_ascii_lowercase();
+        let extension = extension(path);
+        let generic = matches!(
+            mime.as_str(),
+            "" | "application/octet-stream"
+                | "binary/octet-stream"
+                | "application/unknown"
+                | "video/mp2t"
+                | "video/vnd.dlna.mpeg-tts"
+                | "text/plain"
+        );
+        let unsupported = match mime.as_str() {
+            "application/rtf"
+            | "application/font-woff"
+            | "application/vnd.sqlite3"
+            | "application/x-sqlite3"
+            | "application/x-sqlite"
+            | "application/zip"
+            | "application/x-zip-compressed"
+            | "application/java-archive"
+            | "application/x-java-archive"
+            | "application/x-tar"
+            | "application/gzip"
+            | "application/x-gzip"
+            | "application/x-compressed-tar"
+            | "application/x-apple-diskimage" => true,
+            mime if mime.starts_with("font/")
+                || mime.starts_with("application/vnd.openxmlformats-officedocument.")
+                || mime.starts_with("application/vnd.oasis.opendocument.") =>
+            {
+                true
+            }
+            _ => {
+                generic
+                    && matches!(
+                        extension.as_str(),
+                        "docx"
+                            | "xlsx"
+                            | "pptx"
+                            | "odt"
+                            | "ods"
+                            | "odp"
+                            | "rtf"
+                            | "zip"
+                            | "jar"
+                            | "tar"
+                            | "gz"
+                            | "tgz"
+                            | "dmg"
+                            | "sqlite"
+                            | "sqlite3"
+                            | "db"
+                            | "ttf"
+                            | "otf"
+                            | "woff"
+                            | "woff2"
+                    )
+            }
+        };
+        if unsupported {
+            return Self::Other;
+        }
+        match mime.as_str() {
+            "application/pdf" => Self::Other,
+            "application/epub+zip" => Self::Epub,
+            "text/html" => Self::Html,
+            "text/markdown" | "text/x-markdown" => Self::Markdown,
+            "application/x-genesis-32x-rom" if extension == "mdx" => Self::Markdown,
+            "text/csv" | "text/tab-separated-values" => Self::Table,
+            "audio/x-mod" if name(path) == "go.mod" => Self::Text,
+            "audio/x-scpls" => Self::Text,
+            _ if generic => match Self::of(path) {
+                Self::Pdf | Self::Image | Self::Drawing | Self::Video => Self::Other,
+                kind => kind,
+            },
+            mime if mime.starts_with("image/") || mime.starts_with("video/") => Self::Other,
+            mime if mime.starts_with("audio/") => Self::Audio,
+            _ if extension == "epub" => Self::Epub,
             _ => Self::Text,
         }
     }
@@ -125,6 +212,8 @@ pub(super) enum Want {
     Save,
     Share,
     Open,
+    /// Adds the file to the message being written.
+    Attach,
 }
 
 /// Something to do with the whole file once it is on the phone.
@@ -211,13 +300,19 @@ impl App {
     }
 
     pub(super) fn file_job_failed(&mut self, want: Want, problem: &str, cx: &mut Context<Self>) {
-        let kind = self.files.viewer().map(|viewer| viewer.kind);
+        let viewer = self.files.viewer();
+        let kind = viewer.as_ref().map(|viewer| viewer.kind);
+        let held = viewer.and_then(|viewer| Some(viewer.held.as_ref()?.is_entry()));
         let title = match (want, kind) {
+            (Want::Open, _) if held.is_some() => "Could not open document",
+            (Want::Attach, _) => "Could not add file to chat",
+            (_, _) if held == Some(true) => "Could not save file",
             (Want::Save, Some(Kind::Video)) => "Could not save video",
             (Want::Save, _) => "Could not save image",
             _ => "Could not share file",
         };
         let message = match problem {
+            "" if held.is_some() => self.local("Please try again."),
             "" => self.local("Try again."),
             "denied" => self.local("Allow T3 Code to add photos in Settings."),
             problem => problem.to_owned(),
@@ -257,19 +352,35 @@ impl App {
     }
 
     /// Shares or opens the file of a page that waited for its download.
-    pub(super) fn hand_over_file(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn hand_over_file(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(Page::File(viewer)) = self.files.stack.get_mut(index) else {
             return;
         };
         let Some(file) = viewer.picked.clone().filter(|_| viewer.hands_over()) else {
             return;
         };
+        let held = viewer.held.is_some();
         let Some(job) = viewer.job.take() else {
             return;
         };
         let failure = self.local("Preview unavailable");
         let shown = match job.want {
-            Want::Open => draft::attachments::media::preview(window, &file, &failure),
+            Want::Attach => {
+                if let Err(problem) = self.attach_copy(&file, window, cx) {
+                    self.file_job_failed(job.want, &self.local(problem), cx);
+                }
+                cx.notify();
+                return;
+            }
+            Want::Open => {
+                let closed = held.then(|| async_channel::bounded(1).0);
+                draft::attachments::media::preview(window, &file, &failure, closed)
+            }
             _ => draft::attachments::media::share(window, &file),
         };
         if !shown {
@@ -331,37 +442,14 @@ impl App {
     }
 
     fn preview_error(&self, cx: &Context<Self>) -> Div {
-        let p = self.settings.prefs.appearance.palette();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .px(px(21.))
-            .child(
-                div()
-                    .rounded(px(22.))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .bg(rgb(p.card))
-                    .p(px(17.5))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        text(18., 23., p.text)
-                            .font_weight(FontWeight::BOLD)
-                            .child(self.local("Preview unavailable")),
-                    )
-                    .child(text(14., 21., p.muted).mt(px(7.)).child(self.local(
-                        "This file may be missing, unsupported, or unavailable on this environment.",
-                    )))
-                    .child(
-                        div().mt(px(14.)).flex().child(
-                            self.file_button("file-retry", "Try again", Look::Primary)
-                                .on_click(cx.listener(|app, _, _, cx| app.retry_preview(cx))),
-                        ),
-                    ),
-            )
+        self.card_state(
+            self.local("Preview unavailable"),
+            self.local(
+                "This file may be missing, unsupported, or unavailable on this environment.",
+            ),
+            self.file_button("file-retry", "Try again", Look::Primary)
+                .on_click(cx.listener(|app, _, _, cx| app.retry_preview(cx))),
+        )
     }
 
     pub(super) fn file_button(&self, id: &'static str, label: &str, look: Look) -> Stateful<Div> {

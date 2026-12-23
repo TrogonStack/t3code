@@ -7,7 +7,7 @@ use draft::attachments::media as native;
 use gpui::{Bounds, Div, Pixels};
 use std::{rc::Rc, sync::Arc, time::Duration};
 
-mod path;
+pub(super) mod path;
 mod photos;
 mod prompt;
 
@@ -458,27 +458,10 @@ impl App {
         draft::clipboard::copy(&link, environment, records, &[]).is_ok()
     }
 
-    fn asset_key(&self, path: &str) -> String {
+    pub(super) fn asset_key(&self, path: &str) -> String {
         let place = self.placed(path);
         let path = place.as_ref().map_or(path, |place| place.shown());
         Asset::File(path.to_owned()).key()
-    }
-
-    /// Shows a picture or video on its own and any other file in the file viewer.
-    pub(super) fn open_linked_file(
-        &mut self,
-        path: &str,
-        line: Option<usize>,
-        row: &SharedString,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if path::library(path).is_some() {
-            let key = self.asset_key(path);
-            self.open_asset(&key, row, window, cx);
-        } else {
-            self.open_file(path, line, window, cx);
-        }
     }
 
     pub(super) fn open_asset(
@@ -586,7 +569,7 @@ impl App {
         };
         let (shown, detail) = if task == Task::Open {
             let failure = self.local("Could not display file preview.");
-            let shown = native::preview(window, &file, &failure);
+            let shown = native::preview(window, &file, &failure, None);
             (shown, "The attachment could not be opened.")
         } else {
             (native::share(window, &file), "")

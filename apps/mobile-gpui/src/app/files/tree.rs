@@ -313,7 +313,7 @@ fn below<'a>(folder: &str, path: &'a str) -> Option<&'a str> {
 }
 
 /// Letters without case, and runs of digits by their value.
-fn compare_names(left: &str, right: &str) -> Ordering {
+pub(super) fn compare_names(left: &str, right: &str) -> Ordering {
     let (mut a, mut b) = (left.chars().peekable(), right.chars().peekable());
     loop {
         let (Some(x), Some(y)) = (a.peek().copied(), b.peek().copied()) else {

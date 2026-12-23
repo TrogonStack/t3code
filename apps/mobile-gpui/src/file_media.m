@@ -31,6 +31,11 @@ static BOOL isWeb(NSURL *url) {
     return [@[@"http", @"https"] containsObject:url.scheme.lowercaseString ?: @""];
 }
 
+// A file of this device, such as an entry of an archive.
+static BOOL isShown(NSURL *url) {
+    return isWeb(url) || url.isFileURL;
+}
+
 static BOOL sameSite(NSURL *a, NSURL *b) {
     NSNumber *(^port)(NSURL *) = ^(NSURL *url) {
         return url.port ?: @([url.scheme.lowercaseString isEqualToString:@"https"] ? 443 : 80);
@@ -91,7 +96,8 @@ static NSMapTable<NSNumber *, T3FilePage *> *filePages(void) {
     web.scrollView.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;
     [web addObserver:self forKeyPath:loadingKey options:0 context:nil];
     [self addSubview:web];
-    [web loadRequest:[NSURLRequest requestWithURL:url]];
+    if (url.isFileURL) [web loadFileURL:url allowingReadAccessToURL:url];
+    else [web loadRequest:[NSURLRequest requestWithURL:url]];
     return web;
 }
 
@@ -201,7 +207,7 @@ static NSMapTable<NSNumber *, T3FilePage *> *filePages(void) {
 void t3_file_page(UIView *host, uint64_t identifier, const float *rects, const char *address) {
     t3_file_place(host, identifier, rects, ^UIView * {
         NSURL *url = [NSURL URLWithString:@(address)];
-        return isWeb(url) ? [[T3FilePage alloc] initWithURL:url identifier:identifier] : nil;
+        return isShown(url) ? [[T3FilePage alloc] initWithURL:url identifier:identifier] : nil;
     });
 }
 
@@ -374,7 +380,7 @@ static NSMutableDictionary<NSNumber *, T3FileAudio *> *fileSounds(void) {
 
 void t3_file_audio_open(uint64_t identifier, const char *address) {
     NSURL *url = [NSURL URLWithString:@(address)];
-    if (isWeb(url)) fileSounds()[@(identifier)] = [[T3FileAudio alloc] initWithURL:url identifier:identifier];
+    if (isShown(url)) fileSounds()[@(identifier)] = [[T3FileAudio alloc] initWithURL:url identifier:identifier];
 }
 
 void t3_file_audio_play(uint64_t identifier, bool play) {
