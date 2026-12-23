@@ -70,6 +70,7 @@ enum Pick {
     PullRequest(PullRequest),
     Models,
     Fresh,
+    Limits,
 }
 
 #[derive(Clone)]
@@ -562,16 +563,20 @@ impl App {
                     .filter(|offered| match offered.name.as_str() {
                         "clear" => !fresh,
                         "compact" => self.compactable(),
-                        "usage-limits" => false,
+                        "usage-limits" => thread || !self.limits_offered(),
                         "feedback" => thread || !codex,
                         _ => true,
                     })
                     .map(|offered| {
-                        command(
-                            &offered.name,
-                            offered.description.clone(),
-                            Pick::Insert(format!("/{} ", offered.name)),
-                        )
+                        let pick = if offered.name == "usage-limits"
+                            && self.limits_offered()
+                            && self.draft.attachments.is_empty()
+                        {
+                            Pick::Limits
+                        } else {
+                            Pick::Insert(format!("/{} ", offered.name))
+                        };
+                        command(&offered.name, offered.description.clone(), pick)
                     }),
             );
         }
@@ -863,6 +868,11 @@ impl App {
             Pick::Fresh => {
                 self.replace_trigger(&trigger.range, "", window, cx);
                 self.start_fresh();
+                return;
+            }
+            Pick::Limits => {
+                self.replace_trigger(&trigger.range, "", window, cx);
+                self.show_usage_limits(window, cx);
                 return;
             }
         };

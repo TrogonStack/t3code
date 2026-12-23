@@ -213,6 +213,22 @@ fn settings_labels() {
         "src/net.rs",
         "src/app/usage_screen/menu.rs",
         "src/app/usage_screen/view.rs",
+        "src/app/thread_panels.rs",
+        "src/app/thread_panels/asks.rs",
+        "src/app/thread_panels/background.rs",
+        "src/app/thread_panels/banners.rs",
+        "src/app/thread_panels/commands.rs",
+        "src/app/thread_panels/handoff.rs",
+        "src/app/thread_panels/limits.rs",
+        "src/app/thread_panels/link.rs",
+        "src/app/thread_panels/sheet.rs",
+        "src/app/thread_panels/subagent.rs",
+        "src/app/thread_panels/workspace.rs",
+        "src/host_paths.rs",
+        "src/thread_features.rs",
+        "src/net/asks.rs",
+        "src/net/notices.rs",
+        "src/net/thread_calls.rs",
     ]
     .map(|path| {
         println!("cargo:rerun-if-changed={path}");

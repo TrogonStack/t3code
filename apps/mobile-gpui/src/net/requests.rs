@@ -6,8 +6,6 @@ use std::{collections::HashMap, ops::Range};
 pub struct Requests {
     pub approvals: Vec<Approval>,
     pub inputs: Vec<UserInput>,
-    /// A secret, link, feedback or handoff card this client has no screen for.
-    pub elsewhere: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,12 +137,8 @@ impl Requests {
     pub(super) fn read<'a>(
         pending: impl Iterator<Item = &'a Value>,
         items: &HashMap<String, Value>,
-        elsewhere: bool,
     ) -> Self {
-        let mut requests = Self {
-            elsewhere,
-            ..Self::default()
-        };
+        let mut requests = Self::default();
         for request in pending {
             let (Some(id), Some(kind)) = (request["id"].as_str(), request["kind"].as_str()) else {
                 continue;

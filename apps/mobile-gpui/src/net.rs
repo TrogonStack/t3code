@@ -68,6 +68,7 @@ pub enum Destination {
     Reply {
         id: String,
         queue: bool,
+        /// The agent starts over with this message and does not see the ones before it.
         fresh: bool,
         compact: bool,
         files: uploads::Files,
@@ -100,6 +101,7 @@ pub struct Access {
     pub diagnostics: bool,
     pub settings_write: bool,
     pub providers_manage: bool,
+    pub access_write: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -170,6 +172,7 @@ pub enum Command {
     Visit(Visit),
     Favicon(favicons::Request),
     ContextFile(Box<context_file::Request>),
+    ThreadCall(Box<thread_calls::Request>),
     Media(String, media::Request),
     ThreadPeers {
         epoch: u64,
@@ -229,6 +232,7 @@ pub enum Command {
 
 pub enum Update {
     Queue(String, std::sync::Arc<queue::State>),
+    Notices(String, std::sync::Arc<notices::State>),
     Media(String, transcript::Media),
     Upload(uploads::Change),
     Archive(archive::Reply),
@@ -305,7 +309,7 @@ impl Link {
                     Err(_) => return Some(Ended::Closed),
                     Ok(Command::Connect(_) | Command::Disconnect) => return Some(Ended::Closed),
                     Ok(Command::ContextFile(_)|Command::Media(..))=>{},
-                    Ok(Command::ThreadPeers { .. } | Command::Queue(_) | Command::ComposerSearch(_))=>{},
+                    Ok(Command::ThreadPeers { .. } | Command::Queue(_) | Command::ComposerSearch(_) | Command::ThreadCall(_))=>{},
                     Ok(Command::Send {..}) => self.emit(Update::Sent(Err("Connection lost. Check the thread before retrying.".into()))).await,
                     Ok(Command::DraftUploads(_) | Command::Visit(_) | Command::Favicon(_) | Command::Scheduled(_) | Command::RefreshEnvironment {..} | Command::Search {..} | Command::Usage {..} | Command::Limits {..}) => {}
                     Ok(Command::ThreadSetting{..}|Command::ProjectSetting{..}) => self.emit(Update::SettingSaved(false)).await,
@@ -510,7 +514,7 @@ async fn session(target: &Target, link: &mut Link) -> Ended {
                     epoch += 1;
                     let access = permissions(&client, &target.base, &token, epoch).await;
                     link.emit(Update::Connected(access)).await;
-                    match serve(socket, link, access, &target.base).await {
+                    match serve(socket, link, access, &target.base, &token).await {
                         Ended::Stop(message) => break 'attempt message,
                         other => return other,
                     }
@@ -593,6 +597,7 @@ async fn permissions(client: &reqwest::Client, base: &str, token: &str, epoch: u
         diagnostics: compose::may_read_diagnostics(&session),
         settings_write: compose::granted(&session, "settings:write"),
         providers_manage: may_manage_providers(&session),
+        access_write: compose::granted(&session, "access:write"),
     }
 }
 
@@ -641,6 +646,7 @@ impl Write {
 
 pub(crate) mod activity;
 pub(crate) mod archive;
+pub(crate) mod asks;
 pub(crate) mod branches;
 pub(crate) mod composer_search;
 pub(crate) mod context_file;
@@ -651,10 +657,12 @@ pub(crate) mod host_pressure;
 pub(crate) mod inspect;
 pub(crate) mod lifecycle;
 pub(crate) mod model_settings;
+pub(crate) mod notices;
 pub(crate) mod queue;
 pub(crate) mod requests;
 mod t3_tools;
 pub(crate) mod thread_actions;
+pub(crate) mod thread_calls;
 pub(crate) mod thread_detail;
 pub(crate) mod thread_git;
 mod thread_mode;
@@ -1185,6 +1193,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     link: &mut Link,
     access: Access,
     base: &str,
+    token: &str,
 ) -> Ended {
     let (mut sink, mut stream) = socket.split();
     let mut rpc = Session::new();
@@ -1207,6 +1216,8 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     let mut inspector = inspect::Calls::new(base);
     let mut icons = favicons::Calls::new(base);
     let mut clipboard = context_file::Calls::default();
+    let mut thread_calls = thread_calls::Calls::new(base, token);
+    let mut notices = notices::Watch::default();
     if access.read {
         let (id, frame) = match rpc.request::<SubscribeShell>(&SubscribeShellPayload::default()) {
             Ok(request) => request,
@@ -1274,6 +1285,15 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 }
             }
         }
+        let (frames, changed) = notices.drive(&mut rpc, &shell, access, want.as_deref());
+        if let Some((id, state)) = changed {
+            link.emit(Update::Notices(id, state)).await;
+        }
+        for frame in frames {
+            if let Err(error) = sink.send(Message::text(frame)).await {
+                return Ended::Stop(error.to_string());
+            }
+        }
         for frame in calls
             .drive_uploads(&mut rpc, &shell, link, access.epoch)
             .into_iter()
@@ -1310,6 +1330,9 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             if let Err(error) = sink.send(Message::text(rpc.interrupt(&id))).await {
                                 return Ended::Stop(error.to_string());
                             }
+                        }
+                        for id in thread_calls.expire(Instant::now()) {
+                            if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await{return Ended::Stop(error.to_string());}
                         }
                         for id in clipboard.expire() {
                             if let Err(error)=sink.send(Message::text(rpc.interrupt(&id))).await{return Ended::Stop(error.to_string());}
@@ -1423,6 +1446,9 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                         }
                         Ok(Command::ContextFile(request)) => {
                             if let Some(frame)=clipboard.start(&mut rpc,access,&shell,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
+                        }
+                        Ok(Command::ThreadCall(request)) => {
+                            if let Some(frame)=thread_calls.start(&mut rpc,access,*request) && let Err(error)=sink.send(Message::text(frame)).await{return Ended::Stop(error.to_string());}
                         }
                         Ok(Command::ThreadPeers{epoch,reply}) => {
                             if access.epoch==epoch && calls.offers_links(access)
@@ -1709,7 +1735,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                     }
                                     continue;
                                 }
-                                if icons.receive(&event) { continue; }
+                                if icons.receive(&event) || thread_calls.receive(&event) || notices.receive(&event) { continue; }
                                 if clipboard.receive(&event,base) {continue;}
                                 if calls.upload.receive(&event,base,link,access.epoch) || calls.edit_upload.receive(&event,base,link,access.epoch){continue;}
                                 if let Some(reply)=inspector.receive(&event,&shell){link.emit(Update::Inspect(reply)).await;continue;}
@@ -1767,6 +1793,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                 match event {
                                     Event::Item { request_id, value } if shell_request.as_ref() == Some(&request_id) => {
                                         if shell.apply(&value) {
+                                            notices.shell_changed();
                                             link.emit(Update::Threads(shell.projects(), shell.rows())).await;
                                             if let Some(thread) = open.as_mut() { thread.describe(&shell, link).await; }
                                         }
@@ -1782,6 +1809,7 @@ async fn serve<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                                             }
                                             if let Some(state) = thread.queue.apply(&value) { link.emit(Update::Queue(thread.id.clone(), state)).await; }
                                             if thread.detail.apply(&value) { thread.describe(&shell, link).await; }
+                                            notices.read(&value);
                                             let media = transcript::Media::read(&value);
                                             let changed = transcript::apply(&mut thread.state, value);
                                             if let Some(media) = media && (changed || !media.runs.is_empty()) {

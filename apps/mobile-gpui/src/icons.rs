@@ -393,6 +393,14 @@ pub fn feed(name: &'static str, size: f32, color: u32) -> Div {
         "point.topleft.down.curvedto.point.bottomright.up" => {
             br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M16 19a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M8 5h5.5a3.5 3.5 0 0 1 0 7h-3a3.5 3.5 0 0 0 0 7h5.5"/></svg>"#
         }
+        "alarm" => glyph!("alarm"),
+        "clock" => glyph!("clock"),
+        "checkmark.shield" => glyph!("shield-check"),
+        "minus" => glyph!("minus"),
+        "link" => glyph!("link"),
+        "arrow.turn.left.up" => glyph!("arrow-back-up"),
+        "arrow.clockwise" => glyph!("refresh"),
+        "moon.zzz" => glyph!("moon"),
         _ => glyph!("tool"),
     };
     symbol(name, size, false, color, fallback)

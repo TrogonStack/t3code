@@ -1,6 +1,7 @@
 mod composer;
 mod feed;
 mod open_thread;
+mod panels;
 mod thread_settings;
 
 use super::tests::{TestServerFile, advance_motion, draw, tap};
@@ -494,6 +495,7 @@ fn access(epoch: u64) -> Access {
         diagnostics: true,
         read: true,
         operate: true,
+        access_write: true,
     }
 }
 
@@ -1017,14 +1019,6 @@ fn thread_requests() {
         phone.shot("thread--question-partly-answered");
         phone.tap("collapse-question");
         phone.shot("thread--question-collapsed");
-    });
-    capture(&[], |phone| {
-        phone.short_thread();
-        phone.ask(Requests {
-            elsewhere: true,
-            ..Default::default()
-        });
-        phone.shot("thread--request-elsewhere");
     });
 }
 

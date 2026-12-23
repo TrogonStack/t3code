@@ -3,7 +3,7 @@ use super::*;
 use crate::app::conversation::{SPOKES, paint_spokes};
 use gpui::{Pixels, canvas};
 
-const CHATGPT_USAGE: &str = "https://chatgpt.com/#settings/Usage";
+pub(in crate::app) const CHATGPT_USAGE: &str = "https://chatgpt.com/#settings/Usage";
 const MALFORMED: &str = " malformed or inconsistent usage record";
 const HEADER: Pixels = px(54.);
 const DOCK: Pixels = px(80.);

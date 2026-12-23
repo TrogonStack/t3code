@@ -13,7 +13,7 @@ mod account;
 mod menu;
 pub(super) mod parts;
 mod progress;
-mod view;
+pub(super) mod view;
 pub(super) use account::Selection;
 
 const PULL_TO_REFRESH: gpui::Pixels = px(72.);

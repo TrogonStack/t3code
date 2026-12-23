@@ -19,25 +19,8 @@ pub struct State {
     pub hands_off: bool,
     pub started_at: Option<String>,
     pub requests: Requests,
-    /// Set when the provider runs the thread on its own, so it takes no messages.
-    pub subagent: Option<Subagent>,
     /// Set while nothing runs or waits in the thread.
     pub resting: Option<context_usage::Resting>,
-}
-
-#[derive(Clone, Default, Debug, PartialEq)]
-pub struct Subagent {
-    pub parent: Option<String>,
-    pub instance: String,
-    pub model: String,
-    pub turn: Option<RootTurn>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RootTurn {
-    pub status: String,
-    pub started_ms: Option<i64>,
-    pub completed_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +44,6 @@ pub(super) struct Projection {
     latest: Option<Value>,
     pending: Vec<Value>,
     asked: HashMap<String, Value>,
-    elsewhere: std::collections::HashSet<String>,
     messages: HashMap<String, Value>,
     provider_threads: HashMap<String, String>,
     sources: HashMap<String, (String, String)>,
@@ -75,25 +57,12 @@ pub(super) struct Projection {
     turns: HashMap<String, bool>,
     compacting: HashMap<String, bool>,
     stopping: HashMap<String, bool>,
-    subagent: Option<Subagent>,
-    roots: Vec<(String, RootTurn)>,
     usage: context_usage::Ledger,
     state: Option<Arc<State>>,
 }
 
 pub(super) fn array<'a>(v: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
     v[key].as_array().into_iter().flatten()
-}
-
-/// The status field of a card that only the web and desktop apps can complete.
-fn external_status(kind: &str) -> Option<&'static str> {
-    Some(match kind {
-        "secret_request" => "secretStatus",
-        "link_request" => "linkStatus",
-        "feedback_request" => "feedbackStatus",
-        "handoff_request" => "handoffStatus",
-        _ => return None,
-    })
 }
 
 impl Projection {
@@ -195,20 +164,6 @@ impl Projection {
                     self.sessions.insert(id.into(), can["turns"].clone());
                 }
             }
-            "node.updated" => {
-                if self.subagent.is_none() || v["kind"] != "root_turn" || !v["runId"].is_null() {
-                    return false;
-                }
-                let turn = RootTurn {
-                    status: v["status"].as_str().unwrap_or_default().into(),
-                    started_ms: crate::shell_model::at(v, "startedAt"),
-                    completed_ms: crate::shell_model::at(v, "completedAt"),
-                };
-                match self.roots.iter_mut().find(|(known, _)| known == id) {
-                    Some((_, old)) => *old = turn,
-                    None => self.roots.push((id.into(), turn)),
-                }
-            }
             "thread.model-selection-updated" | "thread.provider-switched" => self.follow(v),
             "provider-session.detached" => {
                 self.sessions.remove(id);
@@ -229,14 +184,6 @@ impl Projection {
                         return false;
                     };
                     self.asked.insert(request.into(), v.clone());
-                    return true;
-                }
-                if let Some(status) = v["type"].as_str().and_then(external_status) {
-                    if v[status] == "pending" {
-                        self.elsewhere.insert(id.into());
-                    } else {
-                        self.elsewhere.remove(id);
-                    }
                     return true;
                 }
                 let Some(run) = v["runId"].as_str() else {
@@ -268,20 +215,8 @@ impl Projection {
                 let p = &frame["projection"];
                 let thread = &p["thread"];
                 self.usage = context_usage::Ledger::open(p);
-                self.subagent = compose::is_provider_subagent(thread).then(|| {
-                    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-                    Subagent {
-                        parent: thread["lineage"]["parentThreadId"]
-                            .as_str()
-                            .map(str::to_owned),
-                        instance: text(&thread["modelSelection"]["instanceId"]),
-                        model: text(&thread["modelSelection"]["model"]),
-                        turn: None,
-                    }
-                });
                 self.follow(thread);
                 for (field, event) in [
-                    ("nodes", "node.updated"),
                     ("runs", "run.updated"),
                     ("runtimeRequests", "runtime-request.updated"),
                     ("providerThreads", "provider-thread.updated"),
@@ -295,12 +230,7 @@ impl Projection {
                     }
                 }
                 for row in array(p, "visibleTurnItems") {
-                    let external = row["item"]["type"]
-                        .as_str()
-                        .is_some_and(|kind| external_status(kind).is_some());
-                    if !external || row["visibility"] == "local" {
-                        self.insert("turn-item.updated", &row["item"], false);
-                    }
+                    self.insert("turn-item.updated", &row["item"], false);
                     self.usage.observe("turn-item.updated", &row["item"]);
                 }
                 self.usage.activate(thread);
@@ -392,11 +322,7 @@ impl Projection {
     fn derive(&self) -> State {
         let mut state = State {
             hands_off: self.hands_off(),
-            requests: Requests::read(self.pending.iter(), &self.asked, !self.elsewhere.is_empty()),
-            subagent: self.subagent.clone().map(|subagent| Subagent {
-                turn: self.roots.last().map(|(_, turn)| turn.clone()),
-                ..subagent
-            }),
+            requests: Requests::read(self.pending.iter(), &self.asked),
             ..State::default()
         };
         let mut queued: Vec<_> = self
@@ -842,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn answers_reach_a_pending_request_until_it_is_settled_elsewhere() {
+    fn answers_reach_a_pending_request_until_it_is_settled() {
         let mut thread = OpenThread {
             id: "t".into(),
             request_id: "sub".into(),
@@ -873,9 +799,6 @@ mod tests {
             {"id":"1","type":"approval_request","requestId":"run","prompt":"rm build","options":[{"decision":"acceptAlways","label":"Always"}]},
             {"id":"2","type":"user_input_request","requestId":"ask","questions":[{"id":"q","question":"Which?","options":[]}]}
         ]);
-        frame["projection"]["visibleTurnItems"] = json!([
-            {"visibility":"inherited","item":{"id":"3","type":"secret_request","secretStatus":"pending"}}
-        ]);
         let state = thread.queue.apply(&frame).unwrap();
         assert_eq!(
             state
@@ -889,20 +812,6 @@ mod tests {
         assert_eq!(
             state.requests.approvals[0].detail.as_deref(),
             Some("rm build")
-        );
-        assert!(!state.requests.elsewhere);
-        let event = |sequence, kind: &str, payload: Value| json!({"kind":"event","sequence":sequence,"event":{"type":kind,"payload":payload}});
-        assert!(
-            thread
-                .queue
-                .apply(&event(
-                    3,
-                    "turn-item.updated",
-                    json!({"id":"4","type":"link_request","linkStatus":"pending"})
-                ))
-                .unwrap()
-                .requests
-                .elsewhere
         );
         let mut send = |thread: &OpenThread, access, id: &str, answer| {
             let request = Request {
@@ -963,11 +872,12 @@ mod tests {
             ..access
         };
         assert!(send(&thread, read_only, "run", decide("accept", None)).is_none());
-        thread.queue.apply(&event(
-            4,
-            "runtime-request.updated",
-            json!({"id":"run","kind":"command","status":"resolved"}),
-        ));
+        thread
+            .queue
+            .apply(&json!({"kind":"event","sequence":3,"event":{
+                "type":"runtime-request.updated",
+                "payload":{"id":"run","kind":"command","status":"resolved"}
+            }}));
         assert!(send(&thread, access, "run", decide("accept", None)).is_none());
     }
 
@@ -1046,31 +956,5 @@ mod tests {
             ..Default::default()
         };
         assert!(row.edited(&edit).unwrap().get("modelSelection").is_none());
-    }
-    #[test]
-    fn a_provider_subagent_reports_its_newest_turn_outside_a_run() {
-        let node = |id: &str, kind: &str, run: Value, status: &str| json!({"id":id,"kind":kind,"runId":run,"status":status,"startedAt":"2026-06-20T00:00:00.000Z"});
-        let mut frame = json!({"kind":"snapshot","snapshotSequence":1,"projection":{
-        "thread":{"creationSource":"provider","modelSelection":{"instanceId":"claude","model":"opus"},
-            "lineage":{"relationshipToParent":"subagent","parentThreadId":"main"}},
-        "nodes":[
-            node("one", "root_turn", Value::Null, "completed"),
-            node("two", "root_turn", Value::Null, "running"),
-            node("three", "root_turn", json!("run"), "failed"),
-            node("four", "tool", Value::Null, "failed")
-        ]}});
-        let mut projection = Projection::default();
-        let agent = projection.apply(&frame).unwrap().subagent.clone().unwrap();
-        assert_eq!(agent.parent.as_deref(), Some("main"));
-        assert_eq!(agent.turn.unwrap().status, "running");
-
-        let done = json!({"kind":"event","sequence":2,"event":{
-            "type":"node.updated","payload":node("two", "root_turn", Value::Null, "completed")}});
-        let agent = projection.apply(&done).unwrap().subagent.clone().unwrap();
-        assert_eq!(agent.turn.unwrap().status, "completed");
-
-        frame["projection"]["thread"]["creationSource"] = json!("user");
-        let state = Projection::default().apply(&frame).unwrap();
-        assert!(state.subagent.is_none());
     }
 }

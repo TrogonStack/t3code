@@ -506,7 +506,9 @@ impl App {
 
     fn resume_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.settings.prefs.appearance.palette();
-        let enabled = !self.queue.pending && self.destination(false).is_ok();
+        let enabled = !self.queue.pending
+            && self.destination(false).is_ok()
+            && self.workspace_missing().is_none();
         div()
             .id("resume-queue")
             .debug_selector(|| "resume-queue".into())

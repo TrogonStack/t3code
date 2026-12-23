@@ -1431,7 +1431,14 @@ impl App {
             ("Send", "arrow.up")
         };
         let sending = !new && self.pending.is_some();
-        button("send", self.local(if sending { "Sending…" } else { title }))
+        let title = if sending {
+            "Sending…"
+        } else if !new && self.workspace_missing().is_some() {
+            outgoing::FOLDER_MISSING
+        } else {
+            title
+        };
+        button("send", self.local(title))
             .w(px(40.))
             .flex_none()
             .child(if sending {

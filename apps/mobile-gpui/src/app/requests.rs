@@ -60,14 +60,20 @@ impl State {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tone {
+pub(super) enum Tone {
     Primary,
     Secondary,
     Danger,
     Text,
 }
 
-fn action(id: String, title: String, tone: Tone, enabled: bool, p: Palette) -> Stateful<Div> {
+pub(super) fn action(
+    id: String,
+    title: String,
+    tone: Tone,
+    enabled: bool,
+    p: Palette,
+) -> Stateful<Div> {
     let button = div()
         .id(id.clone())
         .debug_selector(|| id)
@@ -99,7 +105,7 @@ fn action(id: String, title: String, tone: Tone, enabled: bool, p: Palette) -> S
     }
 }
 
-fn card(p: Palette) -> Div {
+pub(super) fn card(p: Palette) -> Div {
     div()
         .flex()
         .flex_col()
@@ -156,7 +162,7 @@ fn tracked(label: String, size: f32, space: f32, family: &'static str, cx: &gpui
     }))
 }
 
-fn heading(label: String) -> Div {
+pub(super) fn heading(label: String) -> Div {
     div()
         .text_size(px(18.))
         .line_height(px(23.33))
@@ -164,7 +170,7 @@ fn heading(label: String) -> Div {
         .child(label)
 }
 
-fn small(label: String, color: u32) -> Div {
+pub(super) fn small(label: String, color: u32) -> Div {
     div()
         .text_size(px(13.))
         .line_height(px(17.))
@@ -197,6 +203,7 @@ impl App {
             return;
         };
         let (owner, thread) = (*owner, id.clone());
+        self.read_details();
         let Some(state) = self.queue.state.clone() else {
             return;
         };
@@ -204,32 +211,6 @@ impl App {
         self.requests.forms.retain(|(machine, open, request), _| {
             *machine != owner || *open != thread || asked.inputs.iter().any(|r| r.id == *request)
         });
-        self.requests
-            .details
-            .retain(|request, _| asked.approvals.iter().any(|r| r.id == *request));
-        for approval in &asked.approvals {
-            let source = approval.detail.clone().unwrap_or_default();
-            if self
-                .requests
-                .details
-                .get(&approval.id)
-                .is_some_and(|detail| detail.source == source)
-            {
-                continue;
-            }
-            let (start, ending) = approval_text(&source);
-            let scroll = ScrollHandle::new();
-            scroll.scroll_to_bottom();
-            self.requests.details.insert(
-                approval.id.clone(),
-                Detail {
-                    source,
-                    start,
-                    ending,
-                    scroll,
-                },
-            );
-        }
         for request in &asked.inputs {
             let key = (owner, thread.clone(), request.id.clone());
             if !self.requests.forms.contains_key(&key) {
@@ -240,6 +221,44 @@ impl App {
         let prompt = self.reply_prompt();
         self.input
             .update(cx, |field, cx| field.set_placeholder(&prompt, cx));
+    }
+
+    /// Prepares the text of every approval on screen, for this thread and the ones below it.
+    pub(super) fn read_details(&mut self) {
+        let below = self.approvals_below();
+        let asked: Vec<_> = self
+            .approvals()
+            .iter()
+            .chain(below.iter().flat_map(|child| &child.requests))
+            .map(|request| {
+                (
+                    request.id.clone(),
+                    request.detail.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        let details = &mut self.requests.details;
+        details.retain(|request, _| asked.iter().any(|(id, _)| id == request));
+        for (id, source) in asked {
+            if details
+                .get(&id)
+                .is_some_and(|detail| detail.source == source)
+            {
+                continue;
+            }
+            let (start, ending) = approval_text(&source);
+            let scroll = ScrollHandle::new();
+            scroll.scroll_to_bottom();
+            details.insert(
+                id,
+                Detail {
+                    source,
+                    start,
+                    ending,
+                    scroll,
+                },
+            );
+        }
     }
 
     pub(super) fn reply_prompt(&self) -> String {
@@ -408,10 +427,10 @@ impl App {
         let editor = self.input.entity_id();
         if first.feedback {
             if !self.draft.attachments.is_empty() || !self.reply_context(&text).is_empty() {
-                self.send_error = Some(
-                    self.local("Send approval feedback without attachments or added context."),
-                );
-                cx.notify();
+                let title = self.local("Approval feedback");
+                let message =
+                    self.local("Send approval feedback without attachments or added context.");
+                self.alert_text(&title, &message, window, cx);
                 return true;
             }
             let answer = Answer::Decide {
@@ -498,25 +517,13 @@ impl App {
         };
         let mut cards = vec![];
         if let Some(request) = state.requests.approvals.first() {
-            cards.push(self.approval_card(request, cx));
+            cards.push(self.approval_card(request, None, cx));
         }
         let question = state
             .requests
             .inputs
             .first()
             .map(|request| self.question_card(request, width, cx));
-        if state.requests.elsewhere {
-            let p = self.settings.prefs.appearance.palette();
-            cards.push(
-                card(p)
-                    .debug_selector(|| "request-elsewhere".into())
-                    .child(heading(self.local("Continue on another device")))
-                    .child(small(
-                        self.local("The agent needs an answer this app cannot give yet. Open this thread in the web or desktop app."),
-                        p.muted,
-                    )),
-            );
-        }
         (cards, question)
     }
 
@@ -556,14 +563,20 @@ impl App {
         })
     }
 
-    fn eyebrow(&self, label: String, cx: &gpui::App) -> Div {
+    pub(super) fn eyebrow(&self, label: String, cx: &gpui::App) -> Div {
         let a = &self.settings.prefs.appearance;
         tracked(label.to_uppercase(), 12., 1.1, a.font(), cx)
             .line_height(px(16.33))
             .text_color(rgb(a.palette().muted))
     }
 
-    fn approval_card(&self, request: &Approval, cx: &Context<Self>) -> Div {
+    /// `below` is the thread the approval belongs to when that is not the open one.
+    pub(super) fn approval_card(
+        &self,
+        request: &Approval,
+        below: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Div {
         let p = self.settings.prefs.appearance.palette();
         let mono = self.settings.prefs.appearance.mono();
         let mut body = card(p)
@@ -688,7 +701,11 @@ impl App {
         if let Some(warning) = choices.iter().find_map(|choice| choice.warning.clone()) {
             body = body.child(small(warning, p.warning).line_height(px(19.5)));
         }
-        let enabled = request.live && self.requests.sending.is_none() && self.may_answer();
+        let enabled = request.live
+            && match below {
+                Some(_) => self.may_answer_below(),
+                None => self.requests.sending.is_none() && self.may_answer(),
+            };
         body.child(
             div()
                 .flex()
@@ -709,15 +726,17 @@ impl App {
                         p,
                     )
                     .when(enabled, |button| {
-                        button.on_click(cx.listener(move |app, _, _, cx| {
-                            app.answer(
+                        let below = below.map(String::from);
+                        button.on_click(cx.listener(move |app, _, _, cx| match &below {
+                            Some(thread) => app.answer_below(thread, &id, &decision, cx),
+                            None => app.answer(
                                 &id,
                                 Answer::Decide {
                                     decision: decision.clone(),
                                     feedback: None,
                                 },
                                 cx,
-                            )
+                            ),
                         }))
                     })
                 })),

@@ -13,6 +13,7 @@ enum State<'a> {
     Starting,
     Input(&'a ChildInput, String),
     Goal(&'a Goal),
+    Extensions(&'a [String]),
 }
 
 fn tokens(count: u64) -> String {
@@ -292,7 +293,10 @@ impl App {
         if let Some(first) = facts.inputs.first() {
             return Some(State::Input(first, self.input_title(&facts.inputs)));
         }
-        self.thread_goal().map(State::Goal)
+        self.thread_goal().map(State::Goal).or_else(|| {
+            let statuses = self.extension_statuses();
+            (!statuses.is_empty()).then_some(State::Extensions(statuses))
+        })
     }
 
     /// A thread that was just sent and whose messages have not arrived yet.
@@ -407,6 +411,21 @@ impl App {
                         .on_click(cx.listener(move |app, _, window, cx| {
                             window.dismiss_virtual_keyboard();
                             app.open_beside(thread.clone(), name.clone(), cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            Some(State::Extensions(statuses)) => {
+                let title = format!("Pi · {}", statuses.join(" · "));
+                let all = statuses.join("\n\n");
+                segments.push(
+                    segment("pi-status", title.clone())
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .px(px(14.))
+                        .child(label(title))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            app.alert_text("Pi", &all, window, cx);
                         }))
                         .into_any_element(),
                 );

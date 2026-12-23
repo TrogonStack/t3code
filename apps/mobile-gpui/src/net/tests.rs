@@ -39,7 +39,9 @@ async fn socket_pair(
         selected: None,
     };
     let task =
-        tokio::spawn(async move { serve(client, &mut link, access, "https://test.invalid").await });
+        tokio::spawn(
+            async move { serve(client, &mut link, access, "https://test.invalid", "").await },
+        );
     (peer, tx, rx, task)
 }
 
@@ -52,6 +54,7 @@ async fn scoped_socket_confirms_writes_and_ignores_old_connection_commands() {
         diagnostics: false,
         settings_write: true,
         providers_manage: false,
+        access_write: false,
         files_read: false,
         git_write: false,
     })
@@ -112,6 +115,7 @@ async fn scoped_socket_confirms_writes_and_ignores_old_connection_commands() {
         tx.try_send(Command::Open("t".into())).unwrap();
         request(&mut peer,"orchestration.subscribeThread").await;
         assert!(matches!(rx.recv().await,Ok((4,Update::Detail(id,_))) if id=="t"));
+        assert!(matches!(rx.recv().await, Ok((4, Update::Notices(id, _))) if id == "t"));
         for (epoch,id) in [(1,"t"),(2,"wrong"),(2,"t")] {
             tx.try_send(Command::Visit(Visit { epoch,id:id.into(),at:1234,previous:None,opened:true })).unwrap();
         }

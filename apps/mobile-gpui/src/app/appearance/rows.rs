@@ -106,7 +106,7 @@ fn duration(elapsed_ms: i64) -> String {
     }
 }
 
-fn wake_time(wake: i64, now: i64) -> String {
+pub(in crate::app) fn wake_time(wake: i64, now: i64) -> String {
     if wake >= 253_402_300_799_000 {
         return "∞".into();
     }

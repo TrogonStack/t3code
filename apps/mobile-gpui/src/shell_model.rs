@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 mod inbox;
 pub(crate) mod open;
+pub(crate) mod open_thread;
 mod state;
 pub use inbox::{Delegations, Section, partition};
 pub(crate) use state::at;

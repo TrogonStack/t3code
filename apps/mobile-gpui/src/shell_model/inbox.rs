@@ -67,7 +67,7 @@ impl ThreadRow {
         self.woke_ms(now_ms) > self.last_visited_ms
     }
 
-    fn snoozed(&self, now_ms: i64) -> bool {
+    pub(crate) fn snoozed(&self, now_ms: i64) -> bool {
         self.placement.early_wake.is_none() && self.snoozed_until_ms.is_some_and(|t| t > now_ms)
     }
 
