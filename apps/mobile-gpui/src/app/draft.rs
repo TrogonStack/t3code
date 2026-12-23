@@ -21,7 +21,6 @@ pub(super) mod syntax;
 enum Menu {
     Context,
     Drafts,
-    Models,
     Projects,
     Branches,
     Repositories,
@@ -463,6 +462,22 @@ impl App {
         }
         o
     }
+    pub(super) fn launch_runtime(&self, env: &Environment, project: &str, model: &Model) -> String {
+        self.options(env, project, model).runtime
+    }
+
+    pub(super) fn set_launch_runtime(&mut self, mode: &str) {
+        let Some((env, project)) = self.draft_env() else {
+            return;
+        };
+        let Some(model) = &self.model else {
+            return;
+        };
+        let mut options = self.options(env, &project.id, model);
+        options.runtime = mode.to_owned();
+        self.draft.options = Some(options);
+    }
+
     pub(super) fn draft_options(
         &self,
         env: &Environment,
@@ -556,8 +571,6 @@ impl App {
         let title = match menu {
             Menu::Context => "Context",
             Menu::Drafts => "All drafts",
-            Menu::Models if self.open_row().is_some() => "Thread settings",
-            Menu::Models => "Choose model",
             Menu::Projects => "Choose project",
             Menu::Branches => "Branch",
             Menu::Repositories => "Repositories",
@@ -621,78 +634,6 @@ impl App {
                 );
             }
             Menu::Drafts => list = self.saved_drafts(env, project, cx),
-            Menu::Models => {
-                let chosen = self.chosen_model(env);
-                for (idx, m) in env.models.iter().enumerate() {
-                    let model = m.clone();
-                    list = list.child(
-                        choice(
-                            format!("model-{idx}"),
-                            m.label.clone(),
-                            chosen.as_ref() == Some(m),
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                if matches!(this.screen, Screen::Thread { .. }) {
-                                    this.draft.menu = None;
-                                    let action = crate::net::queue::Action::Model(model.clone());
-                                    this.control_queue(action, window, cx);
-                                    cx.notify();
-                                    return;
-                                }
-                                this.model = Some(model.clone());
-                                if let Some(options) = &mut this.draft.options
-                                && let Some(e) = this.environments.iter().find(
-                                    |e| matches!(this.screen,Screen::New{owner,..} if owner==e.id),
-                                )
-                                && let Some(info) = &e.info
-                                && !info
-                                    .threads
-                                    .launch_modes(&model)
-                                    .contains(&options.runtime.as_str())
-                            {
-                                options.runtime = "approval-required".into();
-                            }
-                                this.draft.menu = None;
-                                this.send_error = None;
-                                cx.notify();
-                            },
-                        )),
-                    );
-                }
-                if env.models.is_empty() {
-                    list = list.child(self.local("No available models"));
-                }
-                if let Some(row) = self.open_row()
-                    && let Some(model) = &chosen
-                    && let Some(info) = &env.info
-                {
-                    list = list.child(
-                        div()
-                            .p_2()
-                            .text_color(rgb(p.muted))
-                            .child(self.local("Permissions")),
-                    );
-                    for mode in info.threads.launch_modes(model) {
-                        list = list.child(
-                            choice(
-                                format!("runtime-{mode}"),
-                                self.local(permission(mode)),
-                                row.runtime == mode,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.draft.menu = None;
-                                    let action =
-                                        crate::net::queue::Action::Runtime(mode.to_owned());
-                                    this.control_queue(action, window, cx);
-                                    cx.notify();
-                                },
-                            )),
-                        );
-                    }
-                }
-            }
             Menu::Projects => {
                 for e in &self.environments {
                     if !e.access.operate || !e.access.read || e.status != Status::Connected {
@@ -773,37 +714,6 @@ impl App {
                                 this.open_draft_menu(Menu::Files, w, cx)
                             })),
                     );
-                }
-                if matches!(self.screen, Screen::New { .. }) {
-                    list = list.child(
-                        div()
-                            .p_2()
-                            .text_color(rgb(p.muted))
-                            .child(self.local("Permissions")),
-                    );
-                    let modes = self
-                        .model
-                        .as_ref()
-                        .and_then(|m| env.info.as_ref().map(|i| i.threads.launch_modes(m)))
-                        .unwrap_or_else(|| vec!["approval-required"]);
-                    for mode in modes {
-                        let mut next = o.clone();
-                        next.runtime = mode.into();
-                        list = list.child(
-                            choice(
-                                format!("runtime-{mode}"),
-                                self.local(permission(mode)),
-                                o.runtime == mode,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.draft.options = Some(next.clone());
-                                    this.draft.menu = None;
-                                    cx.notify();
-                                },
-                            )),
-                        );
-                    }
                 }
             }
             Menu::Git | Menu::Browser => list = self.inspector_list(menu, env, project, cx),
@@ -1244,9 +1154,12 @@ impl App {
         if options.runtime != "approval-required" {
             let name = self.local(permission(&options.runtime));
             line = line.child(
-                self.menu_button("draft-runtime", name.clone(), Menu::Options, cx)
+                button("draft-runtime", name.clone())
                     .text_color(rgb(p.accent))
-                    .child(name),
+                    .child(name)
+                    .on_click(
+                        cx.listener(|app, _, window, cx| app.open_thread_settings(window, cx)),
+                    ),
             );
         }
         line
@@ -1291,24 +1204,14 @@ impl App {
     // The thread keeps its own model; the draft's applies to threads not started yet.
     pub(super) fn chosen_model(&self, env: &Environment) -> Option<Model> {
         if matches!(self.screen, Screen::New { .. }) {
+            let project = self.draft_env()?.1;
             return self
                 .model
                 .as_ref()
-                .filter(|m| env.models.contains(m))
+                .filter(|m| env.offers(&project.id, m))
                 .cloned();
         }
-        let (instance, slug) = self.open_row()?.model.clone()?;
-        Some(
-            env.models
-                .iter()
-                .find(|m| m.instance_id == instance && m.slug == slug)
-                .cloned()
-                .unwrap_or(Model {
-                    label: slug.clone(),
-                    instance_id: instance,
-                    slug,
-                }),
-        )
+        self.thread_model()
     }
 
     /// Whether the next message compacts a conversation the provider no longer has cached.
@@ -1370,12 +1273,8 @@ impl App {
     ) -> Stateful<Div> {
         let light = self.settings.prefs.appearance.is_light();
         let p = self.settings.prefs.appearance.palette();
-        let edited = self.queue.edited();
-        let model = match edited {
-            Some((_, draft)) if draft.model.is_some() => draft.model.clone(),
-            Some((row, _)) if !row.follows_thread => self.queued_model(row),
-            _ => self.chosen_model(env),
-        };
+        let edited = self.queue.edited().is_some();
+        let model = self.composer_model();
         let driver = model.as_ref().map(|m| {
             env.info
                 .as_ref()
@@ -1393,17 +1292,13 @@ impl App {
         let short = name
             .split_once(" · ")
             .map_or(name.clone(), |(_, model)| model.into());
-        let control = if edited.is_some() {
-            self.opens_popup(
-                button("queue-model", name.clone()),
-                Kind::QueueModel,
-                false,
-                cx,
-            )
-        } else {
-            self.menu_button("pick-model", name.clone(), Menu::Models, cx)
-        };
-        control
+        let summary = model
+            .as_ref()
+            .map(|model| self.model_summary(model, cx))
+            .unwrap_or_default();
+        let id = if edited { "queue-model" } else { "pick-model" };
+        button(id, format!("{name} {summary}").trim_end().to_owned())
+            .on_click(cx.listener(|app, _, window, cx| app.open_thread_settings(window, cx)))
             .px(px(7.))
             .gap(px(7.))
             .map(|d| {
@@ -1428,6 +1323,16 @@ impl App {
                         .font_weight(crate::MEDIUM)
                         .child(short),
                 )
+                .when(!summary.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .text_size(px(13.))
+                            .line_height(px(17.))
+                            .text_color(rgb(p.muted))
+                            .child(summary),
+                    )
+                })
             })
             .child(Chevron::Chip.render(p.text))
     }
@@ -1463,7 +1368,9 @@ impl App {
             )
         };
         if !new && self.queue.edited().is_some() {
-            let ready = self.queue_edit_ready(cx) && self.destination(false).is_ok();
+            let ready = self.queue_edit_ready(cx)
+                && self.destination(false).is_ok()
+                && !self.model_missing();
             let saving = self.queue.pending;
             return button("save-queue-edit", self.local("Update queued message"))
                 .w(px(40.))
@@ -1511,7 +1418,7 @@ impl App {
         } else {
             !self.composer_blocked() && !self.queue.busy()
         };
-        let enabled = self.composer_ready(cx) && allowed;
+        let enabled = self.composer_ready(cx) && allowed && !self.model_missing();
         let (title, symbol) = if running {
             if queue {
                 ("Queue", "list.number")

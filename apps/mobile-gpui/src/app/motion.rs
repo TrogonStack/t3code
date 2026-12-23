@@ -100,6 +100,7 @@ impl App {
     pub(super) fn show_screen(&mut self, screen: Screen, cx: &Context<Self>) {
         self.thread_menu = None;
         self.swipe.clear();
+        self.thread_settings.sheet = None;
         let old = std::mem::replace(&mut self.screen, screen);
         self.transition = None;
         if reduce_motion(cx)
@@ -485,6 +486,7 @@ impl App {
         let overlays = [
             self.queue_sheet(window, cx),
             self.context_sheet(window, cx),
+            self.thread_settings_sheet(window, cx),
             self.popup_view(window, cx),
         ];
         let covered = overlays.iter().any(Option::is_some);

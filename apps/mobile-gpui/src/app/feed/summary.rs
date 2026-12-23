@@ -113,7 +113,7 @@ fn lower(text: &str) -> String {
     }
 }
 
-fn join(mut names: Vec<String>, say: &dyn Fn(&'static str) -> String) -> String {
+pub(in crate::app) fn join(mut names: Vec<String>, say: &dyn Fn(&'static str) -> String) -> String {
     let Some(last) = names.pop() else {
         return String::new();
     };

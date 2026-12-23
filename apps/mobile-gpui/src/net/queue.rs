@@ -15,6 +15,8 @@ pub struct State {
     pub promote: bool,
     /// The provider is known to be unable to fork a turn.
     pub no_fork: bool,
+    /// The conversation can move to another provider.
+    pub hands_off: bool,
     pub started_at: Option<String>,
     pub requests: Requests,
     /// Set when the provider runs the thread on its own, so it takes no messages.
@@ -62,6 +64,10 @@ pub(super) struct Projection {
     elsewhere: std::collections::HashSet<String>,
     messages: HashMap<String, Value>,
     provider_threads: HashMap<String, String>,
+    sources: HashMap<String, (String, String)>,
+    handoffs: HashMap<String, bool>,
+    thread: Value,
+    has_run: bool,
     sessions: HashMap<String, Value>,
     unforkable: std::collections::HashSet<String>,
     active_provider: Option<String>,
@@ -94,21 +100,20 @@ impl Projection {
     /// An answer stands on its own request, so unrelated thread changes do not make it stale.
     fn state_for(&self, request: &Request) -> Option<&Arc<State>> {
         self.state.as_ref().filter(|state| {
-            matches!(
-                request.action,
-                Action::Answer(..) | Action::Model(_) | Action::Runtime(_)
-            ) || Arc::ptr_eq(state, &request.state)
+            matches!(request.action, Action::Answer(..) | Action::Model(_))
+                || Arc::ptr_eq(state, &request.state)
         })
     }
     pub(super) fn accepts(&self, request: &Request) -> bool {
         self.state_for(request).is_some()
     }
-    fn insert(&mut self, kind: &str, v: &Value) -> bool {
-        let Some(id) = v["id"].as_str() else {
+    fn insert(&mut self, kind: &str, v: &Value, live: bool) -> bool {
+        let Some(id) = v["id"].as_str().or(v["providerSessionId"].as_str()) else {
             return false;
         };
         match kind {
             "run.created" | "run.updated" => {
+                self.has_run = true;
                 if matches!(
                     v["status"].as_str(),
                     Some("preparing" | "starting" | "running" | "waiting" | "queued")
@@ -148,6 +153,18 @@ impl Projection {
                 self.messages.insert(id.into(), v.clone());
             }
             "provider-thread.updated" | "provider-thread.created" => {
+                let source = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
+                let placeholder = v["status"] == "not_loaded"
+                    && ["firstRunOrdinal", "nativeThreadRef", "providerSessionId"]
+                        .iter()
+                        .all(|key| v[key].is_null());
+                if live && !placeholder && v["appThreadId"] == self.thread["id"] {
+                    self.active_provider = Some(id.into());
+                }
+                self.sources.insert(
+                    id.into(),
+                    (source("appThreadId"), source("providerInstanceId")),
+                );
                 if let Some(session) = v["providerSessionId"].as_str() {
                     self.provider_threads.insert(id.into(), session.into());
                 } else {
@@ -155,6 +172,10 @@ impl Projection {
                 }
             }
             "provider-session.attached" | "provider-session.updated" => {
+                self.handoffs.insert(
+                    id.into(),
+                    v["capabilities"]["sessions"]["supportsProviderSwitchingViaHandoff"] == true,
+                );
                 if matches!(v["status"].as_str(), Some("stopped" | "error")) {
                     self.sessions.remove(id);
                 } else {
@@ -187,6 +208,11 @@ impl Projection {
                     Some((_, old)) => *old = turn,
                     None => self.roots.push((id.into(), turn)),
                 }
+            }
+            "thread.model-selection-updated" | "thread.provider-switched" => self.follow(v),
+            "provider-session.detached" => {
+                self.sessions.remove(id);
+                self.handoffs.remove(id);
             }
             "provider-turn.updated" => {
                 let Some(attempt) = v["runAttemptId"].as_str() else {
@@ -240,9 +266,6 @@ impl Projection {
                     ..Default::default()
                 };
                 let p = &frame["projection"];
-                self.active_provider = p["thread"]["activeProviderThreadId"]
-                    .as_str()
-                    .map(String::from);
                 let thread = &p["thread"];
                 self.usage = context_usage::Ledger::open(p);
                 self.subagent = compose::is_provider_subagent(thread).then(|| {
@@ -256,6 +279,7 @@ impl Projection {
                         turn: None,
                     }
                 });
+                self.follow(thread);
                 for (field, event) in [
                     ("nodes", "node.updated"),
                     ("runs", "run.updated"),
@@ -266,7 +290,7 @@ impl Projection {
                     ("turnItems", "turn-item.updated"),
                 ] {
                     for v in array(p, field) {
-                        self.insert(event, v);
+                        self.insert(event, v, false);
                         self.usage.observe(event, v);
                     }
                 }
@@ -275,7 +299,7 @@ impl Projection {
                         .as_str()
                         .is_some_and(|kind| external_status(kind).is_some());
                     if !external || row["visibility"] == "local" {
-                        self.insert("turn-item.updated", &row["item"]);
+                        self.insert("turn-item.updated", &row["item"], false);
                     }
                     self.usage.observe("turn-item.updated", &row["item"]);
                 }
@@ -290,7 +314,7 @@ impl Projection {
                     .collect();
                 for m in array(p, "messages") {
                     if m["id"].as_str().is_some_and(|id| wanted.contains(id)) {
-                        self.insert("message.updated", m);
+                        self.insert("message.updated", m, false);
                     }
                 }
             }
@@ -303,7 +327,7 @@ impl Projection {
                 let e = &frame["event"];
                 let kind = e["type"].as_str()?;
                 let used = self.usage.observe(kind, &e["payload"]);
-                if !self.insert(kind, &e["payload"]) && !used {
+                if !self.insert(kind, &e["payload"], true) && !used {
                     return None;
                 }
             }
@@ -317,8 +341,57 @@ impl Projection {
         self.state.clone()
     }
 
+    fn follow(&mut self, thread: &Value) {
+        self.active_provider = thread["activeProviderThreadId"].as_str().map(String::from);
+        self.thread = json!({
+            "id":thread["id"],
+            "imported":thread["historyOrigin"] == "v1_import",
+            "instance":thread["modelSelection"]["instanceId"]
+        });
+    }
+
+    fn hands_off(&self) -> bool {
+        let run = self
+            .runs
+            .values()
+            .filter(|run| run["status"] != "queued")
+            .max_by_key(|run| run["ordinal"].as_u64());
+        let own = self.thread["id"].as_str().unwrap_or_default();
+        let attached = run
+            .and_then(|run| run["providerThreadId"].as_str())
+            .or(self.active_provider.as_deref())
+            .filter(|id| self.sources.contains_key(*id))
+            .or_else(|| {
+                let mut threads = self.provider_threads.keys();
+                threads
+                    .find(|id| self.sources.get(*id).is_some_and(|(app, _)| app == own))
+                    .map(String::as_str)
+            });
+        let session = match attached.and_then(|id| self.provider_threads.get(id)) {
+            Some(session) => Some(session),
+            None => self
+                .latest_session
+                .as_ref()
+                .filter(|id| self.sessions.contains_key(*id)),
+        };
+        if let Some(can) = session.and_then(|id| self.handoffs.get(id)) {
+            return *can;
+        }
+        run.is_none()
+            && (self.thread["imported"] == true
+                || !self.has_run
+                || self
+                    .active_provider
+                    .as_ref()
+                    .and_then(|id| self.sources.get(id))
+                    .is_some_and(|(app, instance)| {
+                        app == own && self.thread["instance"] == instance.as_str()
+                    }))
+    }
+
     fn derive(&self) -> State {
         let mut state = State {
+            hands_off: self.hands_off(),
             requests: Requests::read(self.pending.iter(), &self.asked, !self.elsewhere.is_empty()),
             subagent: self.subagent.clone().map(|subagent| Subagent {
                 turn: self.roots.last().map(|(_, turn)| turn.clone()),
@@ -446,7 +519,6 @@ pub enum Action {
     Edit(Edit),
     Answer(String, Answer),
     Model(compose::Model),
-    Runtime(String),
 }
 #[derive(Clone, Default)]
 pub struct Edit {
@@ -544,7 +616,7 @@ impl Row {
             payload["context"] = json!({"version":1,"records":records});
         }
         if let Some(model) = &edit.model {
-            payload["modelSelection"] = json!({"instanceId":model.instance_id,"model":model.slug});
+            payload["modelSelection"] = model.selection();
         } else if !self.follows_thread && !self.model.is_null() {
             payload["modelSelection"] = self.model.clone();
         }
@@ -584,9 +656,8 @@ impl State {
             Action::Answer(id, answer) => self.requests.command(&id, answer)?,
             Action::Model(model) => json!({
                 "type":"thread.model-selection.set",
-                "modelSelection":{"instanceId":model.instance_id,"model":model.slug}
+                "modelSelection":model.selection()
             }),
-            Action::Runtime(mode) => json!({"type":"thread.runtime-mode.set","runtimeMode":mode}),
             _ => return None,
         };
         body["threadId"] = json!(thread);
@@ -933,6 +1004,7 @@ mod tests {
         edit.model = Some(compose::Model {
             instance_id: "new".into(),
             slug: "second".into(),
+            options: vec![],
             label: "Second".into(),
         });
         edit.uploaded = vec![json!({"type":"file","id":"new"})];

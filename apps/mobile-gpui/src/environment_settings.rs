@@ -11,6 +11,7 @@ pub struct Info {
     pub snoozes: bool,
     pub snooze_presets: Vec<crate::snooze::Preset>,
     pub threads: crate::thread_controls::Values,
+    pub catalog: crate::model_catalog::Catalog,
     pub name: Option<String>,
     pub machine_symbol: &'static str,
     pub version: Option<String>,
@@ -288,6 +289,7 @@ impl Info {
             snoozes: environment["capabilities"]["threadSnooze"] == true,
             snooze_presets: crate::snooze::presets(&config["settings"]),
             threads: crate::thread_controls::Values::decode(config),
+            catalog: crate::model_catalog::Catalog::decode(config),
             name: text(&environment["label"]).map(str::to_owned),
             machine_symbol: match text(&config["settings"]["environmentIcon"])
                 .or_else(|| text(&environment["platform"]["machine"]))

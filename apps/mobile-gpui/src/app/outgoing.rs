@@ -24,6 +24,7 @@ struct Waiting {
     text: String,
     files: Files,
     context: Vec<serde_json::Value>,
+    model: Option<Model>,
     blocks: std::rc::Rc<[transcript::Block]>,
     // The server may already have it, so only the same message may go out again.
     sent: bool,
@@ -175,6 +176,7 @@ impl App {
             return;
         };
         self.load_waiting(owner);
+        let (model, runtime) = self.staged_choices(owner, &id);
         let reply = Reply {
             environment,
             thread: id,
@@ -182,6 +184,7 @@ impl App {
             fresh: self.starts_fresh(),
             compact: self.compacts_first(&text),
             created_ms: now_ms(),
+            runtime,
         };
         let snapshot = Snapshot {
             text: text.clone(),
@@ -189,7 +192,7 @@ impl App {
                 context: context.clone(),
                 ..Default::default()
             },
-            model: None,
+            model: model.clone(),
             files: files.clone(),
         };
         let Ok(Some(ticket)) = slot.queue_reply(snapshot, reply.clone()) else {
@@ -209,6 +212,7 @@ impl App {
             text,
             files,
             context,
+            model,
             sent: false,
             progress: Progress::Pending,
         });
@@ -262,6 +266,7 @@ impl App {
                 text: saved.draft.text,
                 files: saved.draft.files,
                 context: saved.draft.options.context,
+                model: saved.draft.model,
                 sent: saved.dispatched,
                 progress: Progress::Pending,
             });
@@ -316,6 +321,12 @@ impl App {
                 compact: message.reply.compact,
                 files: message.files.clone(),
                 context: message.context.clone(),
+                model: message.model.clone(),
+                runtime: message
+                    .reply
+                    .runtime
+                    .clone()
+                    .filter(|mode| row.is_some_and(|row| row.runtime != *mode)),
                 ticket: Some(Box::new(message.ticket.clone())),
             };
             let command = Command::Send {
@@ -433,7 +444,12 @@ impl App {
             self.alert("Could not edit message", "Please try again.", window, cx);
             return;
         }
-        self.outgoing.messages.remove(index).ticket.finish(true);
+        let message = self.outgoing.messages.remove(index);
+        message.ticket.finish(true);
+        let Reply {
+            thread, runtime, ..
+        } = message.reply;
+        self.restage(message.owner, &thread, message.model, runtime);
         self.remeasure_tail();
         cx.notify();
     }

@@ -19,6 +19,7 @@ use std::{
 };
 use turns::{Block, Body, Feed, Step, blocks, retained, turns};
 
+pub(super) use summary::join as join_names;
 pub use turns::duration;
 
 pub const LIVE: &str = "live-activity-row";

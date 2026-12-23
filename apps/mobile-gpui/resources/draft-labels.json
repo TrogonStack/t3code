@@ -418,5 +418,77 @@
     "pl": "Serwer nie odpowiedział na czas.",
     "ru": "Сервер не ответил вовремя.",
     "sv": "Servern svarade inte i tid."
+  },
+  "Using {names} requires the Codex CLI {version} or newer, but the newest this install can update to is {latestVersion}. Install the Codex CLI another way or wait for a newer release.": {
+    "es": "Para usar {names} se necesita la CLI de Codex {version} o posterior, pero esta instalación solo puede actualizarse hasta {latestVersion}. Instala la CLI de Codex de otra forma o espera a una versión más reciente.",
+    "zh": "使用 {names} 需要 Codex CLI {version} 或更高版本，但此安装最多只能更新到 {latestVersion}。请通过其他方式安装 Codex CLI，或等待更新的版本发布。",
+    "pt-BR": "Usar {names} requer a CLI do Codex {version} ou mais recente, mas esta instalação só pode ser atualizada até {latestVersion}. Instale a CLI do Codex de outra forma ou aguarde uma versão mais recente.",
+    "fr": "{names} nécessite la CLI Codex {version} ou une version ultérieure, mais cette installation ne peut pas dépasser {latestVersion}. Installez la CLI Codex autrement ou attendez une nouvelle version.",
+    "de": "{names} erfordert die Codex CLI {version} oder neuer, aber diese Installation kann höchstens auf {latestVersion} aktualisieren. Installiere die Codex CLI auf anderem Weg oder warte auf ein neueres Release.",
+    "ja": "{names} を使用するには Codex CLI {version} 以降が必要ですが、このインストールで更新できる最新バージョンは {latestVersion} です。別の方法で Codex CLI をインストールするか、新しいリリースをお待ちください。",
+    "ko": "{names}을(를) 사용하려면 Codex CLI {version} 이상이 필요하지만, 이 설치에서 업데이트할 수 있는 최신 버전은 {latestVersion}입니다. 다른 방법으로 Codex CLI를 설치하거나 새 릴리스를 기다리세요.",
+    "pl": "Używanie {names} wymaga CLI Codex {version} lub nowszego, ale najnowsza wersja, do której ta instalacja może zaktualizować, to {latestVersion}. Zainstaluj CLI Codex inaczej albo poczekaj na nowsze wydanie.",
+    "ru": "Для {names} нужна Codex CLI {version} или новее, но эта установка может обновиться максимум до {latestVersion}. Установите Codex CLI другим способом или дождитесь нового релиза.",
+    "sv": "{names} kräver Codex CLI {version} eller senare, men den här installationen kan bara uppdateras till {latestVersion}. Installera Codex CLI på ett annat sätt eller vänta på en nyare version."
+  },
+  "Using {names} requires {providerName} {version} or newer, but the newest this install can update to is {latestVersion}. Install {providerName} another way or wait for a newer release.": {
+    "es": "Para usar {names} se necesita {providerName} {version} o posterior, pero esta instalación solo puede actualizarse hasta {latestVersion}. Instala {providerName} de otra forma o espera a una versión más reciente.",
+    "zh": "使用 {names} 需要 {providerName} {version} 或更高版本，但此安装最多只能更新到 {latestVersion}。请通过其他方式安装 {providerName}，或等待更新的版本发布。",
+    "pt-BR": "Usar {names} requer {providerName} {version} ou mais recente, mas esta instalação só pode ser atualizada até {latestVersion}. Instale {providerName} de outra forma ou aguarde uma versão mais recente.",
+    "fr": "{names} nécessite {providerName} {version} ou une version ultérieure, mais cette installation ne peut pas dépasser {latestVersion}. Installez {providerName} autrement ou attendez une nouvelle version.",
+    "de": "{names} erfordert {providerName} {version} oder neuer, aber diese Installation kann höchstens auf {latestVersion} aktualisieren. Installiere {providerName} auf anderem Weg oder warte auf ein neueres Release.",
+    "ja": "{names} を使用するには {providerName} {version} 以降が必要ですが、このインストールで更新できる最新バージョンは {latestVersion} です。別の方法で {providerName} をインストールするか、新しいリリースをお待ちください。",
+    "ko": "{names}을(를) 사용하려면 {providerName} {version} 이상이 필요하지만, 이 설치에서 업데이트할 수 있는 최신 버전은 {latestVersion}입니다. 다른 방법으로 {providerName}을(를) 설치하거나 새 릴리스를 기다리세요.",
+    "pl": "Używanie {names} wymaga {providerName} {version} lub nowszego, ale najnowsza wersja, do której ta instalacja może zaktualizować, to {latestVersion}. Zainstaluj {providerName} inaczej albo poczekaj na nowsze wydanie.",
+    "ru": "Для {names} нужен {providerName} {version} или новее, но эта установка может обновиться максимум до {latestVersion}. Установите {providerName} другим способом или дождитесь нового релиза.",
+    "sv": "{names} kräver {providerName} {version} eller senare, men den här installationen kan bara uppdateras till {latestVersion}. Installera {providerName} på ett annat sätt eller vänta på en nyare version."
+  },
+  "Update the Codex CLI to {version} or newer to use {names}.": {
+    "es": "Actualiza la CLI de Codex a {version} o posterior para usar {names}.",
+    "zh": "请将 Codex CLI 更新到 {version} 或更高版本以使用 {names}。",
+    "pt-BR": "Atualize a CLI do Codex para {version} ou mais recente para usar {names}.",
+    "fr": "Mettez à jour la CLI Codex vers la version {version} ou ultérieure pour utiliser {names}.",
+    "de": "Aktualisiere die Codex CLI auf {version} oder neuer, um {names} zu verwenden.",
+    "ja": "{names} を使用するには、Codex CLI を {version} 以降に更新してください。",
+    "ko": "{names}을(를) 사용하려면 Codex CLI를 {version} 이상으로 업데이트하세요.",
+    "pl": "Zaktualizuj CLI Codex do {version} lub nowszego, aby używać {names}.",
+    "ru": "Обновите Codex CLI до {version} или новее, чтобы использовать {names}.",
+    "sv": "Uppdatera Codex CLI till {version} eller senare för att använda {names}."
+  },
+  "Update {providerName} to {version} or newer to use {names}.": {
+    "es": "Actualiza {providerName} a {version} o posterior para usar {names}.",
+    "zh": "请将 {providerName} 更新到 {version} 或更高版本以使用 {names}。",
+    "pt-BR": "Atualize o {providerName} para {version} ou mais recente para usar {names}.",
+    "fr": "Mettez à jour {providerName} vers la version {version} ou ultérieure pour utiliser {names}.",
+    "de": "Aktualisiere {providerName} auf {version} oder neuer, um {names} zu verwenden.",
+    "ja": "{names} を使用するには、{providerName} を {version} 以降に更新してください。",
+    "ko": "{names}을(를) 사용하려면 {providerName}을(를) {version} 이상으로 업데이트하세요.",
+    "pl": "Zaktualizuj {providerName} do {version} lub nowszego, aby używać {names}.",
+    "ru": "Обновите {providerName} до {version} или новее, чтобы использовать {names}.",
+    "sv": "Uppdatera {providerName} till {version} eller senare för att använda {names}."
+  },
+  "Unknown": {
+    "es": "Desconocido",
+    "zh": "未知",
+    "pt-BR": "Desconhecido",
+    "fr": "Inconnu",
+    "de": "Unbekannt",
+    "ja": "不明",
+    "ko": "알 수 없음",
+    "pl": "Nieznane",
+    "ru": "Неизвестно",
+    "sv": "Okänt"
+  },
+  "Could not change the permission mode. The message was not sent.": {
+    "es": "No se pudo cambiar el modo de permisos. El mensaje no se envió.",
+    "zh": "无法更改权限模式。消息未发送。",
+    "pt-BR": "Não foi possível alterar o modo de permissão. A mensagem não foi enviada.",
+    "fr": "Impossible de changer le mode d'autorisation. Le message n'a pas été envoyé.",
+    "de": "Der Berechtigungsmodus konnte nicht geändert werden. Die Nachricht wurde nicht gesendet.",
+    "ja": "権限モードを変更できませんでした。メッセージは送信されていません。",
+    "ko": "권한 모드를 변경할 수 없습니다. 메시지가 전송되지 않았습니다.",
+    "pl": "Nie udało się zmienić trybu uprawnień. Wiadomość nie została wysłana.",
+    "ru": "Не удалось изменить режим разрешений. Сообщение не отправлено.",
+    "sv": "Det gick inte att ändra behörighetsläget. Meddelandet skickades inte."
   }
 }
