@@ -50,6 +50,16 @@ Update every T3 Code server before upgrading to a scheduler that writes schedule
 as `sch_<uuid>`. Servers that expect the older 32-digit form permanently discard that
 scheduler's deliveries, so their tasks miss those runs.
 
+T3 Code also names timers as `sch_<uuid>` in its requests. Schedulers from before that
+form reject them, so upgrade in this order:
+
+1. Update T3 Code to a release that reads both forms.
+2. Upgrade the scheduler to a release that writes `sch_<uuid>`.
+3. Wait until the task clock reports no unconfirmed timers. The scheduler refuses the
+   retry of a command that was first sent in the older form.
+4. Update T3 Code to a release that sends `sch_<uuid>`.
+5. Upgrade the scheduler to a release that accepts only `sch_<uuid>`.
+
 ## Select the clock
 
 In the target environment, configure a [secret provider](../user/secrets.md)

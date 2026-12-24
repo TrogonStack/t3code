@@ -85,6 +85,7 @@ function instant(timestamp?: Timestamp) {
 }
 
 const decodeScheduleId = Schema.decodeUnknownOption(Occurrence.ScheduleId);
+const encodeScheduleId = Schema.encodeSync(Occurrence.ScheduleId);
 
 const contentType = "application/protobuf";
 const query = "ScheduleQueryService.GetSchedule";
@@ -120,7 +121,8 @@ export function makeWire(nc: Pick<NatsConnection, "request">, owner: string): Wi
   };
 
   return {
-    create({ scheduleId, commandId, timing, subject }) {
+    create({ scheduleId: id, commandId, timing, subject }) {
+      const scheduleId = encodeScheduleId(id);
       const command = create(CreateScheduleSchema, {
         scheduleId,
         status: { kind: { case: "scheduled", value: {} } },
@@ -138,23 +140,34 @@ export function makeWire(nc: Pick<NatsConnection, "request">, owner: string): Wi
     pause({ scheduleId, commandId }) {
       return decide(
         commandId,
-        anyPack(PauseScheduleSchema, create(PauseScheduleSchema, { scheduleId })),
+        anyPack(
+          PauseScheduleSchema,
+          create(PauseScheduleSchema, { scheduleId: encodeScheduleId(scheduleId) }),
+        ),
       );
     },
     resume({ scheduleId, commandId }) {
       return decide(
         commandId,
-        anyPack(ResumeScheduleSchema, create(ResumeScheduleSchema, { scheduleId })),
+        anyPack(
+          ResumeScheduleSchema,
+          create(ResumeScheduleSchema, { scheduleId: encodeScheduleId(scheduleId) }),
+        ),
       );
     },
     remove({ scheduleId, commandId }) {
       return decide(
         commandId,
-        anyPack(RemoveScheduleSchema, create(RemoveScheduleSchema, { scheduleId })),
+        anyPack(
+          RemoveScheduleSchema,
+          create(RemoveScheduleSchema, { scheduleId: encodeScheduleId(scheduleId) }),
+        ),
       );
     },
     async get(scheduleId) {
-      const request = create(GetScheduleRequestSchema, { scheduleId });
+      const request = create(GetScheduleRequestSchema, {
+        scheduleId: encodeScheduleId(scheduleId),
+      });
       const data = await rpc(query, toBinary(GetScheduleRequestSchema, request));
       if (data === null) return null;
       const { schedule } = fromBinary(GetScheduleResponseSchema, data);

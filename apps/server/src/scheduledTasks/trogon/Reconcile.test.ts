@@ -1,4 +1,5 @@
-import { create, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
+import { anyUnpack } from "@bufbuild/protobuf/wkt";
 import { assert, it } from "@effect/vitest";
 import { headers } from "@nats-io/transport-node";
 import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
@@ -10,7 +11,14 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { makeScheduledTaskServiceLayer } from "../../../testkit/ScheduledTaskHarness.ts";
 import { ServerActivation } from "../../serverActivation.ts";
+import { DecideRequestSchema } from "../../_generated/proto/trogonai/decider/v1/decide_request_pb.ts";
+import { DecideResponseSchema } from "../../_generated/proto/trogonai/decider/v1/decide_response_pb.ts";
+import { GetScheduleRequestSchema } from "../../_generated/proto/trogonai/scheduler/schedules/queries/v1/get_schedule_request_pb.ts";
 import { GetScheduleResponseSchema } from "../../_generated/proto/trogonai/scheduler/schedules/queries/v1/get_schedule_response_pb.ts";
+import { CreateScheduleSchema } from "../../_generated/proto/trogonai/scheduler/schedules/v1/create_schedule_pb.ts";
+import { PauseScheduleSchema } from "../../_generated/proto/trogonai/scheduler/schedules/v1/pause_schedule_pb.ts";
+import { RemoveScheduleSchema } from "../../_generated/proto/trogonai/scheduler/schedules/v1/remove_schedule_pb.ts";
+import { ResumeScheduleSchema } from "../../_generated/proto/trogonai/scheduler/schedules/v1/resume_schedule_pb.ts";
 import * as ScheduledTaskService from "../ScheduledTaskService.ts";
 import { makeReconciler, type Binding } from "./Reconcile.ts";
 import { InvalidCommand, makeWire, type Wire } from "./Wire.ts";
@@ -242,6 +250,59 @@ it.effect(
       yield* sync((yield* service.list()).tasks);
       assert.equal(creates.length, 2);
     }).pipe(Effect.provide(layer), Effect.provideService(ServerActivation, Effect.never)),
+);
+
+it.effect("names the timer by its sch_ id in every scheduler request", () =>
+  Effect.promise(async () => {
+    const hex = "5268e86d13f11fff0123456789abcdef";
+    const id = "sch_5268e86d-13f1-1fff-0123-456789abcdef";
+    const requests: Array<{ readonly subject: string; readonly data: Uint8Array }> = [];
+    const nc = {
+      request: (subject: string, data: Uint8Array) => {
+        requests.push({ subject, data });
+        const reply = headers();
+        reply.set("Content-Type", "application/protobuf");
+        const schedule = { scheduleId: id, enabled: true, completed: false };
+        return Promise.resolve({
+          headers: reply,
+          data: subject.endsWith(".GetSchedule")
+            ? toBinary(GetScheduleResponseSchema, create(GetScheduleResponseSchema, { schedule }))
+            : toBinary(
+                DecideResponseSchema,
+                create(DecideResponseSchema, {
+                  streamPosition: 1n,
+                  events: [{ id: "event", event: { typeUrl: "type.googleapis.com/event" } }],
+                }),
+              ),
+        });
+      },
+    };
+    const wire = makeWire(nc as unknown as Parameters<typeof makeWire>[0], "west");
+    const command = { scheduleId: hex, commandId: "5c2a0f0e-6a0e-4c7e-9d57-0c1b4d1f7a11" };
+    await wire.create({
+      ...command,
+      timing: { type: "every", everyMs: 60000 },
+      subject: "t3code.due.v1.service.west.task1",
+    });
+    await wire.pause(command);
+    await wire.resume(command);
+    await wire.remove(command);
+    await wire.get(hex);
+
+    const commands = requests.slice(0, 4).map(({ data }) => {
+      const packed = fromBinary(DecideRequestSchema, data).command;
+      return packed ?? assert.fail("Expected a scheduler command.");
+    });
+    const created = anyUnpack(commands[0]!, CreateScheduleSchema);
+    assert.equal(created?.scheduleId, id);
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(created?.message?.content?.data)), {
+      scheduleId: id,
+    });
+    assert.equal(anyUnpack(commands[1]!, PauseScheduleSchema)?.scheduleId, id);
+    assert.equal(anyUnpack(commands[2]!, ResumeScheduleSchema)?.scheduleId, id);
+    assert.equal(anyUnpack(commands[3]!, RemoveScheduleSchema)?.scheduleId, id);
+    assert.equal(fromBinary(GetScheduleRequestSchema, requests[4]!.data).scheduleId, id);
+  }),
 );
 
 it.effect("reads a timer under either schedule id form and refuses another timer's summary", () =>

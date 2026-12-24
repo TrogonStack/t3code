@@ -5,7 +5,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
-// Newer schedulers write `sch_<uuid>`. Bindings and fire keys keep the bare hex, so a slot
+// The scheduler names a timer `sch_<uuid>`. Bindings and fire keys keep the bare hex, so a slot
 // redelivered after a scheduler upgrade still matches its timer and its first run.
 export const ScheduleId = Schema.String.check(
   Schema.isPattern(/^(?:[0-9a-f]{32}|sch_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/),
@@ -14,7 +14,7 @@ export const ScheduleId = Schema.String.check(
     Schema.String,
     SchemaTransformation.transform({
       decode: (id) => id.replace(/^sch_|-/g, ""),
-      encode: (hex) => hex,
+      encode: (hex) => `sch_${hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5")}`,
     }),
   ),
 );
