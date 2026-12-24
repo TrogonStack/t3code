@@ -724,8 +724,10 @@ const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(layerGitWorkflow),
 );
 
+const layerBrokerSandboxes = BrokerSandboxes.layer.pipe(Layer.provide(ManagedWorkspaceSlots.layer));
+
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
-  Layer.provide(BrokerSandboxes.layer),
+  Layer.provide(layerBrokerSandboxes),
   Layer.provide(ManagedWorkspaceSlots.layer),
   Layer.provide(
     WorkflowForge.layer.pipe(
@@ -822,10 +824,10 @@ const layerServerRestart = Layer.effect(
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   SandboxService.layer.pipe(
-    Layer.provide(Layer.merge(BrokerSandboxes.layer, ManagedWorkspaceSlots.layer)),
+    Layer.provide(Layer.merge(layerBrokerSandboxes, ManagedWorkspaceSlots.layer)),
   ),
-  SandboxConversations.layer.pipe(Layer.provide(BrokerSandboxes.layer)),
-  BrokerSandboxes.layer,
+  SandboxConversations.layer.pipe(Layer.provide(layerBrokerSandboxes)),
+  layerBrokerSandboxes,
   ManagedWorkspaceSlots.layer,
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
@@ -1091,10 +1093,10 @@ const layerMakeRoutes = Layer.mergeAll(
   McpHttpServer.layer.pipe(
     Layer.provide(
       SandboxService.layer.pipe(
-        Layer.provide(Layer.merge(BrokerSandboxes.layer, ManagedWorkspaceSlots.layer)),
+        Layer.provide(Layer.merge(layerBrokerSandboxes, ManagedWorkspaceSlots.layer)),
       ),
     ),
-    Layer.provide(BrokerSandboxes.layer),
+    Layer.provide(layerBrokerSandboxes),
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
     Layer.provide(ProjectionStoreV2.layer),

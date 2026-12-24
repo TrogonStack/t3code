@@ -218,6 +218,7 @@ export class ManagedWorkspaceSlots extends Context.Service<
       target: string,
       kind?: "entry" | "subtree",
     ) => Effect.Effect<boolean, ManagedWorkspaceError>;
+    readonly invalidateGuestWorkspaceRoots: Effect.Effect<void>;
     readonly resolveGuestLaunch: (input: {
       readonly threadId: ThreadId;
       readonly cwd: string;
@@ -260,6 +261,12 @@ const make = Effect.gen(function* () {
   const isCommit = Schema.is(Commit);
   const configError = () => new ManagedWorkspaceError({ stage: "configuration" });
   const custodyError = () => new ManagedWorkspaceError({ stage: "custody" });
+  let protectedRootsCache: ReadonlyArray<string> | null = null;
+  let protectedRootsGeneration = 0;
+  const invalidateProtectedRoots = () => {
+    protectedRootsGeneration += 1;
+    protectedRootsCache = null;
+  };
 
   const absolute = (value: string) =>
     !value.includes("\0") &&
@@ -729,9 +736,10 @@ const make = Effect.gen(function* () {
       return yield* new ManagedWorkspaceError({ stage: "release" });
     yield* stopGuest(record);
     yield* runCli(slotCommand(record, ["release", "--reservation-id", record.id]), "release");
+    invalidateProtectedRoots();
     yield* sql`
       UPDATE managed_workspace_slots SET released = 1 WHERE reservation_id = ${record.id}
-    `.pipe(Effect.mapError(custodyError));
+    `.pipe(Effect.mapError(custodyError), Effect.ensuring(Effect.sync(invalidateProtectedRoots)));
   });
 
   const acquire = Effect.fn("ManagedWorkspaceSlots.acquire")(
@@ -779,11 +787,12 @@ const make = Effect.gen(function* () {
         ) {
           return yield* invalidReceipt();
         }
+        invalidateProtectedRoots();
         const updated = yield* sql`
         UPDATE managed_workspace_slots SET path = ${receipt.path}
         WHERE reservation_id = ${record.id} AND released = 0
         RETURNING path
-      `.pipe(Effect.mapError(custodyError));
+      `.pipe(Effect.mapError(custodyError), Effect.ensuring(Effect.sync(invalidateProtectedRoots)));
         if (updated.length !== 1) return yield* custodyError();
         yield* ensureGuest(record, receipt.path);
         return { path: receipt.path, refName: receipt.branch };
@@ -826,10 +835,8 @@ const make = Effect.gen(function* () {
   const canonicalPath = (target: string) =>
     fs.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
 
-  const isGuestWorkspacePath = Effect.fn("ManagedWorkspaceSlots.isGuestWorkspacePath")(function* (
-    target: string,
-    kind: "entry" | "subtree" = "entry",
-  ) {
+  const loadProtectedRoots = Effect.fn("ManagedWorkspaceSlots.loadProtectedRoots")(function* () {
+    const generation = protectedRootsGeneration;
     const roots = yield* sql<{ readonly root: string }>`
       SELECT path AS root FROM managed_workspace_slots
       WHERE guest_config IS NOT NULL AND released = 0 AND path IS NOT NULL
@@ -844,6 +851,18 @@ const make = Effect.gen(function* () {
           .map(({ poolRoot }) => path.join(poolRoot, "slots")),
       ]),
     ];
+    if (protectedRootsGeneration === generation) {
+      protectedRootsCache = protectedRoots;
+    }
+    return protectedRoots;
+  });
+
+  // Untraced: checked on every host filesystem, Git, and search path; cold SQL reads trace in loadProtectedRoots.
+  const isGuestWorkspacePath = Effect.fnUntraced(function* (
+    target: string,
+    kind: "entry" | "subtree" = "entry",
+  ) {
+    const protectedRoots = protectedRootsCache ?? (yield* loadProtectedRoots());
     if (protectedRoots.length === 0) return false;
     const inGuest = (candidate: string) => protectedRoots.some((root) => contains(root, candidate));
     const intersects = (candidate: string) =>
@@ -1047,6 +1066,7 @@ const make = Effect.gen(function* () {
     ownsActiveCheckout,
     containsRegistered,
     isGuestWorkspacePath,
+    invalidateGuestWorkspaceRoots: Effect.sync(invalidateProtectedRoots),
     resolveGuestLaunch,
     resolveGuestOperation,
   });

@@ -28,6 +28,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProcessRunner from "../processRunner.ts";
+import * as ManagedWorkspaceSlots from "./ManagedWorkspaceSlots.ts";
 import type { SandboxStatusTarget } from "./SandboxStatusTarget.ts";
 
 const configurationPath = Config.option(Config.String("T3CODE_SANDBOX_CONFIG"));
@@ -156,6 +157,11 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
   const runner = yield* ProcessRunner.ProcessRunner;
+  const managedWorkspaceSlots = Option.getOrUndefined(
+    yield* Effect.serviceOption(ManagedWorkspaceSlots.ManagedWorkspaceSlots),
+  );
+  const invalidateGuestWorkspaceRoots =
+    managedWorkspaceSlots?.invalidateGuestWorkspaceRoots ?? Effect.void;
   const lock = yield* Semaphore.make(1);
   const operatorFile = yield* configurationPath;
   const configuration = yield* Effect.gen(function* () {
@@ -536,8 +542,10 @@ const make = Effect.gen(function* () {
     if (entries.length !== 0) return yield* new BrokerSandboxError({ category: "configuration" });
     const threadId = ThreadId.make(`sandbox:${yield* random.uuidV4()}`);
     const createdAtMs = yield* Clock.currentTimeMillis;
+    yield* invalidateGuestWorkspaceRoots;
     yield* sql`INSERT INTO broker_sandbox_conversations (thread_id, resource_id, request_id, project_id, provider_instance_id, control_root, created_at_ms) VALUES (${threadId},${input.id},${input.requestId},${configured.projectId},${configured.modelSelection.instanceId},${controlRoot},${createdAtMs})`.pipe(
       Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
+      Effect.ensuring(invalidateGuestWorkspaceRoots),
     );
     return {
       threadId,
