@@ -267,6 +267,12 @@ const make = Effect.gen(function* () {
     protectedRootsGeneration += 1;
     protectedRootsCache = null;
   };
+  let managedPathsCache: ReadonlySet<string> | null = null;
+  let managedPathsGeneration = 0;
+  const invalidateManagedPaths = () => {
+    managedPathsGeneration += 1;
+    managedPathsCache = null;
+  };
 
   const absolute = (value: string) =>
     !value.includes("\0") &&
@@ -788,11 +794,20 @@ const make = Effect.gen(function* () {
           return yield* invalidReceipt();
         }
         invalidateProtectedRoots();
+        invalidateManagedPaths();
         const updated = yield* sql`
         UPDATE managed_workspace_slots SET path = ${receipt.path}
         WHERE reservation_id = ${record.id} AND released = 0
         RETURNING path
-      `.pipe(Effect.mapError(custodyError), Effect.ensuring(Effect.sync(invalidateProtectedRoots)));
+      `.pipe(
+          Effect.mapError(custodyError),
+          Effect.ensuring(
+            Effect.sync(() => {
+              invalidateProtectedRoots();
+              invalidateManagedPaths();
+            }),
+          ),
+        );
         if (updated.length !== 1) return yield* custodyError();
         yield* ensureGuest(record, receipt.path);
         return { path: receipt.path, refName: receipt.branch };
@@ -978,14 +993,24 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const isManagedPath = Effect.fn("ManagedWorkspaceSlots.isManagedPath")(function* (
-    checkoutPath: string,
-  ) {
-    const canonical = yield* canonicalPath(checkoutPath);
-    const [known] = yield* sql<{ readonly path: string }>`
-      SELECT path FROM managed_workspace_slots WHERE path = ${canonical} LIMIT 1
+  const loadManagedPaths = Effect.fn("ManagedWorkspaceSlots.loadManagedPaths")(function* () {
+    const generation = managedPathsGeneration;
+    const rows = yield* sql<{ readonly path: string }>`
+      SELECT DISTINCT path FROM managed_workspace_slots WHERE path IS NOT NULL
     `.pipe(Effect.mapError(custodyError));
-    return known !== undefined;
+    const managedPaths = new Set(rows.map(({ path }) => path));
+    if (managedPathsGeneration === generation) {
+      managedPathsCache = managedPaths;
+    }
+    return managedPaths;
+  });
+
+  // Untraced: checked for every worktree during storage cleanup; cold SQL reads trace in loadManagedPaths.
+  const isManagedPath = Effect.fnUntraced(function* (checkoutPath: string) {
+    const managedPaths = managedPathsCache ?? (yield* loadManagedPaths());
+    if (managedPaths.size === 0) return false;
+    if (managedPaths.has(checkoutPath)) return true;
+    return managedPaths.has(yield* canonicalPath(checkoutPath));
   });
 
   const ownsActiveCheckout = Effect.fn("ManagedWorkspaceSlots.ownsActiveCheckout")(function* (
