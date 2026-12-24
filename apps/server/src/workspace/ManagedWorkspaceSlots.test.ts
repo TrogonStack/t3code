@@ -97,7 +97,9 @@ if (args[2] === "acquire") {
           commit: "ab".repeat(20),
           branch: "first",
         };
+        assert.isFalse(yield* service.isManagedPath(checkout));
         assert.deepEqual(yield* service.acquire(firstClaim), { path: checkout, refName: "first" });
+        assert.isTrue(yield* service.isManagedPath(checkout));
         const binding = JSON.stringify({ worktreePath: checkout });
         yield* sql`
         INSERT INTO orchestration_v2_projection_threads (thread_id, payload_json)
