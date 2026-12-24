@@ -561,5 +561,12 @@ it.effect(
       assert.isTrue(yield* service.isGuestWorkspacePath(path.join(alias, "future-file")));
       assert.isTrue(yield* service.isGuestWorkspacePath(fixture, "subtree"));
       assert.isFalse(yield* service.isGuestWorkspacePath(path.join(fixture, "unrelated")));
+
+      const laterControl = path.join(fixture, "later-control");
+      yield* fs.makeDirectory(laterControl);
+      assert.isFalse(yield* service.isGuestWorkspacePath(laterControl));
+      yield* sql`INSERT INTO broker_sandbox_conversations (thread_id,resource_id,request_id,project_id,provider_instance_id,control_root,created_at_ms) VALUES ('later-thread','sandbox','later-request','project','agent',${laterControl},1)`;
+      yield* service.invalidateGuestWorkspaceRoots;
+      assert.isTrue(yield* service.isGuestWorkspacePath(laterControl));
     }).pipe(Effect.provide(fixtureLayer)),
 );

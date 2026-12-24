@@ -82,19 +82,18 @@ function collectSourceControlHostSecretReferences(
 }
 
 /** Replaces each secret provider reference in one host kind's credential fields with the secret it names. */
-export const resolveSourceControlHostSecrets = Effect.fn("SourceControlHost.resolveSecrets")(
-  function* (
-    resolver: SecretResolver.SecretResolver["Service"],
-    hosts: SourceControlHostsSettings,
-    kind: string,
-  ) {
-    const schema = hostSettingsSchemas.get(kind);
-    const fields = hosts[kind];
-    if (schema === undefined || fields === undefined) return hosts;
-    const resolved = yield* resolveSettingsSecrets(resolver, schema, fields);
-    return resolved === fields ? hosts : { ...hosts, [kind]: resolved };
-  },
-);
+// Untraced: runs on every credential read; actual secret-provider I/O traces inside SecretResolver.
+export const resolveSourceControlHostSecrets = Effect.fnUntraced(function* (
+  resolver: SecretResolver.SecretResolver["Service"],
+  hosts: SourceControlHostsSettings,
+  kind: string,
+) {
+  const schema = hostSettingsSchemas.get(kind);
+  const fields = hosts[kind];
+  if (schema === undefined || fields === undefined) return hosts;
+  const resolved = yield* resolveSettingsSecrets(resolver, schema, fields);
+  return resolved === fields ? hosts : { ...hosts, [kind]: resolved };
+});
 
 const collectUsageLimitSecretReferences = (
   sources: ServerSettings["usageLimitSources"],

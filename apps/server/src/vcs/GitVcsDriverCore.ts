@@ -3779,12 +3779,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
+  // Leave a small jitter margin below the configured fetch interval so periodic pollers do not
+  // skip a cycle on timer drift, while keeping overlapping status reads on the same cached fetch.
+  const statusUpstreamRefreshTtl = (interval: Duration.Duration): Duration.Duration => {
+    const intervalMs = Duration.toMillis(interval);
+    const minMs = Duration.toMillis(STATUS_UPSTREAM_REFRESH_INTERVAL);
+    if (!Number.isFinite(intervalMs) || intervalMs <= minMs) {
+      return STATUS_UPSTREAM_REFRESH_INTERVAL;
+    }
+    return Duration.millis(Math.max(minMs, Math.floor(intervalMs * 0.9)));
+  };
+  let statusRefreshTtl = STATUS_UPSTREAM_REFRESH_INTERVAL;
+
   const statusRemoteRefreshCache = yield* Cache.makeWith(refreshStatusRemoteCacheEntry, {
     capacity: STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY,
     // Cache/back off failed fetches while status uses old refs; repeated mounts must not cause subprocess storms.
     timeToLive: (exit, cacheKey) =>
       Exit.isSuccess(exit)
-        ? STATUS_UPSTREAM_REFRESH_INTERVAL
+        ? statusRefreshTtl
         : statusUpstreamRefreshFailureCooldown(
             statusRemoteRefreshFailures.get(statusRemoteRefreshFailureKey(cacheKey))?.count ?? 1,
           ),
@@ -3900,7 +3912,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     knownHeadRef?: string,
   ) {
-    if (Duration.isZero(yield* automaticFetchInterval)) return undefined;
+    const configuredInterval = yield* automaticFetchInterval;
+    if (Duration.isZero(configuredInterval)) return undefined;
+    const nextTtl = statusUpstreamRefreshTtl(configuredInterval);
+    if (Duration.isLessThan(nextTtl, statusRefreshTtl)) {
+      yield* Cache.invalidateAll(statusRemoteRefreshCache);
+    }
+    statusRefreshTtl = nextTtl;
     const headRef =
       knownHeadRef ??
       (yield* runGitStdout(

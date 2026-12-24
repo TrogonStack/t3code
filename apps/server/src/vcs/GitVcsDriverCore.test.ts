@@ -2879,6 +2879,52 @@ it.effect("does not fetch for status when the automatic fetch interval is zero",
   ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("reuses cached status fetches across the configured automatic fetch interval", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+      let fetchCount = 0;
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (ChildProcess.isStandardCommand(command) && command.args.includes("fetch")) {
+          fetchCount += 1;
+        }
+        return delegate.spawn(command);
+      });
+      let configuredInterval = Duration.minutes(2);
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(
+          VcsAutomaticFetchInterval,
+          Effect.sync(() => configuredInterval),
+        ),
+      );
+      const cwd = yield* makeTmpDir();
+      const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+      const { initialBranch } = yield* initRepoWithCommit(cwd);
+      yield* git(remote, ["init", "--bare"]);
+      yield* git(cwd, ["remote", "add", "origin", remote]);
+      yield* git(cwd, ["push", "--set-upstream", "origin", initialBranch]);
+
+      yield* driver
+        .statusDetailsRemote(cwd)
+        .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
+      assert.equal(fetchCount, 1);
+
+      yield* TestClock.adjust(Duration.seconds(60));
+      yield* driver
+        .statusDetailsRemote(cwd)
+        .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
+      assert.equal(fetchCount, 1);
+
+      configuredInterval = Duration.seconds(15);
+      yield* driver
+        .statusDetailsRemote(cwd)
+        .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
+      assert.equal(fetchCount, 2);
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("lets a worktree checkout that is still working run past five minutes", () =>
   Effect.gen(function* () {
     const checkoutStarted = yield* Deferred.make<void>();
