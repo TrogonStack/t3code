@@ -55,9 +55,19 @@ form reject them, so upgrade in this order:
 
 1. Update T3 Code to a release that reads both forms.
 2. Upgrade the scheduler to a release that writes `sch_<uuid>`.
-3. Wait until the task clock reports no unconfirmed timers. The scheduler refuses the
-   retry of a command that was first sent in the older form.
-4. Update T3 Code to a release that sends `sch_<uuid>`.
+3. Wait until the task clock reports no unconfirmed timers, then stop T3 Code. The
+   scheduler refuses the retry of a command that was first sent in the older form, and a
+   command can still be in flight when the server stops. Count the unfinished commands in
+   the stopped server's database:
+
+   ```sh
+   sqlite3 ~/.t3/userdata/statev2.sqlite \
+     "SELECT count(*) FROM trogon_task_schedules WHERE state IN ('create', 'pause', 'resume', 'remove')"
+   ```
+
+   If the count is not 0, start the same release again and repeat this step.
+
+4. Update T3 Code to a release that sends `sch_<uuid>`, then start it.
 5. Upgrade the scheduler to a release that accepts only `sch_<uuid>`.
 
 ## Select the clock
