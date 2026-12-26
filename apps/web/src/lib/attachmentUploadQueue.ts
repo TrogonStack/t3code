@@ -1,3 +1,4 @@
+import { t3Upload } from "@t3tools/shared/transport";
 import { mSource, getMessages, msg, type Msg } from "gt-react";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -142,47 +143,69 @@ function deletePendingUpload(environmentId: EnvironmentId, attachmentId: string)
   });
 }
 
-function uploadBytes(input: {
+interface UploadBytesInput {
   readonly url: string;
   readonly file: File;
   readonly mimeType: string;
   readonly signal: AbortSignal;
   readonly onProgress: (progress: number) => void;
   readonly onTransportFailure: () => void;
-}): Promise<void> {
-  const xhr = new XMLHttpRequest();
-  return new Promise<void>((resolve, reject) => {
+}
+
+/** `fetch` cannot report upload progress, so a route the browser can load uses this. */
+const sendFile = (input: UploadBytesInput): Promise<{ readonly status: number }> =>
+  new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
     xhr.open("POST", input.url, true);
-    xhr.timeout = UPLOAD_STALL_TIMEOUT_MS;
     xhr.setRequestHeader("Content-Type", input.mimeType);
-    const startedAt = performance.now();
     xhr.upload.addEventListener("progress", (event) => {
-      // `timeout` counts from the start of the request. Moving it forward with each progress
-      // event lets a large file take as long as it needs and still ends one that stops moving.
-      xhr.timeout = Math.ceil(performance.now() - startedAt) + UPLOAD_STALL_TIMEOUT_MS;
       if (event.lengthComputable && event.total > 0) {
         input.onProgress(event.loaded / event.total);
       }
     });
-    xhr.addEventListener("load", () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve();
-      } else {
-        reject(translatableError(msg`Upload rejected (${{ status: xhr.status }})`));
-      }
-    });
-    xhr.addEventListener("error", () => {
-      input.onTransportFailure();
-      reject(translatableError(msg("Upload failed")));
-    });
-    xhr.addEventListener("timeout", () => {
-      input.onTransportFailure();
-      reject(translatableError(msg("Upload timed out")));
-    });
+    xhr.addEventListener("load", () => resolve({ status: xhr.status }));
+    xhr.addEventListener("error", () => reject(translatableError(msg("Upload failed"))));
     xhr.addEventListener("abort", () => reject(translatableError(msg("Upload cancelled"))));
     input.signal.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(input.file);
   });
+
+async function uploadBytes(input: UploadBytesInput): Promise<void> {
+  const stalled = new AbortController();
+  const signal = AbortSignal.any([input.signal, stalled.signal]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Moving it forward with each progress event lets a large file take as long as it needs and
+  // still ends one that stops moving.
+  const armStallTimer = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => stalled.abort(), UPLOAD_STALL_TIMEOUT_MS);
+  };
+  const onProgress = (progress: number) => {
+    armStallTimer();
+    input.onProgress(progress);
+  };
+  armStallTimer();
+  let status: number;
+  try {
+    ({ status } = await t3Upload(input.url, {
+      headers: { "Content-Type": input.mimeType },
+      body: () => input.file.arrayBuffer(),
+      signal,
+      onProgress,
+      platformUpload: () => sendFile({ ...input, signal, onProgress }),
+    }));
+  } catch {
+    if (input.signal.aborted) throw translatableError(msg("Upload cancelled"));
+    input.onTransportFailure();
+    throw translatableError(
+      stalled.signal.aborted ? msg("Upload timed out") : msg("Upload failed"),
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+  if (status < 200 || status >= 300) {
+    throw translatableError(msg`Upload rejected (${{ status }})`);
+  }
 }
 
 const canOperate = (environmentId: EnvironmentId) =>

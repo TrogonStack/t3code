@@ -17,6 +17,7 @@ import {
   resolveRelayTracingConfig,
 } from "../cloud/publicConfig";
 import * as ClientTracer from "../observability/clientTracer";
+import * as NatsAssetFiles from "./natsAssetFiles";
 
 function configuredRelayUrl(): string {
   return resolveCloudPublicConfig().relayUrl ?? "http://relay.invalid";
@@ -72,6 +73,7 @@ export function __setPrimaryHttpRunnerForTests(runner?: PrimaryHttpEffectRunner)
 
 const layerRuntime = Layer.mergeAll(
   layerHttpClient,
+  NatsAssetFiles.layer,
   Dpop.layer,
   layerWebSocket,
   ClientTracer.layer,

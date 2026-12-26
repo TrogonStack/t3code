@@ -75,11 +75,12 @@ second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
 [`natsTunnel.ts`](../../packages/shared/src/natsTunnel.ts) holds the framing.
 
 - **Core NATS drops messages silently.** Frames are numbered and flow-controlled, and a gap ends the
-  tunnel so the connection supervisor reconnects. JetStream would add storage of private traffic for
+  tunnel so the connection supervisor opens another. NATS reopens a dropped broker connection by
+  itself, and a tunnel that lost nothing goes on. JetStream would add storage of private traffic for
   streams that are useless after a disconnect.
 - **The address is a name, not a host.** Requests are written to `https://<hash>.nats.invalid`.
   [`transport.ts`](../../packages/shared/src/transport.ts) picks the protocol from the address, so
-  code that loads from an environment calls `t3Fetch` or `t3WebSocket`, never the global
+  code that loads from an environment calls `t3Fetch`, `t3WebSocket` or `t3Upload`, never the global
   ones. The name can never resolve, so code that forgets fails instead of leaking a token. Anything
   the platform loads by URL itself needs a local copy of the bytes first.
 - **The bridge must not look local.** It reaches the server over loopback, so it drops every
