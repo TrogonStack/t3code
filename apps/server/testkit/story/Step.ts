@@ -32,7 +32,11 @@ export type StopCommandReason = OrchestrationV2StopCommandError["reason"];
 export type RejectionTag = Orchestrator.OrchestratorV2Error["_tag"];
 
 export type Step =
-  | { readonly _tag: "When"; readonly commands: ReadonlyArray<CommandBuilder> }
+  | {
+      readonly _tag: "When";
+      readonly commands: ReadonlyArray<CommandBuilder>;
+      readonly beforeEffects?: ProviderEventBuilder;
+    }
   | { readonly _tag: "Rejected"; readonly errorTag: RejectionTag; readonly message?: RegExp }
   | { readonly _tag: "Call"; readonly op: ProviderOp; readonly args?: unknown }
   | {
@@ -71,6 +75,7 @@ export type Step =
   | { readonly _tag: "StopCommand"; readonly threadId: ThreadId; readonly itemId: TurnItemId }
   | { readonly _tag: "StopCommandOutcome"; readonly expected: "stopped" | StopCommandReason }
   | { readonly _tag: "ResumeQueuedRuns" }
+  | { readonly _tag: "FailWrites"; readonly failing: boolean }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
@@ -87,6 +92,13 @@ export const anyProvider = makeProviderOps();
 export const when = (...commands: readonly [CommandBuilder, ...Array<CommandBuilder>]): Step => ({
   _tag: "When",
   commands,
+});
+
+/** Emits `event` after `command` commits and before any effect it queued, such as a turn start, runs. */
+export const whenBeforeEffects = (command: CommandBuilder, event: ProviderEventBuilder): Step => ({
+  _tag: "When",
+  commands: [command],
+  beforeEffects: event,
 });
 
 /** Dispatch errors only differ by cause, so they need a message pattern. */
@@ -179,6 +191,9 @@ export const stopCommandOutcome = (expected: "stopped" | StopCommandReason): Ste
 });
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
+
+/** While `failing`, every event write fails with SQLITE_FULL. */
+export const failWrites = (failing: boolean): Step => ({ _tag: "FailWrites", failing });
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 

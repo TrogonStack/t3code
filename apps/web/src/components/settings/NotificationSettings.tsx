@@ -1,8 +1,6 @@
-import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { BellIcon } from "lucide-react";
-import { useState } from "react";
 
 import {
   hasDesktopNotifications,
@@ -20,6 +18,7 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { NOTIFICATION_EVENTS, useSearchableSetting } from "./settingsSearch";
+import { useNotificationMode } from "./useNotificationMode";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
 export function NotificationSettings() {
@@ -28,8 +27,7 @@ export function NotificationSettings() {
   const m = useMessages();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
-  const [requesting, setRequesting] = useState(false);
+  const { setMode, requesting, permissionMessage } = useNotificationMode();
   const desktop = hasDesktopNotifications(settings.notificationMode);
   const sound = hasNotificationSound(settings.notificationMode);
   const allowed = typeof Notification !== "undefined" && Notification.permission === "granted";
@@ -40,29 +38,9 @@ export function NotificationSettings() {
   const warning = permissionMessage ?? (desktop && !allowed ? denied : null);
 
   const toggleSystem = async (checked: boolean) => {
-    setPermissionMessage(null);
-    if (checked && !allowed) {
-      if (typeof Notification === "undefined" || !window.isSecureContext) {
-        setPermissionMessage(
-          gt`Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.`,
-        );
-        return;
-      }
-      setRequesting(true);
-      const permission = await settlePromise(() => Notification.requestPermission());
-      setRequesting(false);
-      if (permission._tag === "Failure") {
-        setPermissionMessage(
-          gt`Notifications are unavailable in this browser. Sound only is still available.`,
-        );
-        return;
-      }
-      if (permission.value !== "granted") {
-        setPermissionMessage(denied);
-        return;
-      }
-    }
-    updateSettings({ notificationMode: notificationMode(checked, sound) });
+    const next = notificationMode(checked, sound);
+    if (checked && !allowed) await setMode(next);
+    else updateSettings({ notificationMode: next });
   };
 
   return (

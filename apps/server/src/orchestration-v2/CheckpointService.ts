@@ -992,37 +992,74 @@ export const layer: Layer.Layer<
               failed(target, `Checkpoint status is ${target.checkpoint.status}.`),
             );
           }
-          const exists = yield* checkpointStore
-            .hasCheckpointRef({
-              cwd: target.scope.cwd,
-              threadId: target.scope.threadId,
-              checkpointRef: target.checkpoint.ref,
-            })
-            .pipe(Effect.catch((cause) => Effect.flip(failed(target, cause))));
-          if (!exists) return yield* Effect.flip(failed(target, "Checkpoint ref is unavailable."));
         }
-        const nested = yield* resolveNestedScopePaths(input.scopes);
+        const { nested } = yield* Effect.all(
+          {
+            validated: Effect.forEach(
+              input.targets,
+              (target) =>
+                checkpointStore
+                  .hasCheckpointRef({
+                    cwd: target.scope.cwd,
+                    threadId: target.scope.threadId,
+                    checkpointRef: target.checkpoint.ref,
+                  })
+                  .pipe(
+                    Effect.catch((cause) => Effect.flip(failed(target, cause))),
+                    Effect.flatMap((exists) =>
+                      exists
+                        ? Effect.void
+                        : Effect.flip(failed(target, "Checkpoint ref is unavailable.")),
+                    ),
+                  ),
+              { concurrency: REPOSITORY_SCOPE_CONCURRENCY, discard: true },
+            ),
+            nested: resolveNestedScopePaths(input.scopes),
+          },
+          { concurrency: "unbounded" },
+        );
         const realPath = (cwd: string) =>
           fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
+        const targetRealPaths = yield* Effect.forEach(
+          input.targets,
+          (target) => realPath(target.scope.cwd),
+          { concurrency: REPOSITORY_SCOPE_CONCURRENCY },
+        );
+        // Git restores and deletes populated submodules recursively without acquiring their locks,
+        // so serialize when any target sits inside (or equals) another target.
+        const overlapping = targetRealPaths.some((left, index) =>
+          targetRealPaths.some(
+            (right, other) =>
+              index !== other && (left === right || isWithinRoot(path, left, right)),
+          ),
+        );
+        const restoreConcurrency = overlapping ? 1 : REPOSITORY_SCOPE_CONCURRENCY;
         const snapshots: Array<
           Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead"> & {
             readonly putIndexBack: Effect.Effect<void>;
           }
         > = [];
+        // Recorded before the capture, so interrupting a sibling mid-capture leaves no ref behind.
+        const preRewindRefs: Array<{
+          readonly cwd: string;
+          readonly threadId: ThreadId;
+          readonly checkpointRef: CheckpointRef;
+        }> = [];
         // A snapshot that could not be put back is the only copy of the folder's pre-rewind state.
         const unrecovered = new Set<string>();
         yield* Effect.forEach(
           input.targets,
-          (target) =>
+          (target, index) =>
             withWorkspaceLock(
               target.scope.cwd,
               Effect.gen(function* () {
                 // Git restores populated submodules recursively, even without a separate target.
+                const targetRealPath = targetRealPaths[index]!;
                 const readers = Array.from(preparations, ([cwd]) => cwd);
                 for (const cwd of readers) {
                   if (
                     cwd === target.scope.cwd ||
-                    isWithinRoot(path, yield* realPath(cwd), yield* realPath(target.scope.cwd))
+                    isWithinRoot(path, yield* realPath(cwd), targetRealPath)
                   ) {
                     yield* FiberMap.remove(preparations, cwd);
                   }
@@ -1043,15 +1080,28 @@ export const layer: Layer.Layer<
                   checkpointRef: preRewindRef,
                 });
                 // Next to a kept snapshot, the index may be what the earlier attempt left behind.
-                const putIndexBack = kept
-                  ? Effect.void
-                  : yield* checkpointStore.saveIndex(folder.cwd, target.scope.threadId);
+                let putIndexBack: Effect.Effect<void> = Effect.void;
+                let prepared: CheckpointStore.RestoreCheckpointInput["prepared"];
+                preRewindRefs.push({ ...folder, checkpointRef: preRewindRef });
                 if (!kept) {
-                  yield* checkpointStore.captureCheckpoint({
-                    ...folder,
-                    checkpointRef: preRewindRef,
-                  });
-                  yield* Cache.invalidate(preparationAttempts, folder.cwd);
+                  const prep = yield* Effect.all(
+                    {
+                      putIndexBack: checkpointStore.saveIndex(folder.cwd, folder.threadId),
+                      captured: checkpointStore
+                        .captureCheckpoint({
+                          ...folder,
+                          checkpointRef: preRewindRef,
+                        })
+                        .pipe(Effect.andThen(Cache.invalidate(preparationAttempts, folder.cwd))),
+                      prepared: checkpointStore.prepareRestore({
+                        ...folder,
+                        checkpointRef: target.checkpoint.ref,
+                      }),
+                    },
+                    { concurrency: "unbounded" },
+                  );
+                  putIndexBack = prep.putIndexBack;
+                  prepared = prep.prepared;
                 }
                 snapshots.push({ ...folder, checkpointRef: preRewindRef, putIndexBack });
                 // What this process knew of the folder no longer holds.
@@ -1061,6 +1111,8 @@ export const layer: Layer.Layer<
                     ...folder,
                     checkpointRef: target.checkpoint.ref,
                     fallbackToHead: false,
+                    ...(kept ? {} : { currentCheckpointRef: preRewindRef }),
+                    ...(prepared === undefined ? {} : { prepared }),
                   })
                   .pipe(
                     Effect.tapError((error) =>
@@ -1078,7 +1130,7 @@ export const layer: Layer.Layer<
                 if (!restored) return yield* Effect.fail("Checkpoint ref is unavailable.");
               }),
             ).pipe(Effect.catch((cause) => Effect.flip(failed(target, cause)))),
-          { discard: true },
+          { concurrency: restoreConcurrency, discard: true },
         ).pipe(
           Effect.onError(() =>
             Effect.forEach(
@@ -1111,17 +1163,17 @@ export const layer: Layer.Layer<
           Effect.ensuring(
             Effect.suspend(() =>
               Effect.forEach(
-                snapshots.filter((snapshot) => !unrecovered.has(snapshot.checkpointRef)),
-                (snapshot) =>
+                preRewindRefs.filter(({ checkpointRef }) => !unrecovered.has(checkpointRef)),
+                ({ cwd, threadId, checkpointRef }) =>
                   withWorkspaceLock(
-                    snapshot.cwd,
+                    cwd,
                     checkpointStore.deleteCheckpointRefs({
-                      cwd: snapshot.cwd,
-                      ...(snapshot.threadId === undefined ? {} : { threadId: snapshot.threadId }),
-                      checkpointRefs: [snapshot.checkpointRef],
+                      cwd,
+                      threadId,
+                      checkpointRefs: [checkpointRef],
                     }),
                   ).pipe(Effect.ignore),
-                { discard: true },
+                { concurrency: restoreConcurrency, discard: true },
               ),
             ),
           ),
