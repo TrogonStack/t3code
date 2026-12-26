@@ -1,4 +1,5 @@
 import { withNatsFetch } from "./natsFetch.ts";
+import { withNatsWebSocket } from "./natsWebSocket.ts";
 
 type Fetch = typeof globalThis.fetch;
 
@@ -15,9 +16,7 @@ export const t3Fetch: Fetch = makeT3Fetch(
 );
 
 /** `t3WebSocket` over an app's own socket constructor. */
-export const makeT3WebSocket = <Options, Socket>(
-  open: (url: string, options?: Options) => Socket,
-): ((url: string, options?: Options) => Socket) => open;
+export const makeT3WebSocket = withNatsWebSocket;
 
 /** Opens a socket to an environment over whichever route its address names. */
 export const t3WebSocket: (url: string) => WebSocket = makeT3WebSocket(

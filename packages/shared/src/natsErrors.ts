@@ -23,3 +23,5 @@ export class NatsTunnelClosed extends Schema.TaggedError<NatsTunnelClosed>()("Na
     return this.reason || "The other side closed the connection.";
   }
 }
+
+export const isNatsTunnelClosed = Schema.is(NatsTunnelClosed);
