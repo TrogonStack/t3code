@@ -21,6 +21,7 @@
     "./natsTunnel": "./src/natsTunnel.ts",
     "./natsTunnel.testkit": "./src/natsTunnel.testkit.ts",
     "./transport": "./src/transport.ts",
+    "./natsRoute": "./src/natsRoute.ts",
     "./composerPullRequestMatches": "./src/composerPullRequestMatches.ts",
     "./themePalettes": "./src/themePalettes.ts",
     "./themeColors": "./src/themeColors.ts",
