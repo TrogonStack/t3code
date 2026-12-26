@@ -1033,7 +1033,12 @@ export const layer: Layer.Layer<
               index !== other && (left === right || isWithinRoot(path, left, right)),
           ),
         );
-        const restoreConcurrency = overlapping ? 1 : REPOSITORY_SCOPE_CONCURRENCY;
+        // Interrupting a guest restore can hide that its exit is unknown, and rolling back over a
+        // guest that is still writing loses files. One at a time, no sibling failure interrupts it.
+        const allOnHost = yield* Effect.forEach(input.targets, (target) =>
+          WorkspaceHostAccess.isHostPath(target.scope.cwd, "subtree"),
+        ).pipe(Effect.map((hosts) => hosts.every(Boolean)));
+        const restoreConcurrency = overlapping || !allOnHost ? 1 : REPOSITORY_SCOPE_CONCURRENCY;
         const snapshots: Array<
           Omit<CheckpointStore.RestoreCheckpointInput, "fallbackToHead"> & {
             readonly putIndexBack: Effect.Effect<void>;
