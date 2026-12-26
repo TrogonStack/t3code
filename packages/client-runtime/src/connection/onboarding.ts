@@ -3,6 +3,7 @@ import { detailFromError, translatableDetail } from "../errors/translatable.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
+import { forgetNatsRoute, registerNatsRoute } from "@t3tools/shared/natsClient";
 import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -57,6 +58,7 @@ import {
   routeEntry,
   signsInThroughConnect,
   sshTargetKey,
+  connectionRouteKind,
 } from "./routes.ts";
 
 export interface PairingConnectionInput {
@@ -149,10 +151,22 @@ const preparePairingRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.preparePairingRegistration",
 )(function* (input: PairingConnectionInput) {
   const target = yield* resolvePairingTarget(input);
+  const { nats } = target;
+  // Everything until the environment is saved goes to the link's own route, never to a saved one.
+  const httpBaseUrl =
+    nats === undefined
+      ? target.httpBaseUrl
+      : yield* Effect.acquireRelease(
+          Effect.sync(() => registerNatsRoute(nats)),
+          (address) => Effect.sync(() => forgetNatsRoute(address)),
+        );
   const presentation = yield* ClientCapabilities.ClientPresentation;
   const descriptor = yield* fetchRemoteEnvironmentDescriptor({
-    httpBaseUrl: target.httpBaseUrl,
+    httpBaseUrl,
   }).pipe(Effect.mapError(mapRemoteEnvironmentError));
+  if (nats !== undefined && descriptor.environmentId !== nats.environmentId) {
+    return yield* differentMachineError(descriptor.label);
+  }
   // Checked before redeeming the one-time code, so a wrong link is not spent.
   if (
     input.expectedEnvironmentId !== undefined &&
@@ -173,6 +187,7 @@ const preparePairingRegistration = Effect.fn(
       label: descriptor.label,
       httpBaseUrl: target.httpBaseUrl,
       wsBaseUrl: target.wsBaseUrl,
+      ...(nats === undefined ? {} : { nats }),
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
@@ -193,13 +208,13 @@ const preparePairingRegistration = Effect.fn(
       ? yield* signer.value
           .createProof({
             method: "POST",
-            url: environmentEndpointUrl(target.httpBaseUrl, "/oauth/token"),
+            url: environmentEndpointUrl(httpBaseUrl, "/oauth/token"),
           })
           .pipe(Effect.option)
       : Option.none<string>();
   if (Option.isSome(dpopProof)) {
     const access = yield* exchangeRemoteDpopAccessToken({
-      httpBaseUrl: target.httpBaseUrl,
+      httpBaseUrl,
       credential: target.credential,
       clientMetadata: presentation.metadata,
       dpopProof: dpopProof.value,
@@ -220,7 +235,7 @@ const preparePairingRegistration = Effect.fn(
     });
   }
   const access = yield* bootstrapRemoteBearerSession({
-    httpBaseUrl: target.httpBaseUrl,
+    httpBaseUrl,
     credential: target.credential,
     clientMetadata: presentation.metadata,
   }).pipe(Effect.mapError(mapRemoteEnvironmentError));
@@ -247,7 +262,7 @@ const registerPairingConnection = Effect.fn(
     .setEnabled(registration.target.environmentId, true)
     .pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }));
   return registration.target.environmentId;
-});
+}, Effect.scoped);
 
 const DIRECT_PAIRING_REQUEST_TIMEOUT_MS = 8_000;
 
@@ -344,11 +359,13 @@ const pairDirectlyConnection = Effect.fn("clientRuntime.connection.onboarding.pa
       )
       .pipe(Effect.ignore);
     // The code is redeemed only after the address answers as this environment.
-    const paired = yield* preparePairingRegistration({
-      host: learned.httpBaseUrl,
-      pairingCode: issued.credential,
-      expectedEnvironmentId: input.environmentId,
-    }).pipe(Effect.tapError(() => revokeUnusedCode));
+    const paired = yield* Effect.scoped(
+      preparePairingRegistration({
+        host: learned.httpBaseUrl,
+        pairingCode: issued.credential,
+        expectedEnvironmentId: input.environmentId,
+      }),
+    ).pipe(Effect.tapError(() => revokeUnusedCode));
     if (paired.credential._tag !== "DpopConnectionCredential") {
       return yield* directPairingError(msg("This device could not sign the pairing request."));
     }
@@ -401,7 +418,9 @@ const updateBearerConnection = Effect.fn(
     saved === undefined
       ? undefined
       : connectionRoutes(saved).find(
-          (candidate) => candidate.target._tag === "BearerConnectionTarget",
+          (candidate) =>
+            candidate.target._tag === "BearerConnectionTarget" &&
+            connectionRouteKind(candidate) !== "nats",
         );
   const entry = saved === undefined || route === undefined ? saved : routeEntry(saved, route);
   const credential =
@@ -429,7 +448,8 @@ export const prepareBearerConnectionUpdate = Effect.fn(
     entry === null ||
     entry.target._tag !== "BearerConnectionTarget" ||
     Option.isNone(entry.profile) ||
-    !isBearerProfile(entry.profile.value)
+    !isBearerProfile(entry.profile.value) ||
+    entry.profile.value.nats !== undefined
   ) {
     return yield* new ConnectionBlockedError({
       reason: "configuration",

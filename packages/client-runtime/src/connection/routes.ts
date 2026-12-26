@@ -5,6 +5,7 @@ import {
   isTailnetHost,
   normalizeHostname,
 } from "@t3tools/shared/hostClassification";
+import type { NatsRoute } from "@t3tools/shared/natsRoute";
 import { parseUrl } from "@t3tools/shared/url";
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
 import * as Option from "effect/Option";
@@ -32,6 +33,7 @@ export type ConnectionRouteKind =
   | "tailnet"
   | "vpn"
   | "public"
+  | "nats"
   | "ssh";
 
 const RELAY_ROUTE_ID = "relay";
@@ -51,6 +53,14 @@ export function connectionRouteId(target: ConnectionTarget): string {
 export function connectionRoutes(entry: ConnectionCatalogEntry): ReadonlyArray<ConnectionRoute> {
   return [{ target: entry.target, profile: entry.profile }, ...(entry.alternateRoutes ?? [])];
 }
+
+export const natsRoutes = (entry: ConnectionCatalogEntry): ReadonlyArray<NatsRoute> =>
+  connectionRoutes(entry).flatMap(({ profile }) => {
+    const saved = Option.getOrNull(profile);
+    return saved?._tag === "BearerConnectionProfile" && saved.nats !== undefined
+      ? [saved.nats]
+      : [];
+  });
 
 export function entryWithRoutes(
   entry: ConnectionCatalogEntry,
@@ -143,6 +153,7 @@ export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind
       const hostname = routeHostname(route);
       if (hostname === null) return "public";
       const profile = Option.getOrNull(route.profile);
+      if (profile?._tag === "BearerConnectionProfile" && profile.nats !== undefined) return "nats";
       return directAddressKind(
         hostname,
         profile?._tag === "BearerConnectionProfile" && profile.network === "tailscale",
@@ -209,8 +220,9 @@ const ROUTE_KIND_RANK: Record<ConnectionRouteKind, number> = {
   tailnet: 2,
   vpn: 2,
   public: 3,
-  ssh: 4,
-  relay: 5,
+  nats: 4,
+  ssh: 5,
+  relay: 6,
 };
 
 export function insertRoute(
@@ -253,6 +265,9 @@ function routeAddressKey(route: ConnectionRoute): string | null {
   const profile = Option.getOrNull(route.profile);
   switch (profile?._tag) {
     case "BearerConnectionProfile":
+      // A NATS address proves nothing by itself: the sign-in decides whose subjects answer, so a
+      // link with another one is no more known than a new address.
+      if (profile.nats !== undefined) return `nats:${JSON.stringify(profile.nats)}`;
       return `bearer:${profile.httpBaseUrl.replace(/\/+$/, "")}`;
     case "SshConnectionProfile":
       return `ssh:${sshTargetKey(profile.target)}`;
@@ -302,6 +317,8 @@ export function connectionRouteLabelText(route: ConnectionRoute, resolve: M = mS
         ? `SSH ${profile.target.username ? `${profile.target.username}@` : ""}${profile.target.hostname}`
         : "SSH";
     }
+    case "nats":
+      return "NATS";
     default:
       return addressLabelText(kind, routeHttpBaseUrl(route), resolve);
   }
@@ -312,8 +329,20 @@ export function connectionRouteAddress(route: ConnectionRoute): string | null {
     const profile = Option.getOrNull(route.profile);
     return profile?._tag === "SshConnectionProfile" ? profile.target.alias : null;
   }
-  return routeHttpBaseUrl(route);
+  const profile = Option.getOrNull(route.profile);
+  return profile?._tag === "BearerConnectionProfile" && profile.nats !== undefined
+    ? profile.nats.server
+    : routeHttpBaseUrl(route);
 }
+
+/**
+ * Whether a person can edit the main route's address: T3 Connect manages its own, and a NATS one
+ * comes from the pairing link with its sign-in.
+ */
+export const hasEditableAddress = (entry: ConnectionCatalogEntry) =>
+  !hasRelayRoute(entry) &&
+  entry.target._tag === "BearerConnectionTarget" &&
+  connectionRouteKind(entry) !== "nats";
 
 /** Learned routes alone must not make relay environments manually retryable. */
 export const hasSavedBearerRoute = (entry: ConnectionCatalogEntry) =>

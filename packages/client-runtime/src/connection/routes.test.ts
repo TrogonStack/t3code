@@ -16,6 +16,7 @@ import {
   connectionRouteKind,
   connectionRouteLabelText,
   credentialConnectionId,
+  findRouteToSameAddress,
   insertRoute,
   entryWithRoutes,
   mergeLearnedRoutes,
@@ -55,6 +56,30 @@ const RELAY: ConnectionRoute = {
 const LAN = direct("lan", "http://192.168.1.10:3773/");
 const TAILNET = direct("tailnet", "https://desk.tail1234.ts.net/");
 const PUBLIC = direct("public", "https://desk.example.com/");
+
+it("does not take a NATS link with another sign-in for a saved route", () => {
+  const nats = (token: string): ConnectionRoute => {
+    const route = direct("nats", "https://route.nats.invalid/");
+    return {
+      ...route,
+      profile: Option.map(
+        route.profile,
+        (profile) =>
+          new BearerConnectionProfile({
+            ...(profile as BearerConnectionProfile),
+            nats: {
+              server: "wss://broker.test",
+              environmentId: ENVIRONMENT_ID,
+              auth: { type: "token", token },
+            },
+          }),
+      ),
+    };
+  };
+  const saved = [LAN, nats("mine")];
+  expect(findRouteToSameAddress(saved, nats("mine"))).toBe(saved[1]);
+  expect(findRouteToSameAddress(saved, nats("someone else's"))).toBeUndefined();
+});
 
 function learned(id: string, httpBaseUrl: string): ConnectionRoute {
   const route = direct(id, httpBaseUrl);

@@ -143,6 +143,8 @@ export class NatsClient extends Context.Service<
       request: NatsRequest,
       use: (tunnel: NatsTunnel) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | NatsTunnelError | NatsTunnelClosed, Exclude<R, Scope.Scope>>;
+    /** Closes them all, without waiting for the time an unused one is kept. */
+    readonly disconnect: Effect.Effect<void>;
   }
 >()("@t3tools/shared/natsClient") {}
 
@@ -269,6 +271,11 @@ const make = Effect.gen(function* () {
 
   return NatsClient.of({
     withTunnel,
+    disconnect: RcMap.keys(links).pipe(
+      Effect.flatMap((brokers) =>
+        Effect.forEach(brokers, (broker) => RcMap.invalidate(links, broker), { discard: true }),
+      ),
+    ),
   });
 });
 
@@ -276,6 +283,10 @@ const layer = Layer.effect(NatsClient, make);
 
 /** `fetch` and `WebSocket` are called from code that has no Effect runtime, so they bring this one. */
 export const natsRuntime = ManagedRuntime.make(layer);
+
+/** Lets a short-lived process exit without waiting out the time an unused connection is kept. */
+export const closeNatsConnections = (): Promise<void> =>
+  natsRuntime.runPromise(NatsClient.use(({ disconnect }) => disconnect));
 
 const ROUTE_HOST = /\.nats\.invalid/i;
 

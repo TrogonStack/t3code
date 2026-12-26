@@ -1,3 +1,4 @@
+import { setSavedNatsRoutes } from "@t3tools/shared/natsClient";
 import { routineSpan } from "@t3tools/shared/routineSpan";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
@@ -60,6 +61,7 @@ import {
   routesWithLabel,
   upsertRoute,
   type ReportedEndpoint,
+  natsRoutes,
 } from "./routes.ts";
 
 const isSshConnectionProfile = Schema.is(SshConnectionProfile);
@@ -309,6 +311,7 @@ export const make = Effect.gen(function* () {
   );
   const entries =
     yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>(initialEntries);
+  setSavedNatsRoutes(() => [...SubscriptionRef.getUnsafe(entries).values()].flatMap(natsRoutes));
   const networkStatus = yield* SubscriptionRef.make(yield* connectivity.status);
   const serviceScopes = yield* SubscriptionRef.make<
     ReadonlyMap<EnvironmentId, EnvironmentServiceScope>

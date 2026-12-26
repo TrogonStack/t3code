@@ -2,6 +2,7 @@ import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import {
   connectionCatalogDisplayUrl,
+  hasEditableAddress,
   connectionDiagnosisText,
   type ConnectionDiagnosis,
   type EnvironmentConnectionPhase,
@@ -321,6 +322,7 @@ export function ConnectionEnvironmentRow(props: {
   const environmentId = entry.target.environmentId;
   const label = entry.target.label;
   const displayUrl = connectionCatalogDisplayUrl(entry) ?? "";
+  const canEditUrl = hasEditableAddress(entry);
   const relay = hasRelayRoute(entry);
   const [urlInput, setUrlInput] = useState(displayUrl);
   const status = useConnectionStatus(presentation);
@@ -472,16 +474,16 @@ export function ConnectionEnvironmentRow(props: {
                 msg`Managed by ${{ product: "T3 Connect" }}. Tunnel details update automatically.`,
               )}
             </Text>
-          ) : (
+          ) : canEditUrl ? (
             <FormField
               label="URL"
               placeholder="192.168.1.100:8080"
               defaultValue={displayUrl}
               onChange={setUrlInput}
             />
-          )}
+          ) : null}
           <View layout={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
-            {relay ? null : (
+            {canEditUrl ? (
               <Pressable
                 onPress={() => void save()}
                 layout={{
@@ -499,7 +501,7 @@ export function ConnectionEnvironmentRow(props: {
                   {m(msg("Save")).toUpperCase()}
                 </Text>
               </Pressable>
-            )}
+            ) : null}
             <SquareButton
               icon="arrow.clockwise"
               tone="neutral"
