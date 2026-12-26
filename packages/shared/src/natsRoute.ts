@@ -1,3 +1,10 @@
+import {
+  credsAuthenticator,
+  nkeyAuthenticator,
+  tokenAuthenticator,
+  usernamePasswordAuthenticator,
+  type Authenticator,
+} from "@nats-io/nats-core";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
 import * as Option from "effect/Option";
@@ -7,7 +14,7 @@ import { isNatsSubjectPrefix } from "./natsSubjects.ts";
 import { parseUrl } from "./url.ts";
 
 /** Never resolves (RFC 6761), so a request that misses the tunnel fails instead of leaving it. */
-const NATS_ROUTE_HOST_SUFFIX = ".nats.invalid";
+export const NATS_ROUTE_HOST_SUFFIX = ".nats.invalid";
 
 export const NatsAuth = Schema.Union([
   Schema.Struct({ type: Schema.Literal("none") }),
@@ -52,6 +59,23 @@ const isNatsServerUrl = (value: string, protocols: ReadonlyArray<string>): boole
 };
 
 const NATS_CLIENT_PROTOCOLS = ["wss:", "ws:"];
+
+export const natsAuthenticator = (auth: NatsAuth): Authenticator | undefined => {
+  const bytes = (value: string) => new TextEncoder().encode(value);
+  switch (auth.type) {
+    case "none":
+      return undefined;
+    case "token":
+      return tokenAuthenticator(auth.token);
+    case "password":
+      return usernamePasswordAuthenticator(auth.user, auth.password);
+    case "nkey":
+      return nkeyAuthenticator(bytes(auth.seed.trim()));
+    case "creds":
+      // The parser needs a newline after the last delimiter, which secret stores may trim.
+      return credsAuthenticator(bytes(`${auth.creds.replaceAll("\r\n", "\n").trimEnd()}\n`));
+  }
+};
 
 /**
  * The address requests over this route are written with. It names the route, not a network host.
