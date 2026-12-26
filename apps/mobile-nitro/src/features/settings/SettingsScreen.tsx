@@ -88,6 +88,7 @@ function selectedSettingsRowId(detail: SelectedSplitDetail | null): string | nul
     case "AccessPermissions":
     case "AccessClient":
     case "PairingLink":
+    case "Nats":
       return "access";
     case "Notifications":
       return "notifications";
@@ -276,6 +277,8 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`devices`,
             msg({ context: "settings search keyword" })`revoke`,
             msg({ context: "settings search keyword" })`permissions`,
+            "NATS",
+            msg({ context: "settings search keyword" })`broker`,
           ],
           open: openPage("Access"),
         },

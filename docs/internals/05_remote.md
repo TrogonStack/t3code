@@ -89,7 +89,7 @@ second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
   code stays in the URL fragment, and it never falls back to the host's own sign-in, which can answer
   for the environment.
 - **The broker is trusted with content.** Traffic is not encrypted end to end: a NATS user allowed on
-  the environment's subjects can read it.
+  the environment's subjects can read it, and one with the host's permissions can answer as it.
 
 ## Access and process ownership are separate
 

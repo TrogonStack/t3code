@@ -1799,6 +1799,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-tasks:clock",
       tag: WS_METHODS.scheduledTasksSubscribeClock,
     }),
+    natsStatusLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:nats-status",
+      tag: WS_METHODS.serverSubscribeNatsStatus,
+    }),
     homeWidgetsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:home-widgets:live",
       tag: WS_METHODS.homeWidgetsSubscribe,

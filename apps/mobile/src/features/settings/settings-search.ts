@@ -48,6 +48,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`devices`,
     msg({ context: "settings search keyword" })`revoke`,
     msg({ context: "settings search keyword" })`permissions`,
+    "NATS",
+    msg({ context: "settings search keyword" })`broker`,
   ],
   SettingsNotifications: [
     msg({ context: "settings search keyword" })`push`,

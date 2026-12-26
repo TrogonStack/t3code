@@ -307,6 +307,7 @@
     "./composer-editor/selection": "./src/composerEditor/selection.ts",
     "./composer-editor/attachment-insertion": "./src/composerEditor/attachmentInsertion.ts",
     "./composer-editor/markdown-math": "./src/composerEditor/markdownMath.ts",
+    "./nats-settings": "./src/natsSettings.ts",
     "./scheduled-task-clock": "./src/scheduledTaskClock.ts",
     "./sandbox-service": "./src/sandboxService.ts",
     "./state/sandboxes": "./src/state/sandboxes.ts",

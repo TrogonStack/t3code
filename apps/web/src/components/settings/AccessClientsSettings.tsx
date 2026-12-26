@@ -33,7 +33,11 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { AuthAccessWriteScope, type AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import {
+  AuthAccessWriteScope,
+  type AuthEnvironmentScope,
+  type AuthPairingCredentialResult,
+} from "@t3tools/contracts/auth";
 import type { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
 import { matrixState, matrixStateLabel } from "@t3tools/client-runtime/environment-matrix";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -490,6 +494,8 @@ export interface PairingLinkSharing {
   readonly newestLinkId: string | null;
   /** The codes of links created on this page, which the server never shows again. */
   readonly credentials: ReadonlyMap<string, string>;
+  /** The NATS form of those links, for an environment that is on a broker. */
+  readonly natsLinks: ReadonlyMap<string, NonNullable<AuthPairingCredentialResult["nats"]>>;
   /** Whether this page is served by the environment the links pair with. */
   readonly servedByEnvironment: boolean;
   readonly endpointUrl: string | null | undefined;
@@ -545,6 +551,7 @@ function LinkDetails(props: {
             pairingLink={row.link}
             mayBeUsed={environment.read !== "ready"}
             credential={sharing?.credentials.get(row.link.id)}
+            nats={sharing?.natsLinks.get(row.link.id)}
             defaultShareOpen={sharing?.newestLinkId === row.link.id}
             servedByEnvironment={sharing?.servedByEnvironment ?? false}
             endpointUrl={sharing?.endpointUrl}
