@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { useAtomValue } from "@effect/atom-react";
 import {
   cancelEnvironmentSpeechModelDownload,
@@ -438,7 +439,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
             // The recording has ended: what joins the draft while it is read goes behind it.
             const addition = beginAttachmentAddition();
             const attach = async () => {
-              const response = await fetch(uri, { signal });
+              const response = await t3Fetch(uri, { signal });
               const samples = new Float32Array(await response.arrayBuffer());
               signal.throwIfAborted();
               const current = latestRef.current.input;

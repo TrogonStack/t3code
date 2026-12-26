@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { getDocument, GlobalWorkerOptions, PDFWorker } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import fallbackUrl from "pdfjs-dist/wasm/openjpeg_nowasm_fallback.js?url";
@@ -34,7 +35,7 @@ export async function readPdfBinaryAsset(
       throw new Error(`PDF ${directory} asset unavailable.`, { cause });
     }
   }
-  const response = await fetch(url);
+  const response = await t3Fetch(url);
   if (!response.ok || response.headers.get("content-type")?.startsWith("text/html"))
     throw new Error(`PDF ${directory} asset unavailable.`);
   return new Uint8Array(await response.arrayBuffer());

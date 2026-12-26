@@ -18,6 +18,7 @@
     "./rtf": "./src/rtf.ts",
     "./rtfFormField": "./src/rtfFormField.ts",
     "./socketFrameParts": "./src/socketFrameParts.ts",
+    "./transport": "./src/transport.ts",
     "./composerPullRequestMatches": "./src/composerPullRequestMatches.ts",
     "./themePalettes": "./src/themePalettes.ts",
     "./themeColors": "./src/themeColors.ts",

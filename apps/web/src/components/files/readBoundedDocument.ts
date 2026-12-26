@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import {
   downloadError,
   downloadWithRetry,
@@ -31,7 +32,7 @@ export function readBoundedDocument(
 async function readOnce(src: string, signal: AbortSignal, limit: number, options: ReadOptions) {
   if (options.sizeBytes !== undefined && options.sizeBytes > limit)
     throw new PreviewError({ code: "document-too-large", sizeBytes: options.sizeBytes });
-  const response = await fetch(src, { signal, cache: options.cache ?? "default" }).catch(() => {
+  const response = await t3Fetch(src, { signal, cache: options.cache ?? "default" }).catch(() => {
     signal.throwIfAborted();
     throw new PreviewError({ code: "document-unavailable" });
   });

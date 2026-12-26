@@ -24,6 +24,7 @@ import { useEffect, useState } from "react";
 import { useRoute } from "nitro-ui-navigation";
 import { ScrollView, ScrollViewContent, View } from "nitro-ui-renderer";
 
+import { t3Fetch } from "../../platform/t3Fetch.ts";
 import { m as mNow, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { copyText, randomUUID, t3Platform } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
@@ -60,7 +61,7 @@ class AttachmentTextError extends Schema.TaggedError<AttachmentTextError>()("Att
 }) {}
 
 async function readText(url: string, ranged: boolean, fresh: boolean, signal: AbortSignal) {
-  const response = await fetch(url, {
+  const response = await t3Fetch(url, {
     signal,
     headers: {
       ...(ranged ? { Range: `bytes=0-${FILE_TEXT_PREVIEW_MAX_BYTES}` } : {}),

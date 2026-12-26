@@ -1,4 +1,5 @@
-// oxlint-disable effecttsgo/global-timers, effecttsgo/global-fetch -- This browser and WebView transport runs without an Effect runtime.
+// oxlint-disable effecttsgo/global-timers -- This browser and WebView transport runs without an Effect runtime.
+import { pageTransport, type StreamTransport } from "../streamTransport.ts";
 import { type DeviceHubAccess, withDeviceHubQuery } from "../device/hubAccess.ts";
 import {
   PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
@@ -142,10 +143,11 @@ const previewStreamUploadUrl = (
 export async function uploadPreviewStreamFiles(
   chooser: PreviewStreamFileChooser,
   files: ReadonlyArray<Blob & { readonly name?: string }>,
+  transport: StreamTransport = pageTransport,
 ): Promise<void> {
   const body = new FormData();
   for (const file of files) body.append("file", file, file.name ?? "file");
-  const response = await fetch(chooser.uploadUrl, {
+  const response = await transport.fetch(chooser.uploadUrl, {
     method: "POST",
     body,
     credentials: chooser.credentials ? "include" : "omit",
@@ -222,6 +224,7 @@ export interface PreviewStreamTarget {
   readonly interactive?: boolean;
   /** Starts with frame streaming paused while keeping viewer presence attached. */
   readonly paused?: boolean;
+  readonly transport?: StreamTransport;
 }
 
 export interface PreviewStreamEvents {
@@ -263,6 +266,7 @@ export function createPreviewStreamClient(
   target: PreviewStreamTarget,
   events: PreviewStreamEvents,
 ): PreviewStreamClient {
+  const { transport = pageTransport } = target;
   let paused = target.paused === true;
   let maxWidth = Math.max(1, Math.round(target.maxWidth));
   let maxHeight = Math.max(1, Math.round(target.maxHeight));
@@ -305,7 +309,7 @@ export function createPreviewStreamClient(
     if (stopped) return;
     const connectedPaused = paused;
     frameCapSupported = false;
-    const ws = new WebSocket(streamUrl());
+    const ws = transport.openSocket(streamUrl());
     ws.binaryType = "arraybuffer";
     socket = ws;
     let opened = false;

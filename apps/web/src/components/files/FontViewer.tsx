@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { getMessages, useMessages, msg, T, useGT } from "gt-react";
 import { useEffectEvent, useEffect, useState } from "react";
@@ -13,7 +14,7 @@ const MAX_FONT_BYTES = 10 * 1024 * 1024;
 
 async function readFont(src: string, signal: AbortSignal) {
   const m = await getMessages();
-  const response = await fetch(src, { signal });
+  const response = await t3Fetch(src, { signal });
   if (!response.ok) throw new Error(m(msg("The font could not be loaded.")));
   if (Number(response.headers.get("content-length")) > MAX_FONT_BYTES)
     throw new Error(m(msg("Font previews are limited to 10 MB.")));

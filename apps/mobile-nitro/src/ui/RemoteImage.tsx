@@ -2,6 +2,7 @@ import { memo } from "react";
 import { Image } from "nitro-ui-renderer";
 import { ImageLoader } from "nitro-ui-renderer/hybrids";
 
+import { t3Fetch } from "../platform/t3Fetch.ts";
 import { decodeDataImageUri, decodeInlineSvgDataUrl, isInlineSvgDataUrl } from "./dataImageUri.ts";
 import { rasterizeSvg } from "./uikit.ts";
 
@@ -41,7 +42,7 @@ function imageStyle(radius: number) {
 }
 
 export async function downloadImage(url: string): Promise<ArrayBuffer> {
-  const response = await fetch(url);
+  const response = await t3Fetch(url);
   if (!response.ok) throw new Error(`Image request failed with ${response.status}`);
   return response.arrayBuffer();
 }
@@ -83,7 +84,7 @@ export function svgImageLoaderFor(url: string, pixelSize = SVG_PIXEL_SIZE): Imag
         }
         return rasterizeSvg(svg, pixelSize);
       }
-      const response = await fetch(url);
+      const response = await t3Fetch(url);
       if (!response.ok) throw new Error(`Image request failed with ${response.status}`);
       return rasterizeSvg(await response.text(), pixelSize);
     },

@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { isProviderCheckPending } from "@t3tools/client-runtime/state/provider-instance-display";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -754,7 +755,7 @@ export async function prepareRevertedMessageAttachments(input: {
       const url = resolveAssetUrl(input.httpBaseUrl, result.value.relativeUrl);
       if (url === null)
         throw new Error(m(msg("The environment returned an invalid attachment URL.")));
-      const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      const response = await t3Fetch(url, { signal: AbortSignal.timeout(30_000) });
       if (!response.ok)
         throw new Error(m(msg`Could not restore attachment: ${{ name: attachment.name }}`));
       const file = new File([await response.blob()], attachment.name, {

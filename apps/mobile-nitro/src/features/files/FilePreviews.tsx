@@ -8,8 +8,8 @@ import { Platform } from "nitro-ui-core";
 import { useRoute } from "nitro-ui-navigation";
 import { View } from "nitro-ui-renderer";
 
+import { t3Fetch } from "../../platform/t3Fetch.ts";
 import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
-import { platformFetch } from "../../platform/globals.ts";
 import { openUrl, randomUUID, t3Platform } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { useAssetUrl } from "../../state/assets.ts";
@@ -152,7 +152,7 @@ export function SystemFilePreview(props: { readonly url: string | null; readonly
           }
           cached.current = null;
         }
-        const response = await platformFetch(url, { signal: controller.signal });
+        const response = await t3Fetch(url, { signal: controller.signal });
         if (!response.ok)
           throw new Error(m(msg("The file could not be loaded. Reconnect and try again.")));
         const bytes = await readBoundedResponseBytes(response, SYSTEM_VIEWER_MAX_BYTES, () =>
@@ -381,7 +381,7 @@ export async function shareMediaUrl(
   const fileName = fileNameWithExtension(media.name, mimeType);
   const controller = new AbortController();
   try {
-    const response = await platformFetch(url, { signal: controller.signal });
+    const response = await t3Fetch(url, { signal: controller.signal });
     if (!response.ok)
       throw new Error(resolve(msg("The file could not be loaded. Reconnect and try again.")));
     const contentLength = Number(response.headers.get("content-length") ?? "0");

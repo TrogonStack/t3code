@@ -1,3 +1,4 @@
+import { t3Fetch, t3WebSocket } from "@t3tools/shared/transport";
 import {
   cloudSpeechLanguages,
   effectiveSpeechLanguage,
@@ -58,7 +59,7 @@ export function createBrowserVoiceInputPlatform(input: {
       { signal: transcriptionSignal }: VoiceTranscriptionOptions,
     ) => {
       try {
-        const response = await fetch(uri, { signal: transcriptionSignal });
+        const response = await t3Fetch(uri, { signal: transcriptionSignal });
         const recording = await response.arrayBuffer();
         // PCM16 halves the upload; older environments only take the recorder's Float32.
         const pcm = input.prepared.descriptor?.capabilities.voicePcm16
@@ -153,6 +154,7 @@ export function createBrowserVoiceInputPlatform(input: {
       transcribe: transcribeRecording,
       streaming: openSpeechStream({
         url,
+        createSocket: t3WebSocket,
         canSend: input.hasAudioConsent,
         options: recordingOptions,
         audioEncoding: status.supportsStreamPcm16 ? "pcm16" : "float32",
@@ -215,7 +217,7 @@ export function createAppleSpeechVoiceInputPlatform(input: {
     return {
       locale,
       transcribe: async (uri, { signal: transcriptionSignal }) => {
-        const response = await fetch(uri, { signal: transcriptionSignal });
+        const response = await t3Fetch(uri, { signal: transcriptionSignal });
         const pcm = new Uint8Array(await response.arrayBuffer());
         throwIfVoiceTranscriptionAborted(transcriptionSignal);
         if (!input.hasAudioConsent())

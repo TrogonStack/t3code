@@ -1,3 +1,4 @@
+import { t3Transport } from "@t3tools/shared/transport";
 import { createCanvasFrameSink } from "@t3tools/client-runtime/device/frame";
 import type { DuoControlState } from "@t3tools/client-runtime/device/duo-control";
 import {
@@ -88,6 +89,7 @@ export const deviceStreamSessionAtom = Atom.family((key: DeviceStreamKey) =>
         deviceId: key.deviceId,
         access: key.access,
         serveSimOnly: key.serveSimOnly,
+        transport: t3Transport,
       },
       createCanvasFrameSink(canvas, () => frameListener?.()),
       {

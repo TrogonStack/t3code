@@ -2,7 +2,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { mediaReferenceFileName, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import { makePullRequestMediaKindAtom } from "@t3tools/client-runtime/pull-request-markdown";
 import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
-import { fetch } from "expo/fetch";
 import { useGT } from "gt-react-native";
 import { createContext, useContext, useState } from "react";
 import {
@@ -11,6 +10,7 @@ import {
   pullRequestMediaUri,
   type PullRequestMediaLocation,
 } from "./pullRequestMediaSource";
+import { t3ExpoFetch } from "../../lib/t3ExpoFetch";
 import { useFilePreviewGallery } from "../../components/ui/FilePreviewGallery";
 import { videoMimeType } from "@t3tools/shared/video";
 import { Pressable, View } from "react-native";
@@ -32,7 +32,7 @@ export const PullRequestMediaVisibleContext = createContext(true);
 
 export const PullRequestMediaContext = createContext<PullRequestMediaLocation | null>(null);
 
-const pullRequestMediaKind = makePullRequestMediaKindAtom(fetch);
+const pullRequestMediaKind = makePullRequestMediaKindAtom(t3ExpoFetch);
 
 export function usePullRequestMediaUrl(url: string) {
   const context = useContext(PullRequestMediaContext);

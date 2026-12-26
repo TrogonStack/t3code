@@ -1,3 +1,4 @@
+import { t3Transport } from "@t3tools/shared/transport";
 import {
   createPreviewFramePainter,
   createPreviewStreamClient,
@@ -252,7 +253,7 @@ export function ServerBrowserSurface(props: {
     if (!chooser || fileChooserBusy) return;
     setUploadingChooser(chooser);
     // A rejected upload leaves the page's chooser open, so keep offering it until one succeeds.
-    void uploadPreviewStreamFiles(chooser, files)
+    void uploadPreviewStreamFiles(chooser, files, t3Transport)
       .then(
         () => setFileChooser((current) => (current === chooser ? null : current)),
         (cause: unknown) =>
@@ -549,6 +550,7 @@ export function ServerBrowserSurface(props: {
     const client = createPreviewStreamClient(
       {
         access,
+        transport: t3Transport,
         threadId,
         tabId,
         maxWidth: cap.width,

@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { useEffect, useState } from "react";
 
 // Keep just the peaks through the draft → pending → uploaded handoff, never the audio.
@@ -53,7 +54,7 @@ export function useVoiceSource(
     async function load(input: File | string) {
       const blob =
         typeof input === "string"
-          ? await fetch(input, { signal: controller.signal }).then((response) => {
+          ? await t3Fetch(input, { signal: controller.signal }).then((response) => {
               if (!response.ok) throw new Error("Audio unavailable");
               return response.blob();
             })

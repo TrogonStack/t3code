@@ -37,6 +37,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg } from "gt-i18n";
 
+import { t3Fetch } from "../platform/t3Fetch.ts";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { createEnvironmentTranscriber } from "../features/voice/environmentTranscriber.ts";
 import {
@@ -46,7 +47,6 @@ import {
 } from "../features/voice/voiceGrantStorage.ts";
 import { translatableMessage } from "@t3tools/client-runtime/errors";
 import { onAppStateChange } from "../platform/deviceSignals.ts";
-import { platformFetch } from "../platform/globals.ts";
 import { randomUUID } from "../platform/native.ts";
 import { environmentPresentations } from "./environments.ts";
 import { preferencesAtom } from "./preferences.ts";
@@ -199,7 +199,7 @@ export function runSpeech<A, E>(
                 ...translatableMessage(msg("Your transcription choice changed.")),
               });
             }
-            return platformFetch(url, { ...options, redirect: "error" });
+            return t3Fetch(url, { ...options, redirect: "error" });
           }),
           Effect.provide(context),
         ),

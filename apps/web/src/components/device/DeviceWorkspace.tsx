@@ -1,3 +1,4 @@
+import { t3Transport } from "@t3tools/shared/transport";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import * as Schema from "effect/Schema";
@@ -52,7 +53,12 @@ export function DeviceWorkspace(props: {
     setScreenshotPending(true);
     setScreenshotError(null);
     return captureDeviceScreenshot(
-      { access, platform: props.device.platform, deviceId: props.device.id },
+      {
+        access,
+        platform: props.device.platform,
+        deviceId: props.device.id,
+        transport: t3Transport,
+      },
       // Never aborted: see `capturing` above.
       new AbortController().signal,
     )
