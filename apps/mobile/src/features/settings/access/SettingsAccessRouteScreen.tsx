@@ -39,6 +39,7 @@ import {
 } from "../../../components/EnvironmentMachineSymbol";
 import { PermissionTable } from "./PermissionTable";
 import { AccessSettingsSection } from "./AccessSettings";
+import { useNatsRows } from "./useNatsRows";
 import {
   CLIENT_ICONS,
   confirmRevokeOthers,
@@ -75,6 +76,7 @@ export function SettingsAccessRouteScreen({
   }, [scope]);
   const online = environments.filter((environment) => environment.online);
   const summary = permissionsSummary(online);
+  const natsRows = useNatsRows(online);
   const offline = offlineAccessNote(environments);
   return (
     <AccessPage
@@ -105,6 +107,7 @@ export function SettingsAccessRouteScreen({
               {...(summary === null ? {} : { detail: messages(summary) })}
               onPress={() => pushSettingsPage(navigation, "SettingsAccessPermissions")}
             />
+            {natsRows}
           </AccessSettingsSection>
           <RevokeOthers environments={environments} deviceKey={access.deviceKey} />
         </>

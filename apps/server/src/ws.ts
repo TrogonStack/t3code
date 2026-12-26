@@ -275,6 +275,7 @@ import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as NatsBridge from "./nats/NatsBridge.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
@@ -3500,6 +3501,7 @@ const layerWsRpc = (
         const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
         const threadViewers = yield* ThreadViewers.ThreadViewers;
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const natsBridge = yield* NatsBridge.NatsBridge;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const workflows = yield* Workflows.Workflows;
@@ -4155,6 +4157,7 @@ const layerWsRpc = (
           [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
           [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
             scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
+          [WS_METHODS.serverSubscribeNatsStatus]: (_input) => natsBridge.status,
           [WS_METHODS.scheduledTasksSubscribeClock]: (_input) => scheduledTasks.subscribeClock(),
           [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
           [WS_METHODS.scheduledTasksSetEnabled]: (input) =>

@@ -194,6 +194,8 @@ function keepUnchangedFile(
     next._tag !== "Success" ||
     next.value.fileRevision === undefined ||
     next.value.fileRevision !== shown.value.fileRevision ||
+    // A switch to or from a NATS route changes what kind of URL loads.
+    next.value.relativeUrl.startsWith("/") !== shown.value.relativeUrl.startsWith("/") ||
     shown.value.expiresAt - now <= KEEP_URL_MIN_LIFE_MS
   ) {
     return next;
@@ -425,4 +427,5 @@ export function createProjectFaviconUrlAtomFamily<R, E>(input: {
 
 export { resolveAssetUrl } from "./assetUrlMinter.ts";
 export * as AssetUrlMinter from "./assetUrlMinter.ts";
+export { AssetFiles, type AssetFileStore } from "./assetFiles.ts";
 export * as ProjectFaviconUrls from "./projectFaviconUrls.ts";

@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts/server";
 import { SERVER_SETTINGS_DEFAULTS_DIGEST } from "@t3tools/contracts/settings";
 import { KEYBINDINGS_DEFAULTS_DIGEST } from "@t3tools/shared/keybindings";
+import { withNatsWebSocket } from "@t3tools/shared/natsClient";
 import {
   DEFAULT_SOCKET_ACK_WINDOW,
   joinSocketFrameParts,
@@ -452,7 +453,7 @@ function socketFailureLocation(via: "relay" | "direct") {
 export const make = Effect.fn("RpcSessionFactory.make")(function* (
   options: RpcSessionOptions = {},
 ) {
-  const webSocketConstructor = yield* Socket.WebSocketConstructor;
+  const webSocketConstructor = withNatsWebSocket(yield* Socket.WebSocketConstructor);
   const cacheStore = yield* Effect.serviceOption(Persistence.EnvironmentCacheStore);
   const keybindingsOverridesOnly =
     options.omitKeybindings !== true && options.keybindingsOverridesOnly === true;

@@ -1,5 +1,7 @@
 import { mSource, getMessages, msg, type Msg } from "gt-react";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { sendNatsUpload } from "@t3tools/shared/natsClient";
+import { isNatsRouteUrl } from "@t3tools/shared/natsRoute";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
@@ -142,6 +144,41 @@ function deletePendingUpload(environmentId: EnvironmentId, attachmentId: string)
   });
 }
 
+/** `XMLHttpRequest` cannot reach a NATS route. */
+async function uploadBytesOverNats(input: Parameters<typeof uploadBytes>[0]): Promise<void> {
+  const stalled = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const armStallTimer = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => stalled.abort(), UPLOAD_STALL_TIMEOUT_MS);
+  };
+  let response: Response;
+  try {
+    const body = new Uint8Array(await input.file.arrayBuffer());
+    armStallTimer();
+    response = await sendNatsUpload(input.url, {
+      headers: { "Content-Type": input.mimeType },
+      body,
+      signal: AbortSignal.any([input.signal, stalled.signal]),
+      onProgress: (progress) => {
+        armStallTimer();
+        input.onProgress(progress);
+      },
+    });
+  } catch {
+    if (input.signal.aborted) throw translatableError(msg("Upload cancelled"));
+    input.onTransportFailure();
+    if (stalled.signal.aborted) throw translatableError(msg("Upload timed out"));
+    throw translatableError(msg("Upload failed"));
+  } finally {
+    clearTimeout(timer);
+  }
+  void response.body?.cancel().catch(() => undefined);
+  if (!response.ok) {
+    throw translatableError(msg`Upload rejected (${{ status: response.status }})`);
+  }
+}
+
 function uploadBytes(input: {
   readonly url: string;
   readonly file: File;
@@ -150,6 +187,7 @@ function uploadBytes(input: {
   readonly onProgress: (progress: number) => void;
   readonly onTransportFailure: () => void;
 }): Promise<void> {
+  if (isNatsRouteUrl(input.url)) return uploadBytesOverNats(input);
   const xhr = new XMLHttpRequest();
   return new Promise<void>((resolve, reject) => {
     xhr.open("POST", input.url, true);

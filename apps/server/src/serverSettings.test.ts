@@ -1785,7 +1785,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   it.effect("knows every strictly decoded field that can hold a secret reference", () =>
     Effect.sync(() => {
       // Shipped clients decode these as strings. Each must be covered by the older-client case above.
+      // The NATS fields are the exception: no shipped client ever decoded them as strings.
       assert.deepEqual(strictSecretReferencePaths(ServerSettings.ast), [
+        "nats.host.secret",
+        "nats.device.secret",
         "cloudSpeechCredentials.openai",
         "cloudSpeechCredentials.xai",
         "cloudSpeechCredentials.openrouter",

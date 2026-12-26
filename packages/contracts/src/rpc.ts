@@ -1,3 +1,4 @@
+import { NatsStatus, NatsStatusInput } from "./nats.ts";
 import {
   InboxOutboxAction,
   InboxPatchInput,
@@ -764,6 +765,7 @@ export const WS_METHODS = {
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksSubscribeClock: "scheduledTasks.subscribeClock",
+  serverSubscribeNatsStatus: "server.subscribeNatsStatus",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
@@ -2896,6 +2898,13 @@ const WsScheduledTasksSubscribeClockRpc = Rpc.make(WS_METHODS.scheduledTasksSubs
   stream: true,
 });
 
+const WsServerSubscribeNatsStatusRpc = Rpc.make(WS_METHODS.serverSubscribeNatsStatus, {
+  payload: NatsStatusInput,
+  success: NatsStatus,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsScheduledTasksUpsertRpc = Rpc.make(WS_METHODS.scheduledTasksUpsert, {
   payload: ScheduledTaskUpsertInput,
   success: ScheduledTaskMutationResult,
@@ -3123,6 +3132,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
   WsScheduledTasksSubscribeClockRpc,
+  WsServerSubscribeNatsStatusRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,

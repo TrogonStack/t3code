@@ -295,6 +295,7 @@ import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
 import * as ProjectHttp from "./project/http.ts";
+import * as NatsBridge from "./nats/NatsBridge.ts";
 import * as NetService from "@t3tools/shared/Net";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { manageTailscaleServe } from "@t3tools/tailscale";
@@ -1050,6 +1051,14 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
     ),
   ),
   Layer.provideMerge(ServerLifecycleEvents.layer),
+  Layer.provideMerge(
+    NatsBridge.layer.pipe(
+      Layer.provide(layerServerEnvironment),
+      Layer.provide(SecretResolver.layer),
+      Layer.provide(layerServerSettings),
+      Layer.provide(ManagedPolicy.layer),
+    ),
+  ),
   // GitVcsDriver.layer is memoized and some of its build sites live outside this file, so the
   // fetch interval goes in context here, before the first build captures it.
   Layer.provideMerge(VcsAutomaticFetchInterval.layer.pipe(Layer.provide(layerServerSettings))),
@@ -1295,6 +1304,12 @@ export const layerApplication = Layer.unwrap(
           }),
         ).pipe(Layer.provide(NetService.layer))
       : Layer.empty;
+    const layerNatsBridge = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const bridge = yield* NatsBridge.NatsBridge;
+        yield* ServerActivation.forkParked(bridge.run);
+      }),
+    );
     const layerCloudDesiredLinkReconcile = Layer.effectDiscard(
       Effect.gen(function* () {
         const cloudLink = yield* CloudLink.CloudLink;
@@ -1548,6 +1563,7 @@ export const layerApplication = Layer.unwrap(
       layerDesktopReadySignal,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
       layerCloudDesiredLinkReconcile,
+      layerNatsBridge,
       HeapSnapshot.layer,
     );
 

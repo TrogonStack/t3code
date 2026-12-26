@@ -3,6 +3,7 @@ import { detailFromError, translatableDetail } from "../errors/translatable.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
+import { registerNatsRoute } from "@t3tools/shared/natsClient";
 import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -57,6 +58,7 @@ import {
   routeEntry,
   signsInThroughConnect,
   sshTargetKey,
+  connectionRouteKind,
 } from "./routes.ts";
 
 export interface PairingConnectionInput {
@@ -149,6 +151,8 @@ const preparePairingRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.preparePairingRegistration",
 )(function* (input: PairingConnectionInput) {
   const target = yield* resolvePairingTarget(input);
+  const { nats } = target;
+  if (nats !== undefined) yield* Effect.sync(() => registerNatsRoute(nats));
   const presentation = yield* ClientCapabilities.ClientPresentation;
   const descriptor = yield* fetchRemoteEnvironmentDescriptor({
     httpBaseUrl: target.httpBaseUrl,
@@ -173,6 +177,7 @@ const preparePairingRegistration = Effect.fn(
       label: descriptor.label,
       httpBaseUrl: target.httpBaseUrl,
       wsBaseUrl: target.wsBaseUrl,
+      ...(nats === undefined ? {} : { nats }),
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
@@ -401,7 +406,9 @@ const updateBearerConnection = Effect.fn(
     saved === undefined
       ? undefined
       : connectionRoutes(saved).find(
-          (candidate) => candidate.target._tag === "BearerConnectionTarget",
+          (candidate) =>
+            candidate.target._tag === "BearerConnectionTarget" &&
+            connectionRouteKind(candidate) !== "nats",
         );
   const entry = saved === undefined || route === undefined ? saved : routeEntry(saved, route);
   const credential =
@@ -429,7 +436,8 @@ export const prepareBearerConnectionUpdate = Effect.fn(
     entry === null ||
     entry.target._tag !== "BearerConnectionTarget" ||
     Option.isNone(entry.profile) ||
-    !isBearerProfile(entry.profile.value)
+    !isBearerProfile(entry.profile.value) ||
+    entry.profile.value.nats !== undefined
   ) {
     return yield* new ConnectionBlockedError({
       reason: "configuration",

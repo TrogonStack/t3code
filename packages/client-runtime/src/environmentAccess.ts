@@ -26,6 +26,7 @@ import type { ServerDirectEndpoint } from "@t3tools/contracts/server";
 import { createAdvertisedEndpoint } from "@t3tools/shared/advertisedEndpoint";
 import { isLocalLoopbackHost, isWildcardHost } from "@t3tools/shared/hostClassification";
 import { setPairingTokenOnUrl } from "@t3tools/shared/remote";
+import { isNatsRouteHost } from "@t3tools/shared/natsRoute";
 import { parseUrl } from "@t3tools/shared/url";
 import { sessionPermissionsUnavailableMessage } from "@t3tools/shared/authScopeOptions";
 import * as DateTime from "effect/DateTime";
@@ -638,6 +639,8 @@ export function connectedPairingEndpoints(
   for (const { httpBaseUrl, relay } of candidates) {
     const url = parseUrl(httpBaseUrl);
     if (url === null || endpoints.has(url.origin) || !namesThisMachineElsewhere(url)) continue;
+    // A link made from it would lack the broker credentials another device needs.
+    if (isNatsRouteHost(url.hostname)) continue;
     const kind = relay ? "public" : directAddressKind(url.hostname, tailnetOrigins.has(url.origin));
     endpoints.set(
       url.origin,

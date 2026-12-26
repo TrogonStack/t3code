@@ -55,6 +55,25 @@ A host can have multiple routes (LAN, Tailscale, VPN, public URL, SSH, T3 Connec
 
 Routes T3 Code finds for a machine you added through T3 Connect still sign in through T3 Connect, so they stop working within an hour if T3 Connect is unreachable. To make one independent, choose **Pair directly** on that route while you are connected through T3 Connect. The button appears only when the machine runs a T3 Code version that supports it; update the machine if you don't see it. The host then lists this device under **Sharing & access** like any paired device, and you can revoke it there. Signing out of T3 Connect, or switching accounts, removes these routes from the device.
 
+### NATS
+
+If you run a NATS broker, devices can reach a host through it. The host only connects out to the broker, so it needs no open port.
+
+1. Turn on [WebSocket](https://docs.nats.io/running-a-nats-service/configuration/websocket) with TLS on the broker. Devices connect that way.
+2. In **Settings → Sharing & access → NATS**, enter how the host signs in and how devices sign in, then turn it on. Secrets can come from a [secret provider](./secrets.md).
+3. Create a pairing link there, or run `t3 pair --nats` on the host.
+
+On a headless host you can use environment variables instead. They replace the saved settings. Set `T3CODE_NATS_URL`, such as `tls://broker.example.com:4222`, and one of `T3CODE_NATS_CREDS_FILE`, `T3CODE_NATS_NKEY_SEED`, `T3CODE_NATS_TOKEN`, or `T3CODE_NATS_USER` with `T3CODE_NATS_PASSWORD`. Set the same for devices with names starting with `T3CODE_NATS_CLIENT_`.
+
+The pairing link holds the device's NATS credentials, and they keep working after the pairing token expires, so share it like a password. Give devices their own NATS user, limited to these subjects:
+
+| User   | Publish                                              | Subscribe                                            |
+| ------ | ---------------------------------------------------- | ---------------------------------------------------- |
+| Host   | `t3code.env.v1.<id>.down.*`, `_INBOX.>`              | `t3code.env.v1.<id>.open`, `t3code.env.v1.<id>.up.*` |
+| Device | `t3code.env.v1.<id>.open`, `t3code.env.v1.<id>.up.*` | `t3code.env.v1.<id>.down.*`, `_INBOX.>`              |
+
+`<id>` is the host's environment ID. The broker, and any user allowed to subscribe to these subjects, can read the traffic. Use a broker and account you trust.
+
 ### Tailscale HTTPS
 
 Join both devices to a tailnet with [MagicDNS and HTTPS certificates](https://tailscale.com/docs/how-to/set-up-https-certificates) enabled (on Linux, grant [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission)).

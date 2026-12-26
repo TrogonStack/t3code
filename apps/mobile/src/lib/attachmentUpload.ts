@@ -16,6 +16,8 @@ import {
   type UploadChatImageAttachment,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
 } from "@t3tools/contracts/chatAttachment";
+import { sendNatsUpload } from "@t3tools/shared/natsClient";
+import { isNatsRouteUrl } from "@t3tools/shared/natsRoute";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -247,20 +249,32 @@ async function uploadFileBytes(
       }, UPLOAD_STALL_CHECK_MS);
     };
     armStallCheck();
-    let result: Awaited<ReturnType<typeof file.upload>>;
+    let result: { readonly status: number };
     try {
-      result = await file.upload(url, {
-        httpMethod: "POST",
-        uploadType: UploadType.BINARY_CONTENT,
-        headers: { "Content-Type": composerAttachmentWireMimeType(attachment) },
-        signal,
-        // Native events carry Int64 counts, which expo-modules-jsi delivers as BigInt despite the `number` type.
-        onProgress: ({ bytesSent, totalBytes }) => {
-          armStallCheck();
-          const total = Number(totalBytes);
-          if (total > 0) onProgress?.(Number(bytesSent) / total);
-        },
-      });
+      const headers = { "Content-Type": composerAttachmentWireMimeType(attachment) };
+      // The native uploader cannot reach a NATS route.
+      result = isNatsRouteUrl(url)
+        ? await sendNatsUpload(url, {
+            headers,
+            body: await file.bytes(),
+            signal,
+            onProgress: (progress) => {
+              armStallCheck();
+              onProgress?.(progress);
+            },
+          })
+        : await file.upload(url, {
+            httpMethod: "POST",
+            uploadType: UploadType.BINARY_CONTENT,
+            headers,
+            signal,
+            // Native events carry Int64 counts, which expo-modules-jsi delivers as BigInt despite the `number` type.
+            onProgress: ({ bytesSent, totalBytes }) => {
+              armStallCheck();
+              const total = Number(totalBytes);
+              if (total > 0) onProgress?.(Number(bytesSent) / total);
+            },
+          });
     } catch (cause) {
       if (signal.aborted || !file.exists) throw cause;
       // A file that exists but cannot be read fails the same way on every attempt.

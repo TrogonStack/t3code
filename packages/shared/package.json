@@ -18,6 +18,9 @@
     "./rtf": "./src/rtf.ts",
     "./rtfFormField": "./src/rtfFormField.ts",
     "./socketFrameParts": "./src/socketFrameParts.ts",
+    "./natsTunnel": "./src/natsTunnel.ts",
+    "./natsClient": "./src/natsClient.ts",
+    "./natsRoute": "./src/natsRoute.ts",
     "./composerPullRequestMatches": "./src/composerPullRequestMatches.ts",
     "./themePalettes": "./src/themePalettes.ts",
     "./themeColors": "./src/themeColors.ts",
@@ -224,6 +227,7 @@
     "./sourceUpdate": "./src/sourceUpdate.ts"
   },
   "dependencies": {
+    "@nats-io/nats-core": "3.5.0",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@t3tools/contracts": "workspace:*",

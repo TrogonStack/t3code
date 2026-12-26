@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts/environment";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerSelfUpdateInput, ServerSelfUpdateResult } from "@t3tools/contracts/server";
+import { withNatsWebSocket } from "@t3tools/shared/natsClient";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -85,7 +86,7 @@ export const updateOutdatedHost = Effect.fn("clientRuntime.connection.updateOutd
     onStage: (stage: OutdatedHostUpdateStage) => Effect.Effect<void>,
   ) {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-    const webSocketConstructor = yield* Socket.WebSocketConstructor;
+    const webSocketConstructor = withNatsWebSocket(yield* Socket.WebSocketConstructor);
     const httpClient = yield* HttpClient.HttpClient;
     const { entry, prepared, descriptor } = yield* reachOutdatedHost(environmentId);
     // Discovery still holds the old relay descriptor and would re-block the

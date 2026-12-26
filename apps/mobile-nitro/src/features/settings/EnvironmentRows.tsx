@@ -320,7 +320,10 @@ export function ConnectionEnvironmentRow(props: {
   const entry = presentation.entry;
   const environmentId = entry.target.environmentId;
   const label = entry.target.label;
-  const displayUrl = connectionCatalogDisplayUrl(entry) ?? "";
+  // A NATS route's own URL only names it: show the broker, with nothing to edit.
+  const profile = Option.getOrNull(entry.profile);
+  const broker = profile?._tag === "BearerConnectionProfile" ? profile.nats?.server : undefined;
+  const displayUrl = broker ?? connectionCatalogDisplayUrl(entry) ?? "";
   const relay = hasRelayRoute(entry);
   const [urlInput, setUrlInput] = useState(displayUrl);
   const status = useConnectionStatus(presentation);
@@ -472,7 +475,7 @@ export function ConnectionEnvironmentRow(props: {
                 msg`Managed by ${{ product: "T3 Connect" }}. Tunnel details update automatically.`,
               )}
             </Text>
-          ) : (
+          ) : broker !== undefined ? null : (
             <FormField
               label="URL"
               placeholder="192.168.1.100:8080"
@@ -481,7 +484,7 @@ export function ConnectionEnvironmentRow(props: {
             />
           )}
           <View layout={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
-            {relay ? null : (
+            {relay || broker !== undefined ? null : (
               <Pressable
                 onPress={() => void save()}
                 layout={{

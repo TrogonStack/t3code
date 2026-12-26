@@ -24,6 +24,7 @@ import {
   connectionRouteKind,
   connectionRoutes,
   routeEntry,
+  registerNatsRoutes,
   routeHttpBaseUrl,
   routeKeepsItsHost,
   sendsTokenInClear,
@@ -454,6 +455,7 @@ export const make = Effect.gen(function* () {
     options?: ConnectionConnectOptions,
   ) {
     const target = entry.target;
+    yield* Effect.sync(() => registerNatsRoutes(entry));
     yield* Effect.annotateCurrentSpan({
       "connection.environment.id": target.environmentId,
       "connection.target.kind": target._tag,

@@ -1,8 +1,10 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage, translatableError } from "@t3tools/client-runtime/errors";
 import { createDeviceEnvironmentAtoms } from "@t3tools/client-runtime/state/device";
 import { resolveDeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isNatsRouteUrl } from "@t3tools/shared/natsRoute";
+import { msg } from "gt-i18n";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -59,9 +61,17 @@ const deviceHubAccessAtom = Atom.family((environmentId: EnvironmentId) =>
         const prepared = Option.getOrNull(
           get(environmentSession.preparedConnectionValueAtom(environmentId)),
         );
-        return prepared === null
-          ? Effect.never
-          : resolveDeviceHubAccess({ prepared, hubBasePath: "/api/device-hub" });
+        if (prepared === null) return Effect.never;
+        // The stream plays in a web view, which a NATS route does not reach.
+        const reachable = isNatsRouteUrl(prepared.httpBaseUrl)
+          ? Effect.fail(
+              translatableError(msg("The device stream is not available over a NATS connection.")),
+            )
+          : Effect.void;
+        return Effect.andThen(
+          reachable,
+          resolveDeviceHubAccess({ prepared, hubBasePath: "/api/device-hub" }),
+        );
       })
       .pipe(Atom.withLabel(`nitro-device-hub-access:${environmentId}`)),
   ),

@@ -6,6 +6,7 @@ import {
   translatableMessage,
   translatableError,
 } from "@t3tools/client-runtime/errors";
+import { withNatsFetch } from "@t3tools/shared/natsClient";
 import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -73,7 +74,8 @@ async function readAttachmentText(
     if (!refreshed) throw translatableError(msg("Reconnect to this environment and try again."));
     target = refreshed;
   }
-  const response = await fetch(target, {
+  // expo/fetch is not the global one, so a NATS route needs naming here.
+  const response = await withNatsFetch(fetch)(target, {
     signal,
     headers: {
       ...(key.sizeBytes > 0 ? { Range: `bytes=0-${FILE_TEXT_PREVIEW_MAX_BYTES}` } : {}),

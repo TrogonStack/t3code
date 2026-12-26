@@ -103,3 +103,5 @@ Each entry uses these sections:
   active, [#277](https://github.com/TrogonStack/t3code/pull/277)
 - **0066** [Scheduled tasks stay on time across restarts](./0066-scheduled-tasks-stay-on-time-across-restarts.md)
   active, [#334](https://github.com/TrogonStack/t3code/pull/334)
+- **0067** [Connect to an environment over NATS](./0067-connect-over-nats.md)
+  active

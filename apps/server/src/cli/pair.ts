@@ -4,11 +4,15 @@ import {
   ExecutionEnvironmentDescriptor,
   ORCHESTRATION_PROTOCOL_VERSION,
 } from "@t3tools/contracts/environment";
+import * as SecretResolverService from "@t3tools/secret-provider-core/server/SecretResolver";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
-import { buildPairingAppLink } from "@t3tools/shared/remote";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
+import { closeNatsConnections, registerNatsRoute, withNatsFetch } from "@t3tools/shared/natsClient";
+import { natsPairingCode, natsRouteBaseUrl, type NatsRoute } from "@t3tools/shared/natsRoute";
+import { buildPairingAppLink, setPairingTokenOnUrl } from "@t3tools/shared/remote";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import {
   buildTailscaleHttpsBaseUrl,
@@ -30,12 +34,18 @@ import * as CliError from "effect/cli/CliError";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import * as NatsConfig from "../nats/NatsConfig.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SecretResolver from "../secrets/SecretResolver.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { resolveBaseDir } from "../os-jank.ts";
@@ -205,6 +215,39 @@ export class ServePortOccupiedError extends Schema.TaggedError<ServePortOccupied
     return this.message;
   }
 }
+
+export class NatsRouteUnreachableError extends Schema.TaggedError<NatsRouteUnreachableError>()(
+  "NatsRouteUnreachableError",
+  { server: Schema.String },
+) {
+  override get message(): string {
+    return `The running T3 Code server did not answer through ${this.server}. Check that NATS is on in Settings or that the server runs with T3CODE_NATS_URL, and check that the device's NATS user may use this environment's subjects.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
+
+export class ConflictingPairRoutesError extends Schema.TaggedError<ConflictingPairRoutesError>()(
+  "ConflictingPairRoutesError",
+  {},
+) {
+  override get message(): string {
+    return "Use either --nats or --tailscale, not both.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
+
+/** The hosted app opens this one: a NATS route has no web page of its own to open. */
+const buildHostedPairingUrl = (host: string, credential: string): string => {
+  const url = new URL("/pair", DEFAULT_HOSTED_APP_URL);
+  url.searchParams.set("host", host);
+  return setPairingTokenOnUrl(url, credential).toString();
+};
 
 const resolveDirectPairingBaseUrl = (
   state: PersistedServerRuntimeState,
@@ -542,6 +585,57 @@ const mintPairingLink = Effect.fn("pair.mintPairingLink")(function* (input: {
   );
 });
 
+const savedNatsRoute = Effect.fn("pair.savedNatsRoute")(function* (environmentId: string) {
+  const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
+  return yield* NatsConfig.savedDevice(
+    yield* SecretResolverService.SecretResolver,
+    settings.nats,
+    environmentId,
+  );
+});
+
+const resolveNatsPairing = Effect.fn("pair.resolveNatsPairing")(function* (input: {
+  readonly target: DiscoveredPairTarget;
+  readonly url: Option.Option<string>;
+  readonly credsFile: Option.Option<string>;
+  readonly config: ServerConfig.ServerConfig["Service"];
+}) {
+  const { environmentId } = input.target.descriptor;
+  const given = yield* NatsConfig.hasClientSetup(input);
+  const route = given
+    ? yield* NatsConfig.resolveClientRoute({ environmentId, ...input })
+    : yield* savedNatsRoute(environmentId).pipe(
+        Effect.provide(
+          SecretResolver.layer.pipe(
+            Layer.provideMerge(ServerSettings.layer),
+            Layer.provide(
+              Layer.mergeAll(
+                ServerSecretStore.layer,
+                SqlitePersistence.layerCliConfig,
+                ManagedPolicy.layer,
+              ),
+            ),
+            Layer.provide(ServerConfig.layer(input.config)),
+            Layer.provide(Layer.succeed(References.MinimumLogLevel, input.config.logLevel)),
+          ),
+        ),
+      );
+  const baseUrl = natsRouteBaseUrl(route);
+  registerNatsRoute(route);
+  const probed = yield* probeEnvironmentDescriptor(baseUrl).pipe(
+    Effect.provide(FetchHttpClient.layer),
+    Effect.provideService(FetchHttpClient.Fetch, withNatsFetch(globalThis.fetch)),
+    Effect.ensuring(Effect.promise(() => closeNatsConnections())),
+  );
+  if (
+    probed._tag !== "descriptor" ||
+    probed.descriptor.environmentId !== input.target.descriptor.environmentId
+  ) {
+    return yield* new NatsRouteUnreachableError({ server: route.server });
+  }
+  return { route, baseUrl };
+});
+
 const ttlFlag = Flag.String("ttl").pipe(
   Flag.withSchema(DurationFromString),
   Flag.withDescription(
@@ -568,6 +662,27 @@ const tailscaleServePortFlag = Flag.Int("tailscale-serve-port").pipe(
   Flag.withDefault(DEFAULT_TAILSCALE_SERVE_PORT),
 );
 
+const natsFlag = Flag.Boolean("nats").pipe(
+  Flag.withDescription(
+    "Pair through the NATS broker this server is connected to. Uses the saved NATS settings unless a NATS flag or T3CODE_NATS_CLIENT_* variable is set.",
+  ),
+  Flag.withDefault(false),
+);
+
+const natsUrlFlag = Flag.String("nats-url").pipe(
+  Flag.withDescription(
+    "The broker's WebSocket URL for the paired device. Defaults to T3CODE_NATS_CLIENT_URL.",
+  ),
+  Flag.optional,
+);
+
+const natsCredsFlag = Flag.String("nats-creds").pipe(
+  Flag.withDescription(
+    "A NATS .creds file for the paired device. The pairing link carries its contents.",
+  ),
+  Flag.optional,
+);
+
 export const pairCommand = Command.make("pair", {
   baseDir: baseDirFlag,
   scopes: authScopesFlag(AuthStandardClientScopes),
@@ -575,6 +690,9 @@ export const pairCommand = Command.make("pair", {
   label: labelFlag,
   tailscale: tailscaleFlag,
   tailscaleServePort: tailscaleServePortFlag,
+  nats: natsFlag,
+  natsUrl: natsUrlFlag,
+  natsCreds: natsCredsFlag,
 }).pipe(
   Command.withDescription(
     "Mint a pairing token for a running T3 Code server and print it as a QR code.",
@@ -603,9 +721,26 @@ export const pairCommand = Command.make("pair", {
         });
       }
 
+      const config = yield* makePairServerConfig({ target, logLevel });
       const notes: Array<string> = [];
       let pairingBaseUrl: string;
-      if (flags.tailscale) {
+      let natsRoute: NatsRoute | undefined;
+      if (flags.nats) {
+        if (flags.tailscale) return yield* new ConflictingPairRoutesError();
+        const resolved = yield* resolveNatsPairing({
+          target,
+          url: flags.natsUrl,
+          credsFile: flags.natsCreds,
+          config,
+        });
+        natsRoute = resolved.route;
+        pairingBaseUrl = resolved.baseUrl;
+        if (natsRoute.auth.type !== "none") {
+          notes.push(
+            "This link also holds the NATS credentials it was made with, and they keep working after the pairing token expires. Share it like a password.",
+          );
+        }
+      } else if (flags.tailscale) {
         // Serve stays on after this command exits, so refuse before turning it on.
         const policy = yield* ManagedPolicy.ManagedPolicy.pipe(Effect.provide(ManagedPolicy.layer));
         if (!ManagedLimits.allowsRemoteClients(policy)) {
@@ -642,21 +777,25 @@ export const pairCommand = Command.make("pair", {
         }
       }
 
-      const config = yield* makePairServerConfig({ target, logLevel });
       const issued = yield* mintPairingLink({
         config,
         scopes: flags.scopes,
         ttl: flags.ttl,
         label: flags.label,
       });
-      const pairingUrl = buildPairingUrl(pairingBaseUrl, issued.credential);
+      const credential =
+        natsRoute === undefined ? issued.credential : natsPairingCode(issued.credential, natsRoute);
+      const pairingUrl =
+        natsRoute === undefined
+          ? buildPairingUrl(pairingBaseUrl, credential)
+          : buildHostedPairingUrl(pairingBaseUrl, credential);
 
       yield* Console.log(
         formatPairOutput({
           serverLabel: target.descriptor.label,
           origin: target.state.origin,
           pairingUrl,
-          token: issued.credential,
+          token: credential,
           expiresAt: issued.expiresAt,
           notes,
         }),

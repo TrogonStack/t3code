@@ -6,6 +6,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { hasSavedBearerRoute, hostFreezeNotice } from "@t3tools/client-runtime/connection";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { isNatsRouteUrl } from "@t3tools/shared/natsRoute";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { useAtomValue } from "@effect/atom-react";
 import * as Cause from "effect/Cause";
@@ -72,6 +73,9 @@ export function ConnectionEnvironmentRow(props: {
     setLocalUrl(nextUrl);
     props.onDraftUrlChange?.(props.environment.environmentId, nextUrl);
   };
+  // Its address only names the broker route, so there is nothing to read or edit.
+  const viaNats = isNatsRouteUrl(props.environment.displayUrl);
+  const editableUrl = !props.environment.isRelayManaged && !viaNats;
   const serverConfig = useAtomValue(
     serverEnvironment.configValueAtom(props.environment.environmentId),
   );
@@ -147,7 +151,7 @@ export function ConnectionEnvironmentRow(props: {
           </View>
           {!props.environment.isRelayManaged && props.environment.displayUrl.trim() ? (
             <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-              {props.environment.displayUrl}
+              {viaNats ? "NATS" : props.environment.displayUrl}
             </Text>
           ) : null}
           {diagnosis ? (
@@ -259,6 +263,10 @@ export function ConnectionEnvironmentRow(props: {
             <Text className="text-sm text-foreground-muted">
               {gt`Managed by ${{ product: "T3 Connect" }}. Tunnel details update automatically.`}
             </Text>
+          ) : viaNats ? (
+            <Text className="text-sm text-foreground-muted">
+              {gt`Connects through a NATS broker. Pair again to change how it connects.`}
+            </Text>
           ) : (
             <ConnectionFormField
               label="URL"
@@ -273,7 +281,7 @@ export function ConnectionEnvironmentRow(props: {
 
           {Platform.OS === "android" ? (
             <View className="flex-row items-center justify-end gap-2">
-              {props.environment.isRelayManaged ? null : (
+              {editableUrl ? (
                 <View className="flex-1">
                   <Button
                     label={gt`Save`}
@@ -284,7 +292,7 @@ export function ConnectionEnvironmentRow(props: {
                     }}
                   />
                 </View>
-              )}
+              ) : null}
               <IconButton
                 accessibilityLabel={gt`Reconnect environment`}
                 icon="arrow.clockwise"
@@ -301,7 +309,7 @@ export function ConnectionEnvironmentRow(props: {
             </View>
           ) : (
             <View className="flex-row justify-end gap-2">
-              {props.environment.isRelayManaged ? null : (
+              {editableUrl ? (
                 <Pressable
                   className="min-h-[42px] flex-1 flex-row items-center justify-center gap-1.5 rounded-[14px] bg-primary px-3.5 py-2.5 active:opacity-70"
                   onPress={handleSave}
@@ -316,7 +324,7 @@ export function ConnectionEnvironmentRow(props: {
                     {gt`Save`.toUpperCase()}
                   </Text>
                 </Pressable>
-              )}
+              ) : null}
 
               <Pressable
                 accessibilityRole="button"

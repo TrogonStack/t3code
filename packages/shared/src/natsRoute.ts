@@ -1,0 +1,135 @@
+import {
+  credsAuthenticator,
+  nkeyAuthenticator,
+  tokenAuthenticator,
+  usernamePasswordAuthenticator,
+  type Authenticator,
+} from "@nats-io/nats-core";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import { parseUrl } from "./url.ts";
+
+/** Never resolves (RFC 6761), so a request that misses the tunnel fails instead of leaving it. */
+export const NATS_ROUTE_HOST_SUFFIX = ".nats.invalid";
+
+export const NatsAuth = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("none") }),
+  Schema.Struct({ type: Schema.Literal("token"), token: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("password"),
+    user: Schema.String,
+    password: Schema.String,
+  }),
+  Schema.Struct({ type: Schema.Literal("nkey"), seed: Schema.String }),
+  Schema.Struct({ type: Schema.Literal("creds"), creds: Schema.String }),
+]);
+export type NatsAuth = typeof NatsAuth.Type;
+
+/** How a client reaches one environment through a NATS broker. Holds broker credentials. */
+export const NatsRoute = Schema.Struct({
+  server: Schema.String,
+  environmentId: Schema.String,
+  auth: NatsAuth,
+});
+export type NatsRoute = typeof NatsRoute.Type;
+
+const decodeRoute = Schema.decodeUnknownOption(Schema.fromJsonString(NatsRoute));
+
+const isLoopbackName = (hostname: string) =>
+  hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+
+/** Credentials are kept out of the URL, and plaintext is refused for any host but this one. */
+export const isNatsServerUrl = (value: string, protocols: ReadonlyArray<string>): boolean => {
+  const url = parseUrl(value);
+  return (
+    url !== null &&
+    protocols.includes(url.protocol) &&
+    url.hostname !== "" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.search === "" &&
+    url.hash === "" &&
+    (url.protocol === "wss:" || url.protocol === "tls:" || isLoopbackName(url.hostname))
+  );
+};
+
+export const NATS_CLIENT_PROTOCOLS = ["wss:", "ws:"];
+export const NATS_SERVER_PROTOCOLS = ["wss:", "ws:", "tls:", "nats:"];
+
+export const natsAuthenticator = (auth: NatsAuth): Authenticator | undefined => {
+  const bytes = (value: string) => new TextEncoder().encode(value);
+  switch (auth.type) {
+    case "none":
+      return undefined;
+    case "token":
+      return tokenAuthenticator(auth.token);
+    case "password":
+      return usernamePasswordAuthenticator(auth.user, auth.password);
+    case "nkey":
+      return nkeyAuthenticator(bytes(auth.seed.trim()));
+    case "creds":
+      // The parser needs a newline after the last delimiter, which secret stores may trim.
+      return credsAuthenticator(bytes(`${auth.creds.replaceAll("\r\n", "\n").trimEnd()}\n`));
+  }
+};
+
+// FNV-1a. Only keeps two brokers of one environment apart; it carries no trust.
+const shortHash = (value: string): string => {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < value.length; index += 1) {
+    hash = Math.imul(hash ^ value.charCodeAt(index), 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+};
+
+/** The address requests over this route are written with. It names the route, not a network host. */
+export const natsRouteHost = (route: NatsRoute): string =>
+  `${shortHash(`${route.server} ${route.environmentId}`)}${NATS_ROUTE_HOST_SUFFIX}`;
+
+export const natsRouteBaseUrl = (route: NatsRoute): string => `https://${natsRouteHost(route)}/`;
+
+export const isNatsRouteHost = (hostname: string): boolean =>
+  hostname.endsWith(NATS_ROUTE_HOST_SUFFIX);
+
+export const isNatsRouteUrl = (value: string): boolean => {
+  const url = parseUrl(value);
+  return url !== null && isNatsRouteHost(url.hostname);
+};
+
+const toBase64Url = (value: string): string => {
+  let binary = "";
+  for (const byte of new TextEncoder().encode(value)) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+};
+
+const fromBase64Url = (value: string): string | null => {
+  try {
+    const binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
+    return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+  } catch {
+    return null;
+  }
+};
+
+const PAIRING_CODE_SEPARATOR = "~";
+
+/**
+ * Carries the route inside the pairing code. Links keep the code in the URL fragment, so the
+ * broker credentials never reach the page's origin, and every client passes it through whole.
+ */
+export const natsPairingCode = (code: string, route: NatsRoute): string =>
+  `${code}${PAIRING_CODE_SEPARATOR}${toBase64Url(JSON.stringify(route))}`;
+
+/** Null when the code carries no route this client can use. */
+export const readNatsPairingCode = (
+  value: string,
+): { readonly code: string; readonly route: NatsRoute } | null => {
+  const separator = value.indexOf(PAIRING_CODE_SEPARATOR);
+  if (separator < 1) return null;
+  const json = fromBase64Url(value.slice(separator + 1));
+  const route = json === null ? undefined : Option.getOrUndefined(decodeRoute(json));
+  return route !== undefined && isNatsServerUrl(route.server, NATS_CLIENT_PROTOCOLS)
+    ? { code: value.slice(0, separator), route }
+    : null;
+};
