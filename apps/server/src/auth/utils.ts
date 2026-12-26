@@ -1,3 +1,4 @@
+import { NATS_FORWARDED_FOR } from "@t3tools/shared/natsRoute";
 import type {
   AuthClientMetadata,
   AuthClientMetadataDeviceType,
@@ -178,6 +179,8 @@ const isLoopbackIpAddress = (address: string): boolean =>
 
 // A loopback peer is a local reverse proxy (Tailscale Serve); trust only the entry it appended.
 function resolveClientIpAddress(request: HttpServerRequest.HttpServerRequest): string | undefined {
+  // The peer is this server's own bridge, on whatever address the server listens on.
+  if (request.headers["x-forwarded-for"] === NATS_FORWARDED_FOR) return undefined;
   const peer = readRemoteAddressFromSource(request.source);
   if (!peer || !isLoopbackIpAddress(peer)) {
     return peer;

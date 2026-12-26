@@ -58,6 +58,9 @@ const isNatsServerUrl = (value: string, protocols: ReadonlyArray<string>): boole
   );
 };
 
+/** What the host writes where a proxy names the client, whose address NATS does not tell. */
+export const NATS_FORWARDED_FOR = "nats";
+
 const NATS_CLIENT_PROTOCOLS = ["wss:", "ws:"];
 
 export const natsAuthenticator = (auth: NatsAuth): Authenticator | undefined => {

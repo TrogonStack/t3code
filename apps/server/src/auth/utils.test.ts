@@ -29,6 +29,14 @@ describe("deriveAuthClientMetadata", () => {
       } as never,
     });
     expect(direct.ipAddress).toBe("192.168.1.20");
+
+    const nats = deriveAuthClientMetadata({
+      request: {
+        headers: { "x-forwarded-for": "nats" },
+        source: { remoteAddress: "192.168.1.20" },
+      } as never,
+    });
+    expect(nats.ipAddress).toBeUndefined();
   });
 });
 
@@ -92,6 +100,19 @@ describe("isDirectRouteRequest", () => {
       route: "a reverse proxy on the LAN",
       peer: "192.168.1.20",
       headers: { "x-forwarded-for": "203.0.113.7" },
+      direct: false,
+    },
+    // The host's own bridge connects from whatever address the server listens on.
+    {
+      route: "NATS to a server on loopback",
+      peer: "127.0.0.1",
+      headers: { "x-forwarded-for": "nats" },
+      direct: false,
+    },
+    {
+      route: "NATS to a server on a tailnet address",
+      peer: "100.101.102.103",
+      headers: { "x-forwarded-for": "nats" },
       direct: false,
     },
     { route: "a public peer", peer: "203.0.113.7", headers: {}, direct: false },
