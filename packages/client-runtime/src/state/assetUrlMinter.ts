@@ -1,13 +1,17 @@
 import type { AssetCreateUrlInput } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { isNatsRouteUrl } from "@t3tools/shared/natsRoute";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Semaphore from "effect/Semaphore";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { request } from "../rpc/client.ts";
+import { AssetFiles, makeAssetFileCache } from "./assetFiles.ts";
 
 export const ASSET_URL_MAX_IN_FLIGHT = 6;
 
@@ -42,7 +46,9 @@ export class AssetUrlMinter extends Context.Service<
   }
 >()("@t3tools/client-runtime/state/assetUrlMinter") {}
 
-const make = Effect.sync(() => {
+const make = Effect.gen(function* () {
+  const store = yield* AssetFiles;
+  const localize = store === null ? null : makeAssetFileCache(store);
   const limits = new Map<
     EnvironmentId,
     { readonly semaphore: Semaphore.Semaphore; users: number }
@@ -69,7 +75,15 @@ const make = Effect.sync(() => {
   return AssetUrlMinter.of({
     mint: Effect.fn("AssetUrlMinter.mint")(function* (input: AssetCreateUrlInput) {
       const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-      return yield* withLimit(supervisor.target.environmentId, requestAssetUrl(input));
+      const { environmentId } = supervisor.target;
+      const asset = yield* withLimit(environmentId, requestAssetUrl(input));
+      if (localize === null) return asset;
+      const prepared = yield* SubscriptionRef.get(supervisor.prepared);
+      if (Option.isNone(prepared) || !isNatsRouteUrl(prepared.value.httpBaseUrl)) return asset;
+      return yield* localize(
+        { environmentId, resource: input.resource, httpBaseUrl: prepared.value.httpBaseUrl },
+        asset,
+      );
     }),
   });
 });

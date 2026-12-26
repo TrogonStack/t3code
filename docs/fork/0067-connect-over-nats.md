@@ -1,0 +1,23 @@
+# 0067: Connect to an environment over NATS
+
+- Status: active
+
+## What you can do now
+
+- Reach a host through your own NATS broker from web, desktop and mobile. The host only connects
+  out, so it needs no open port, tailnet or T3 Connect account.
+- Set it up in Settings or with environment variables, using whatever sign-in the broker has.
+- Pair a device with one link, from Settings or `t3 pair --nats`.
+
+## Why
+
+T3 Connect depends on a hosted service and its limits, and Tailscale needs every device on one
+tailnet. People who already run NATS have a broker every machine can reach, with its own accounts and
+permissions.
+
+## Upstream considerations
+
+Fork only: upstream has T3 Connect for this. A NATS route tunnels ordinary HTTP and WebSocket traffic,
+so upstream protocol changes need no port. A sync does have to check two things: new code that opens
+an environment URL or socket without the shared `fetch` and `WebSocket` layers, which a NATS route
+cannot serve, and new request headers the server trusts from a proxy, which the bridge must drop.

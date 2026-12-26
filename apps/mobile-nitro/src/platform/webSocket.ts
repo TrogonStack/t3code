@@ -5,7 +5,7 @@ import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2"
 import { WebSocket as NitroWebSocket } from "nitro-networking";
 import { markStartupPhase, startupTraceIsActive } from "./startupTrace.ts";
 
-import { makeConstructor, type NativeSocket } from "./webSocketConnection.ts";
+import { Connection, makeConstructor, type NativeSocket } from "./webSocketConnection.ts";
 
 function openHeaderSocket(url: string, headers: Readonly<Record<string, string>>): NativeSocket {
   const socket = new T3WebSocket(url, { ...headers });
@@ -29,6 +29,31 @@ function openHeaderSocket(url: string, headers: Readonly<Record<string, string>>
       return { remove: () => socket.setOnClosed(undefined) };
     },
   };
+}
+
+/** The NATS client opens its broker connection with the standard WebSocket, which Nitro UI lacks. */
+class BrokerSocket extends Connection {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  binaryType = "arraybuffer";
+  onopen: ((event: object) => void) | null = null;
+  onmessage: ((event: object) => void) | null = null;
+  onerror: ((event: object) => void) | null = null;
+  onclose: ((event: object) => void) | null = null;
+
+  constructor(url: string) {
+    super(new NitroWebSocket(url));
+    this.addEventListener("open", (event) => this.onopen?.(event));
+    this.addEventListener("message", (event) => this.onmessage?.(event));
+    this.addEventListener("error", (event) => this.onerror?.(event));
+    this.addEventListener("close", (event) => this.onclose?.(event));
+  }
+}
+
+if (typeof globalThis.WebSocket !== "function") {
+  (globalThis as { WebSocket: unknown }).WebSocket = BrokerSocket;
 }
 
 const openSocket = makeConstructor((url, headers) =>

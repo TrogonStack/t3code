@@ -39,6 +39,7 @@ import {
 } from "./TextGeneratorScreens.tsx";
 import { UsageSourceFormScreen, UsageSourceScreen } from "./UsageSourceScreens.tsx";
 import { McpServerScreen, McpServerVariableScreen } from "./McpServerScreen.tsx";
+import { NatsScreen } from "./NatsScreen.tsx";
 import { NavigationTabsScreen } from "./NavigationTabsScreen.tsx";
 import { NotificationsScreen } from "./NotificationsScreen.tsx";
 import { PairingLinkScreen } from "./PairingLinkScreen.tsx";
@@ -171,6 +172,7 @@ export function SettingsTab() {
         component={PairingLinkScreen}
         options={{ title: m(msg("New pairing link")) }}
       />
+      <SettingsStack.Screen name="Nats" component={NatsScreen} options={{ title: "NATS" }} />
       <SettingsStack.Screen
         name="AddEnvironment"
         component={AddEnvironmentScreen}

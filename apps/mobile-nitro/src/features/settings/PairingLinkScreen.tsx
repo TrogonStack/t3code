@@ -210,7 +210,7 @@ function usePairingLinkForm({
     );
     setCreating(false);
     if (result._tag === "Success") {
-      const { id, credential, expiresAt } = result.value;
+      const { id, credential, expiresAt, nats } = result.value;
       setLabel("");
       setPicked(null);
       rememberCreatedPairingLink(
@@ -219,6 +219,7 @@ function usePairingLinkForm({
           id,
           environmentId,
           credential,
+          ...(nats === undefined ? {} : { nats }),
           label: trimmed || undefined,
           scopes: selected,
           expiresAt: DateTime.formatIso(expiresAt),

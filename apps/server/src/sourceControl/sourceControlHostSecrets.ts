@@ -122,6 +122,7 @@ export const invalidateSettingsSecrets = Effect.fn("SettingsSecrets.invalidate")
       | "easDeviceHosts"
       | "simlockDeviceHosts"
       | "cloudSpeechCredentials"
+      | "nats"
     >,
     E
   >,
@@ -135,6 +136,7 @@ export const invalidateSettingsSecrets = Effect.fn("SettingsSecrets.invalidate")
       ),
       ...collectDeviceHostSecretReferences(current),
       ...Object.values(current.cloudSpeechCredentials).filter(isSecretReference),
+      ...[current.nats.host.secret, current.nats.device.secret].filter(isSecretReference),
     ]),
     Effect.orElseSucceed(() => undefined),
   );

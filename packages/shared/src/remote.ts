@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
 
+import {
+  isNatsRouteHost,
+  natsRouteHost,
+  readNatsPairingCode,
+  type NatsRoute,
+} from "./natsRoute.ts";
 import { parseUrl } from "./url.ts";
 
 const PAIRING_TOKEN_PARAM = "token";
@@ -64,12 +70,22 @@ export class RemotePairingCodeMissingError extends Schema.TaggedError<RemotePair
   }
 }
 
+export class RemotePairingNatsRouteInvalidError extends Schema.TaggedError<RemotePairingNatsRouteInvalidError>()(
+  "RemotePairingNatsRouteInvalidError",
+  {},
+) {
+  override get message(): string {
+    return "This NATS pairing link is incomplete. Copy the whole link again.";
+  }
+}
+
 export const RemotePairingTargetError = Schema.Union([
   RemoteBackendUrlMissingError,
   RemotePairingUrlInvalidError,
   RemoteBackendUrlInvalidError,
   RemotePairingTokenMissingError,
   RemotePairingCodeMissingError,
+  RemotePairingNatsRouteInvalidError,
 ]);
 export type RemotePairingTargetError = typeof RemotePairingTargetError.Type;
 
@@ -137,7 +153,18 @@ export interface ResolvedRemotePairingTarget {
   readonly credential: string;
   readonly httpBaseUrl: string;
   readonly wsBaseUrl: string;
+  readonly nats?: NatsRoute;
 }
+
+const pairingTarget = (credential: string, backend: URL): ResolvedRemotePairingTarget => {
+  const urls = { httpBaseUrl: toHttpBaseUrl(backend), wsBaseUrl: toWsBaseUrl(backend) };
+  if (!isNatsRouteHost(backend.hostname)) return { credential, ...urls };
+  const carried = readNatsPairingCode(credential);
+  if (carried === null || natsRouteHost(carried.route) !== backend.hostname) {
+    throw new RemotePairingNatsRouteInvalidError();
+  }
+  return { credential: carried.code, ...urls, nats: carried.route };
+};
 
 export interface HostedPairingRequest {
   readonly host: string;
@@ -226,22 +253,14 @@ export const resolveRemotePairingTarget = (input: {
         hostedPairingRequest.host,
         "hosted-pairing-host",
       );
-      return {
-        credential: hostedPairingRequest.token,
-        httpBaseUrl: toHttpBaseUrl(hostedBackendUrl),
-        wsBaseUrl: toWsBaseUrl(hostedBackendUrl),
-      };
+      return pairingTarget(hostedPairingRequest.token, hostedBackendUrl);
     }
 
     const credential = getPairingTokenFromUrl(url) ?? "";
     if (!credential) {
       throw new RemotePairingTokenMissingError({ host: url.host });
     }
-    return {
-      credential,
-      httpBaseUrl: toHttpBaseUrl(url),
-      wsBaseUrl: toWsBaseUrl(url),
-    };
+    return pairingTarget(credential, url);
   }
 
   const host = input.host?.trim() ?? "";
@@ -254,9 +273,5 @@ export const resolveRemotePairingTarget = (input: {
     throw new RemotePairingCodeMissingError({ host: normalizedHost.host });
   }
 
-  return {
-    credential: pairingCode,
-    httpBaseUrl: toHttpBaseUrl(normalizedHost),
-    wsBaseUrl: toWsBaseUrl(normalizedHost),
-  };
+  return pairingTarget(pairingCode, normalizedHost);
 };

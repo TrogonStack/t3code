@@ -331,6 +331,10 @@ export const AuthPairingCredentialResult = Schema.Struct({
   purpose: Schema.optionalKey(Schema.Literal("peer-link")),
   /** Set when the code approves one agent sign-in at this level. Older servers omit it. */
   access: Schema.optionalKey(AuthMcpClientAccess),
+  /** The same code for a device that connects over NATS. `credential` also carries its sign-in. */
+  nats: Schema.optionalKey(
+    Schema.Struct({ httpBaseUrl: TrimmedNonEmptyString, credential: TrimmedNonEmptyString }),
+  ),
 });
 export type AuthPairingCredentialResult = typeof AuthPairingCredentialResult.Type;
 

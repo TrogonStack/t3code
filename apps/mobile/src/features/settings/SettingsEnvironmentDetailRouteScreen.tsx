@@ -29,6 +29,7 @@ import { environmentSession, useEnvironmentScope, readEnvironmentScope } from ".
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useRemoteConnections } from "../../state/use-remote-environment-registry";
 import { ConnectionEnvironmentRow } from "../connection/ConnectionEnvironmentRow";
+import { useNatsRows } from "./access/useNatsRows";
 import { EnvironmentRoutesSection } from "./EnvironmentRoutesSection";
 import { OutdatedServerUpdateSection } from "./OutdatedServerUpdateSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
@@ -88,6 +89,9 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
     mode: "promiseExit",
   });
   const release = releaseCheckValue(releaseCheck);
+  const natsRows = useNatsRows(
+    environment ? [{ environmentId, label: environment.environmentLabel }] : [],
+  );
 
   const connected = environment?.isEnabled === true && environment.connectionState === "connected";
   const allowed =
@@ -252,13 +256,14 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                 navigation.navigate("SettingsEnvironmentNew", { routeFor: environmentId })
               }
             />
-            <SettingsSection>
+            <SettingsSection separated>
               <ListRow
                 icon="person.2"
                 label={gt`Sharing & access`}
                 description={gt`Clients and pairing links`}
                 onPress={() => navigation.navigate("SettingsAccess", { scope: environmentId })}
               />
+              {natsRows}
             </SettingsSection>
             {outdated ? (
               <OutdatedServerUpdateSection

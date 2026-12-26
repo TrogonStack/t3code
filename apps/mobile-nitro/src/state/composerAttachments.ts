@@ -44,6 +44,8 @@ import {
 } from "@t3tools/contracts/chatAttachment";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import { T3UIKit, type PickedAttachment } from "app-t3uikit";
+import { sendNatsUpload } from "@t3tools/shared/natsClient";
+import { isNatsRouteUrl } from "@t3tools/shared/natsRoute";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -291,16 +293,22 @@ async function transfer(
   armStallCheck();
   let status: number;
   try {
-    status = await t3Platform().uploadCacheFile(
-      id,
-      url,
-      attachment.path,
-      attachment.kind === "image" ? imageMimeType(attachment) : attachment.mimeType,
-      (progress) => {
-        armStallCheck();
-        onProgress(progress);
-      },
-    );
+    const mimeType = attachment.kind === "image" ? imageMimeType(attachment) : attachment.mimeType;
+    const reportProgress = (progress: number) => {
+      armStallCheck();
+      onProgress(progress);
+    };
+    // The native uploader cannot reach a NATS route.
+    status = isNatsRouteUrl(url)
+      ? (
+          await sendNatsUpload(url, {
+            headers: { "Content-Type": mimeType },
+            body: new Uint8Array(await t3Platform().readCacheFileBytes(attachment.path)),
+            signal,
+            onProgress: reportProgress,
+          })
+        ).status
+      : await t3Platform().uploadCacheFile(id, url, attachment.path, mimeType, reportProgress);
   } catch (cause) {
     if (signal.aborted) throw cause;
     onTransportFailure();

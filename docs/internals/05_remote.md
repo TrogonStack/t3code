@@ -68,6 +68,27 @@ through `/api/preview/tunnel` on the environment's own origin:
   on Linux, `lsof` on macOS), and a connection whose owner cannot be read is refused. On Windows
   the listeners do not check the owner.
 
+## NATS carries HTTP and WebSocket whole
+
+A NATS route tunnels the environment's ordinary HTTP and WebSocket traffic instead of defining a
+second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
+[`natsTunnel.ts`](../../packages/shared/src/natsTunnel.ts) holds the framing.
+
+- **Core NATS drops messages silently.** Frames are numbered and flow-controlled, and a gap ends the
+  tunnel so the connection supervisor reconnects. JetStream would add storage of private traffic for
+  streams that are useless after a disconnect.
+- **The address is a name, not a host.** Requests are written to `https://<hash>.nats.invalid`, which
+  `fetch` and `WebSocket` wrappers intercept. It can never resolve, so code that bypasses the wrappers
+  fails instead of leaking a token. Anything the platform loads by URL itself needs a local copy of
+  the bytes first.
+- **The bridge must not look local.** It reaches the server over loopback, so it drops every
+  proxy-vouching header a client sends and marks each request as forwarded.
+- **The pairing code carries the broker sign-in.** A device needs the broker before it can pair. The
+  code stays in the URL fragment, and it never falls back to the host's own sign-in, which can answer
+  for the environment.
+- **The broker is trusted with content.** Traffic is not encrypted end to end: a NATS user allowed on
+  the environment's subjects can read it.
+
 ## Access and process ownership are separate
 
 - Tailscale supplies an endpoint for normal pairing; auth remains the environment's responsibility.

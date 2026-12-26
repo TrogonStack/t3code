@@ -9,6 +9,7 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import { createdPairingLinksAtom } from "@t3tools/client-runtime/created-pairing-links";
 import {
   type AccessPairingLink,
+  resolveHostedPairingUrl,
   selectPairingShareOption,
 } from "@t3tools/client-runtime/environment-access";
 import { qrCodePath } from "@t3tools/client-runtime/qr-code-path";
@@ -19,6 +20,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Platform, Pressable, Share, View } from "react-native";
@@ -57,10 +59,15 @@ export function PairingLinkDetails(props: {
   const { environmentId } = environment;
   const nowMs = useVisibleSecondClock(true);
   useForgetEndedPairingLinks(nowMs);
-  const credential =
-    useAtomValue(createdPairingLinksAtom).find(
-      (created) => created.environmentId === environmentId && created.id === link.id,
-    )?.credential ?? null;
+  const createdLink = useAtomValue(createdPairingLinksAtom).find(
+    (created) => created.environmentId === environmentId && created.id === link.id,
+  );
+  const credential = createdLink?.credential ?? null;
+  const nats = createdLink?.nats;
+  const natsUrl =
+    nats === undefined
+      ? null
+      : resolveHostedPairingUrl(nats.httpBaseUrl, nats.credential, DEFAULT_HOSTED_APP_URL);
   const { connected, canRead, error } = useEnvironmentAccess(environmentId);
   const options = usePairingShareOptions(environmentId, credential);
   const [optionId, setOptionId] = useState<string | null>(null);
@@ -180,6 +187,24 @@ export function PairingLinkDetails(props: {
       {showsPermissions ? (
         <PermissionTable environments={[{ ...environment, online: true, scopes: link.scopes }]} />
       ) : null}
+      {natsUrl === null ? null : (
+        <SettingsSection
+          separated
+          title={gt`NATS link`}
+          footer={gt`Connects through your NATS broker. It holds the device's NATS sign-in, which keeps working after the code expires. Share it only with your own devices.`}
+        >
+          <ListActionRow
+            icon="doc.on.doc"
+            label={gt`Copy NATS link`}
+            onPress={() => copyTextWithHaptic(natsUrl, { target: "pairing link" })}
+          />
+          <ListActionRow
+            icon="square.and.arrow.up"
+            label={gt`Share NATS link`}
+            onPress={() => shareLink(natsUrl)}
+          />
+        </SettingsSection>
+      )}
       <SettingsSection separated>
         {option === null ? null : (
           <ListActionRow
@@ -192,12 +217,7 @@ export function PairingLinkDetails(props: {
           <ListActionRow
             icon="square.and.arrow.up"
             label={gt({ context: "verb, opens the system share sheet" })`Share link`}
-            onPress={() => {
-              // Android ignores `url`. The rejection is dropped: it could repeat the link.
-              Share.share(
-                Platform.OS === "ios" ? { url: option.url } : { message: option.url },
-              ).catch(() => undefined);
-            }}
+            onPress={() => shareLink(option.url)}
           />
         )}
         {credential === null && environment.online && environment.canCreateLink ? (
@@ -227,6 +247,11 @@ export function PairingLinkDetails(props: {
       </SettingsSection>
     </>
   );
+}
+
+function shareLink(url: string) {
+  // Android ignores `url`. The rejection is dropped: it could repeat the link.
+  Share.share(Platform.OS === "ios" ? { url } : { message: url }).catch(() => undefined);
 }
 
 function PairingQrCode({ url }: { readonly url: string }) {

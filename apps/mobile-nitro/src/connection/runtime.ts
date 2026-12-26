@@ -13,6 +13,7 @@ import { Platform } from "nitro-ui-core";
 
 import { RELAY_URL } from "../cloud/config.ts";
 import * as Crypto from "../platform/crypto.ts";
+import * as NatsAssetFiles from "../platform/natsAssetFiles.ts";
 import { platformFetch } from "../platform/globals.ts";
 import { t3Platform } from "../platform/native.ts";
 import { markStartupPhase, startupTraceIsActive } from "../platform/startupTrace.ts";
@@ -142,6 +143,7 @@ const layerHost = Layer.mergeAll(
   NitroWebSocket.layer,
   layerRemoteHttpClient(traceStartupFetch),
   Crypto.layer,
+  NatsAssetFiles.layer,
   ConnectionStorage.layer,
   ConnectionPlatform.layer,
 );

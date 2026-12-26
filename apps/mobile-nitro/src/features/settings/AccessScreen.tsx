@@ -38,6 +38,7 @@ import {
 } from "./accessClients.ts";
 import { ActionRow, Note, SettingsPage } from "./controls.tsx";
 import { EnvironmentMatrix, MatrixListRow } from "./EnvironmentMatrix.tsx";
+import { NatsSection } from "./NatsScreen.tsx";
 import { SettingsFilterBar, useSettingsScopeFilter } from "./EnvironmentPicker.tsx";
 
 /** Settings → Sharing & access: who can reach the environments the Settings filter shows. */
@@ -74,6 +75,13 @@ export function AccessScreen() {
               onPress={() => navigation.push("AccessPermissions")}
             />
           </AccessSettingsSection>
+          {online.map(({ environmentId, label }) => (
+            <NatsSection
+              key={environmentId}
+              environmentId={environmentId}
+              {...(online.length === 1 ? {} : { environmentLabel: label })}
+            />
+          ))}
           <RevokeOthers environments={environments} deviceKey={access.deviceKey} />
         </>
       )}
