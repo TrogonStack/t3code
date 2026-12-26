@@ -18,6 +18,7 @@
     "./rtf": "./src/rtf.ts",
     "./rtfFormField": "./src/rtfFormField.ts",
     "./socketFrameParts": "./src/socketFrameParts.ts",
+    "./natsBroker": "./src/natsBroker.ts",
     "./natsErrors": "./src/natsErrors.ts",
     "./natsHandshake": "./src/natsHandshake.ts",
     "./natsSubjects": "./src/natsSubjects.ts",

@@ -44,7 +44,7 @@ const isLoopbackName = (hostname: string) =>
   hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 
 /** Credentials are kept out of the URL, and plaintext is refused for any host but this one. */
-const isNatsServerUrl = (value: string, protocols: ReadonlyArray<string>): boolean => {
+export const isNatsServerUrl = (value: string, protocols: ReadonlyArray<string>): boolean => {
   const url = parseUrl(value);
   return (
     url !== null &&
@@ -61,7 +61,8 @@ const isNatsServerUrl = (value: string, protocols: ReadonlyArray<string>): boole
 /** What the host writes where a proxy names the client, whose address NATS does not tell. */
 export const NATS_FORWARDED_FOR = "nats";
 
-const NATS_CLIENT_PROTOCOLS = ["wss:", "ws:"];
+export const NATS_CLIENT_PROTOCOLS = ["wss:", "ws:"];
+export const NATS_SERVER_PROTOCOLS = ["wss:", "ws:", "tls:", "nats:"];
 
 export const natsAuthenticator = (auth: NatsAuth): Authenticator | undefined => {
   const bytes = (value: string) => new TextEncoder().encode(value);
