@@ -19,8 +19,8 @@ export const TrogonAiSettings = makeProviderSettingsSchema(
     ),
     binaryPath: makeBinaryPathSetting("trogonai-agent").pipe(
       Schema.annotateKey({
-        title: "Binary path",
-        description: "Path to the trogonai-agent binary. Empty uses the one found on PATH.",
+        title: "Command",
+        description: "Program to run, as a name or a full path.",
         providerSettingsForm: { placeholder: "trogonai-agent", clearWhenEmpty: "omit" },
       }),
     ),

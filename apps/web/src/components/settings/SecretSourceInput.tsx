@@ -76,10 +76,7 @@ export function SecretSourceSelect(props: {
   const { value, sources } = props;
   const selected = sources.find((source) => source.id === value);
   const known = value === null || selected !== undefined;
-  const title =
-    value === null
-      ? gt({ context: "secret source: a value typed in directly" })`Value`
-      : (selected?.label ?? value);
+  const title = selected?.label ?? value;
   return (
     <Select
       value={value ?? STORED_VALUE}
@@ -90,25 +87,33 @@ export function SecretSourceSelect(props: {
       }
       {...(props.disabled === undefined ? {} : { disabled: props.disabled })}
     >
-      <SelectTrigger
-        size="sm"
-        className="w-auto min-w-0 shrink-0"
-        aria-label={gt`${{ label: props.label }} source`}
-        title={title}
-        data-icon-only=""
-      >
-        <SelectValue>
-          <SourceIcon
-            icon={
-              value === null
-                ? TypeIcon
-                : selected === undefined
-                  ? KeyRoundIcon
-                  : secretProviderKindIcon(selected.kind)
-            }
-          />
-        </SelectValue>
-      </SelectTrigger>
+      <SharedTooltipTrigger
+        render={
+          <SelectTrigger
+            size="sm"
+            className="w-auto min-w-0 shrink-0"
+            aria-label={gt`${{ label: props.label }} source`}
+            data-icon-only=""
+          >
+            <SelectValue>
+              <SourceIcon
+                icon={
+                  value === null
+                    ? TypeIcon
+                    : selected === undefined
+                      ? KeyRoundIcon
+                      : secretProviderKindIcon(selected.kind)
+                }
+              />
+            </SelectValue>
+          </SelectTrigger>
+        }
+        label={
+          value === null
+            ? gt`Typed in here. Click to read it from a secret provider.`
+            : gt`Read from ${{ source: title }}. Click to change.`
+        }
+      />
       <SelectPopup align="start" alignItemWithTrigger={false}>
         <SelectItem value={STORED_VALUE}>
           <SourceLabel

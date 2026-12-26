@@ -585,6 +585,7 @@ it.effect.each(["rollback failure", "unconfirmed guest exit"] as const)(
                 return null;
               }),
             saveIndex: () => Effect.succeed(Effect.void),
+            prepareRestore: () => Effect.undefined,
             restoreCheckpoint: (input) =>
               Effect.gen(function* () {
                 restored.push(input.checkpointRef);
@@ -623,7 +624,10 @@ it.effect.each(["rollback failure", "unconfirmed guest exit"] as const)(
         checkpoints.restore({ targets, scopes: targets.map((target) => target.scope) }),
       );
       assert.deepEqual(captured, ["/repo/first", "/repo/second", recoveredCwd]);
-    }).pipe(Effect.provide(layerTest));
+    }).pipe(
+      Effect.provideService(WorkspaceHostAccess, () => Effect.succeed(unknownExit)),
+      Effect.provide(layerTest),
+    );
   },
 );
 
