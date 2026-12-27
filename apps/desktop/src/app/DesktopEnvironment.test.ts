@@ -104,6 +104,17 @@ describe("DesktopEnvironment", () => {
       assert.equal(production.appDataDirectory, "/Users/alice/Library/Application Support");
     }),
   );
+
+  it.effect("ignores a relative XDG_CONFIG_HOME", () =>
+    Effect.gen(function* () {
+      const environment = yield* makeEnvironment(
+        { platform: "linux", homeDirectory: "/home/alice" },
+        { XDG_CONFIG_HOME: "config" },
+      );
+
+      assert.equal(environment.appDataDirectory, "/home/alice/.config");
+    }),
+  );
 });
 
 it.effect("restores the saved storage mode and allows a managed override", () =>

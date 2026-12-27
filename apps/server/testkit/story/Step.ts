@@ -75,7 +75,7 @@ export type Step =
   | { readonly _tag: "StopCommand"; readonly threadId: ThreadId; readonly itemId: TurnItemId }
   | { readonly _tag: "StopCommandOutcome"; readonly expected: "stopped" | StopCommandReason }
   | { readonly _tag: "ResumeQueuedRuns" }
-  | { readonly _tag: "FailWrites"; readonly failing: boolean }
+  | { readonly _tag: "FailWrites"; readonly failing: boolean | "refused" }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
@@ -192,8 +192,8 @@ export const stopCommandOutcome = (expected: "stopped" | StopCommandReason): Ste
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 
-/** While `failing`, every event write fails with SQLITE_FULL. */
-export const failWrites = (failing: boolean): Step => ({ _tag: "FailWrites", failing });
+/** While `failing`, every event write fails with SQLITE_FULL, or with a constraint when "refused". */
+export const failWrites = (failing: boolean | "refused"): Step => ({ _tag: "FailWrites", failing });
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 
