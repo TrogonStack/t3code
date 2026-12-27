@@ -94,7 +94,12 @@ export function makeAssetFileCache(store: AssetFileStore) {
     const etag = head.headers.get("etag");
     if (known !== undefined && etag !== null && known.etag === etag) return use(key, known, now);
     if (Number(head.headers.get("content-length")) > ASSET_FILE_MAX_BYTES) return null;
-    const response = await t3Fetch(input.source, { signal });
+    // The file may have grown since, and mobile holds the whole answer before it can count it. One
+    // byte over the limit is enough to tell.
+    const response = await t3Fetch(input.source, {
+      headers: { range: `bytes=0-${String(ASSET_FILE_MAX_BYTES)}` },
+      signal,
+    });
     if (!response.ok) return null;
     const bytes = new Uint8Array(await response.arrayBuffer());
     const size = bytes.byteLength;

@@ -17,10 +17,21 @@ export const layer = Layer.succeed(AssetFiles, {
     const id = (sequence += 1);
     const staged = `${ROOT}/${id}.part`;
     const path = `${ROOT}/${id}-${name}`;
-    await t3Platform().writeCacheFileBytes(staged, toArrayBuffer(bytes));
-    // Copying is the one call that returns a cache file's URL.
-    const url = await t3Platform().copyCacheFile(staged, path);
-    await t3Platform().removeCacheFiles(staged);
+    const removeQuietly = (file: string) =>
+      t3Platform()
+        .removeCacheFiles(file)
+        .catch(() => undefined);
+    let url: string;
+    try {
+      await t3Platform().writeCacheFileBytes(staged, toArrayBuffer(bytes));
+      // Copying is the one call that returns a cache file's URL.
+      url = await t3Platform().copyCacheFile(staged, path);
+    } catch (error) {
+      await removeQuietly(path);
+      throw error;
+    } finally {
+      await removeQuietly(staged);
+    }
     paths.set(url, path);
     // Nitro UI's fetch does not read `file:` URLs.
     serveNatsFile(url, { mimeType, read: () => t3Platform().readCacheFileBytes(path) });

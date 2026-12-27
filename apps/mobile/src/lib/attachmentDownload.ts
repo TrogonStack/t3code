@@ -229,7 +229,11 @@ export async function saveUrlToFile(
   // Expo's downloader streams to disk, but reaches only what the platform can load by itself.
   if (platformCanLoad(uri)) return await File.downloadFileAsync(uri, file, { signal });
   const response = await t3Fetch(uri, { signal });
-  if (!response.ok) throw new Error(`The request failed with status ${response.status}.`);
+  if (!response.ok) {
+    throw new Error(
+      (await getMessages())(msg("The file could not be loaded. Reconnect and try again.")),
+    );
+  }
   file.create();
   await file.write(new Uint8Array(await response.arrayBuffer()));
   return file;

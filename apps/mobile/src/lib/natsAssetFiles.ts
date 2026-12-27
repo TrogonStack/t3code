@@ -21,11 +21,16 @@ export const layer = Layer.succeed(AssetFiles, {
     const { Directory, File } = await import("expo-file-system");
     const folder = new Directory(await (cache ??= emptyCache()), String((sequence += 1)));
     folder.create();
-    const file = new File(folder, name);
-    file.create();
-    await file.write(bytes);
-    folders.set(file.uri, folder);
-    return file.uri;
+    try {
+      const file = new File(folder, name);
+      file.create();
+      await file.write(bytes);
+      folders.set(file.uri, folder);
+      return file.uri;
+    } catch (error) {
+      folder.delete();
+      throw error;
+    }
   },
   remove: (url) => {
     folders.get(url)?.delete();
