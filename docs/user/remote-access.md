@@ -78,7 +78,7 @@ To keep these under your own naming, set a **Subject prefix** in Settings, or `T
 
 Traffic is encrypted between the device and the host. The pairing link carries the host's public key, so the broker and other devices cannot read or change what a device sends, or answer as the host. The broker still sees which hosts and connections are active, when, and how much they send. Anyone with the host's NATS permissions can get in the way of new connections, so keep the two users apart.
 
-Revoking a device in T3 Code ends its access to the host, but its NATS sign-in still works. To keep it off the broker too, change the sign-in, then pair the other devices again.
+Revoking a device in T3 Code ends its access to the host, but its NATS sign-in still works, so it can still use up the host's connections and keep other devices out. To stop that too, change the sign-in, then pair the other devices again.
 
 Turn NATS off on a copy of a host. Two hosts with the same environment ID share the requests between them.
 

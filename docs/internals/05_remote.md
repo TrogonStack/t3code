@@ -93,15 +93,15 @@ second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
   read every `down` subject and write to every `up` one. So each tunnel starts with the
   [Noise](https://noiseprotocol.org/noise.html) handshake NK
   ([`natsNoise.ts`](../../packages/shared/src/natsNoise.ts)): the pairing link carries the host's
-  public key, both sides add a key used once, and all that follows is sealed. Three choices keep that
-  meaningful:
+  public key, both sides add a key used once, and all that follows is sealed except for the number of
+  each frame. Three choices keep that meaningful:
   - The request goes in the first sealed frame, not in the handshake, whose first message can be
     replayed and has no forward secrecy. A host therefore offers a tunnel before it knows what for.
   - A frame that does not open is dropped, not treated as an error, or anyone on the broker could end
     any tunnel. A real frame that went missing still shows as a gap in the numbers.
   - The handshake proves the host, not the device. Who the device is stays the business of the token
     inside, as on every other route, so scopes and revocation work unchanged.
-- **What the broker can still do.** It sees subjects, sizes and times, can drop traffic, and can refuse
+- **What the broker can still do.** It sees subjects, sizes, times and frame numbers, can drop traffic, and can refuse
   a tunnel with a message of its own. Anyone it lets in can fill the host's places for tunnels.
 
 ## Access and process ownership are separate
