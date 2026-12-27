@@ -1,9 +1,38 @@
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
-import { expect, it } from "vite-plus/test";
+import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import { noiseAnswer, noiseGreet, noiseKeyPair, noiseSeal } from "./natsNoise.ts";
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.resetModules();
+});
 
-it("agrees with the published test vector for Noise_NK_25519_ChaChaPoly_SHA256", () => {
+const loadNoise = (runtime: "Node" | "a browser") => {
+  vi.resetModules();
+  if (runtime === "a browser") vi.spyOn(process, "getBuiltinModule").mockReturnValue(undefined);
+  return import("./natsNoise.ts");
+};
+
+it.each([
+  ["Node", "a browser"],
+  ["a browser", "Node"],
+] as const)("%s opens only what %s sealed", async (reader, writer) => {
+  const { noiseSeal } = await loadNoise(writer);
+  const { noiseOpen } = await loadNoise(reader);
+  const key = new Uint8Array(32).fill(7);
+  for (const size of [0, 1, 64, 65, 70_000]) {
+    const plaintext = new Uint8Array(size).fill(3);
+    const sealed = noiseSeal(key, 2 ** 32 - 1, plaintext);
+    expect(noiseOpen(key, 2 ** 32 - 1, sealed)).toEqual(plaintext);
+    expect(noiseOpen(key, 0, sealed)).toBeNull();
+    expect(noiseOpen(key, 2 ** 32 - 1, sealed.subarray(1))).toBeNull();
+    sealed[size] = sealed[size]! ^ 1;
+    expect(noiseOpen(key, 2 ** 32 - 1, sealed)).toBeNull();
+  }
+  expect(noiseOpen(key, 0, new Uint8Array(15))).toBeNull();
+});
+
+it.each(["Node", "a browser"] as const)("follows the published vector in %s", async (runtime) => {
+  const { noiseAnswer, noiseGreet, noiseKeyPair, noiseSeal } = await loadNoise(runtime);
   const prologue = hexToBytes("4a6f686e2047616c74");
   const host = noiseKeyPair(
     hexToBytes("4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893"),
@@ -46,4 +75,6 @@ it("agrees with the published test vector for Noise_NK_25519_ChaChaPoly_SHA256",
   expect(sealed(finished.keys.send, 1, "4a65616e2d426170746973746520536179")).toBe(
     "337e475ebb8eae60f91974c4e455a5af38d1d8628d1803b160d60442874b0a1777",
   );
+  // A greeting whose key would give every host the same secret.
+  expect(noiseAnswer({ host, prologue, greeting: new Uint8Array(48), payload })).toBeNull();
 });

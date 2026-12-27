@@ -1,8 +1,8 @@
-import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
-import { x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { concatBytes, utf8ToBytes } from "@noble/hashes/utils.js";
+
+import { open, publicKeyOf, randomSecretKey, seal, sharedSecret, TAG_BYTES } from "./natsCrypto.ts";
 
 // The Noise handshake NK, as https://noiseprotocol.org/noise.html describes it: the device knows the
 // host's key beforehand, and each side adds one that is used once. The spec's names are in brackets.
@@ -10,7 +10,7 @@ const PROTOCOL_NAME = utf8ToBytes("Noise_NK_25519_ChaChaPoly_SHA256");
 const KEY_BYTES = 32;
 const EMPTY = new Uint8Array(0);
 
-export const NOISE_TAG_BYTES = 16;
+export const NOISE_TAG_BYTES = TAG_BYTES;
 
 /** One key per direction, each for up to 2^32 messages that are numbered from zero. */
 export interface NoiseKeys {
@@ -24,9 +24,9 @@ export interface NoiseKeyPair {
 }
 
 /** `secretKey` is any 32 random bytes. */
-export const noiseKeyPair = (secretKey = x25519.utils.randomPrivateKey()): NoiseKeyPair => ({
+export const noiseKeyPair = (secretKey = randomSecretKey()): NoiseKeyPair => ({
   secretKey,
-  publicKey: x25519.getPublicKey(secretKey),
+  publicKey: publicKeyOf(secretKey),
 });
 
 const nonceOf = (sequence: number): Uint8Array => {
@@ -42,7 +42,7 @@ export const noiseSeal = (
   plaintext: Uint8Array,
   associated: Uint8Array = EMPTY,
   output?: Uint8Array,
-): Uint8Array => chacha20poly1305(key, nonceOf(sequence), associated).encrypt(plaintext, output);
+): Uint8Array => seal(key, nonceOf(sequence), plaintext, associated, output);
 
 /** Null when it was not sealed with this key, sequence and associated data. */
 export const noiseOpen = (
@@ -52,7 +52,7 @@ export const noiseOpen = (
   associated: Uint8Array = EMPTY,
 ): Uint8Array | null => {
   try {
-    return chacha20poly1305(key, nonceOf(sequence), associated).decrypt(sealed);
+    return open(key, nonceOf(sequence), sealed, associated);
   } catch {
     return null;
   }
@@ -89,7 +89,7 @@ export const noiseGreet = (input: {
   const greetedHash = mix(startHash(prologue, hostKey), ephemeral.publicKey);
   const [chain, key] = derive(
     PROTOCOL_NAME,
-    x25519.getSharedSecret(ephemeral.secretKey, hostKey), // [es]
+    sharedSecret(ephemeral.secretKey, hostKey), // [es]
   );
   const sealed = noiseSeal(key, 0, payload, greetedHash);
   return {
@@ -99,7 +99,7 @@ export const noiseGreet = (input: {
         const answerKey = answer.subarray(0, KEY_BYTES);
         const [lastChain, answerCipher] = derive(
           chain,
-          x25519.getSharedSecret(ephemeral.secretKey, answerKey), // [ee]
+          sharedSecret(ephemeral.secretKey, answerKey), // [ee]
         );
         const opened = noiseOpen(
           answerCipher,
@@ -131,13 +131,13 @@ export const noiseAnswer = (input: {
     const greetedHash = mix(startHash(prologue, host.publicKey), greetingKey);
     const [chain, key] = derive(
       PROTOCOL_NAME,
-      x25519.getSharedSecret(host.secretKey, greetingKey), // [es]
+      sharedSecret(host.secretKey, greetingKey), // [es]
     );
     if (noiseOpen(key, 0, sealed, greetedHash) === null) return null;
     const ephemeral = input.ephemeral ?? noiseKeyPair();
     const [lastChain, answerCipher] = derive(
       chain,
-      x25519.getSharedSecret(ephemeral.secretKey, greetingKey), // [ee]
+      sharedSecret(ephemeral.secretKey, greetingKey), // [ee]
     );
     const answer = noiseSeal(
       answerCipher,
