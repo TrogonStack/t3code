@@ -93,7 +93,7 @@ second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
   read every `down` subject and write to every `up` one. So each tunnel starts with the
   [Noise](https://noiseprotocol.org/noise.html) handshake NK
   ([`natsNoise.ts`](../../packages/shared/src/natsNoise.ts)): the pairing link carries the host's
-  public key, both sides add a key used once, and all that follows is sealed except for the number of
+  public key, both sides add a key used once, and all that follows is sealed, unless the link says otherwise, except for the number of
   each frame. Three choices keep that meaningful:
   - The request goes in the first sealed frame, not in the handshake, whose first message can be
     replayed and has no forward secrecy. A host therefore offers a tunnel before it knows what for.
@@ -105,8 +105,9 @@ second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
   sides could agree on in the open, someone on the broker could ask for. So the host has to allow it, the
   link has to say it, and the handshake, which still runs, covers what the device asked for. A host that
   allows it keeps taking encrypted devices.
-- **What the broker can still do.** It sees subjects, sizes, times and frame numbers, can drop traffic, and can refuse
-  a tunnel with a message of its own. Anyone it lets in can fill the host's places for tunnels.
+- **What the broker can still do.** It sees subjects, sizes, times and frame numbers, can drop traffic,
+  and can refuse a tunnel with a message of its own. Anyone it lets in can fill the host's places for
+  tunnels. In a tunnel without encryption it can also read every frame and forge either side's.
 
 ## Access and process ownership are separate
 

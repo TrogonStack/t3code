@@ -226,8 +226,9 @@ function NatsForm(props: {
         input: {
           patch: {
             nats: {
-              enabled,
-              encryption,
+              // Only what was changed here, or an old value could undo a change made elsewhere.
+              ...(enabledDraft === null ? {} : { enabled }),
+              ...(encryptionDraft === null ? {} : { encryption }),
               subjectPrefix: subjectPrefix.trim(),
               host: hostSettled.patch,
               device: deviceSettled.patch,
