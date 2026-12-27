@@ -3,6 +3,7 @@ import {
   type NatsParty,
   natsBrokerUrl,
   natsConnectionProblem,
+  natsEncryptionDescription,
   natsSecretLabel,
   natsSignInMethodLabel,
   natsSubjectPrefixProblem,
@@ -212,6 +213,20 @@ export function NatsSettingsSection({
       >
         {fields("device")}
       </SettingsRow>
+      {fromEnvironment ? null : (
+        <SettingsRow
+          title={gt`Encrypt traffic`}
+          description={natsEncryptionDescription(m)}
+          control={
+            <Switch
+              checked={settings.encryption}
+              disabled={!canWrite || saving}
+              aria-label={gt`Encrypt traffic`}
+              onCheckedChange={(encryption) => updateSettings({ nats: { encryption } })}
+            />
+          }
+        />
+      )}
       <SettingsRow
         title={<label htmlFor={prefixId}>{gt`Subject prefix`}</label>}
         description={gt`Optional. Every NATS subject starts with it, such as acme.prod. After a change, pair devices that use NATS again.`}

@@ -5,6 +5,7 @@ import {
   NATS_SIGN_IN_METHODS,
   natsBrokerUrl,
   natsConnectionProblem,
+  natsEncryptionDescription,
   natsSecretLabel,
   natsSignInMethodLabel,
   natsSubjectPrefixProblem,
@@ -65,6 +66,7 @@ interface ConnectionEdits {
 
 interface NatsEdits {
   readonly enabled?: boolean;
+  readonly encryption?: boolean;
   readonly subjectPrefix?: string;
   readonly host: ConnectionEdits;
   readonly device: ConnectionEdits;
@@ -189,6 +191,18 @@ function NatsSettingsPage({ environmentId }: { readonly environmentId: Environme
                 }
               />
             ))}
+            {status.data.source === "environment" ? null : (
+              <SettingsSection separated footer={natsEncryptionDescription(messages)}>
+                <ListToggleRow
+                  label={gt`Encrypt traffic`}
+                  value={form.encryption}
+                  disabled={!editable || saving}
+                  onValueChange={(encryption) =>
+                    setEdits((current) => ({ ...current, encryption }))
+                  }
+                />
+              </SettingsSection>
+            )}
             <SettingsSection
               separated
               title={gt`Subject prefix`}
@@ -299,6 +313,8 @@ function natsForm(
   const host = party("host");
   const device = party("device");
   const enabled = edits.enabled ?? settings.enabled;
+  const encryption = edits.encryption ?? settings.encryption;
+  const encryptionChanged = encryption !== settings.encryption;
   const blocked = host.problem !== null || device.problem !== null;
   const invalid = host.invalidReference !== null || device.invalidReference !== null;
   const hostChanged = Object.keys(host.patch).length > 0;
@@ -307,9 +323,15 @@ function natsForm(
   const prefixProblem = natsSubjectPrefixProblem(subjectPrefix, messages);
   const prefixChanged = subjectPrefix.trim() !== settings.subjectPrefix;
   const dirty =
-    enabled !== settings.enabled || prefixChanged || hostChanged || deviceChanged || invalid;
+    enabled !== settings.enabled ||
+    encryptionChanged ||
+    prefixChanged ||
+    hostChanged ||
+    deviceChanged ||
+    invalid;
   return {
     enabled,
+    encryption,
     subjectPrefix,
     prefixProblem,
     blocked,
@@ -320,6 +342,7 @@ function natsForm(
     canSave: dirty && !invalid && prefixProblem === null && !(enabled && blocked),
     patch: {
       ...(enabled === settings.enabled ? {} : { enabled }),
+      ...(encryptionChanged ? { encryption } : {}),
       ...(prefixChanged ? { subjectPrefix: subjectPrefix.trim() } : {}),
       ...(hostChanged ? { host: host.patch } : {}),
       ...(deviceChanged ? { device: device.patch } : {}),
