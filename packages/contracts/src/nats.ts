@@ -46,8 +46,17 @@ export const DEFAULT_NATS_SETTINGS: NatsSettings = {
   device: DEFAULT_NATS_CONNECTION,
 };
 
+// Whoever may read the settings sees the URL, while `secret` is kept apart and redacted.
+const BrokerUrlPatch = TrimmedString.check(
+  Schema.makeFilter(
+    (url) =>
+      !/^[^/?#]*\/\/[^/?#]*@/.test(url) ||
+      "Enter the NATS sign-in in its own fields, not in the URL",
+  ),
+);
+
 const NatsConnectionPatch = Schema.Struct({
-  url: Schema.optionalKey(TrimmedString),
+  url: Schema.optionalKey(BrokerUrlPatch),
   method: Schema.optionalKey(NatsSignInMethod),
   user: Schema.optionalKey(TrimmedString),
   secret: Schema.optionalKey(SettingsSecretValue),
