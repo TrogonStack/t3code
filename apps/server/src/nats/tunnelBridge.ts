@@ -6,11 +6,14 @@ import { WebSocket } from "@effect/platform-node/NodeWS";
 import { nuid, type Msg, type NatsConnection } from "@nats-io/transport-node";
 import { isNatsRouteHost, NATS_FORWARDED_FOR } from "@t3tools/shared/natsRoute";
 import { isNatsTunnelClosed, NatsTunnelError } from "@t3tools/shared/natsErrors";
+import type { NatsTunnelRequest } from "@t3tools/shared/natsFrames";
 import {
   decodeNatsTunnelOpen,
   type NatsTunnelOpen,
   type NatsTunnelOpenReply,
+  offerNatsTunnel,
 } from "@t3tools/shared/natsHandshake";
+import type { NoiseKeyPair } from "@t3tools/shared/natsNoise";
 import { natsTunnelSubjects } from "@t3tools/shared/natsSubjects";
 import { type NatsTunnel, withNatsTunnel } from "@t3tools/shared/natsTunnel";
 import * as Cause from "effect/Cause";
@@ -46,13 +49,13 @@ const DROPPED_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
   "upgrade",
 ]);
 
-const requestHeaders = (open: NatsTunnelOpen): Record<string, string> => ({
+const requestHeaders = (wanted: NatsTunnelRequest): Record<string, string> => ({
   ...Object.fromEntries(
-    open.headers
+    wanted.headers
       .map(([name, value]) => [name.toLowerCase(), value] as const)
       .filter(([name]) => REQUEST_HEADERS.has(name)),
   ),
-  host: open.host,
+  host: wanted.host,
   "x-forwarded-proto": "https",
   "x-forwarded-for": NATS_FORWARDED_FOR,
 });
@@ -80,22 +83,22 @@ interface LocalServer {
 // Nothing here is traced: a span would be per message, or last as long as a socket is open.
 
 const serveHttp = Effect.fnUntraced(function* (
-  open: NatsTunnelOpen,
+  wanted: NatsTunnelRequest,
   server: LocalServer,
   tunnel: NatsTunnel,
 ) {
-  const takesBody = open.method !== "GET" && open.method !== "HEAD";
+  const takesBody = wanted.method !== "GET" && wanted.method !== "HEAD";
   const answered = yield* Deferred.make<NodeHttp.IncomingMessage, NatsTunnelError>();
   const request = yield* Effect.acquireRelease(
     Effect.sync(() => {
       const started = NodeHttp.request({
         host: server.host.replace(/^\[|\]$/gu, ""),
         port: server.port,
-        method: open.method,
-        path: open.path,
+        method: wanted.method,
+        path: wanted.path,
         // Node writes a body it was not told about unframed, where it could pass for another request.
         headers: {
-          ...requestHeaders(open),
+          ...requestHeaders(wanted),
           // Else the server hangs up on an upload it refused, which can destroy the answer on its way.
           connection: "keep-alive",
           ...(takesBody ? { "transfer-encoding": "chunked" } : {}),
@@ -157,17 +160,22 @@ type FromServer =
   | { readonly type: "message"; readonly data: string | Uint8Array }
   | { readonly type: "close"; readonly code: number; readonly reason: string };
 
+/** Read when data arrives, which is outside the fiber that opens the socket. */
+interface SocketRef {
+  current: WebSocket | undefined;
+}
+
 const serveWebSocket = Effect.fnUntraced(function* (
-  open: NatsTunnelOpen,
+  wanted: NatsTunnelRequest,
   server: LocalServer,
   tunnel: NatsTunnel,
-  onSocket: (socket: WebSocket) => void,
+  ref: SocketRef,
 ) {
   const fromServer = yield* Queue.unbounded<FromServer, NatsTunnelError>();
   const socket = yield* Effect.acquireRelease(
     Effect.sync(() => {
-      const opening = new WebSocket(`ws://${server.host}:${String(server.port)}${open.path}`, {
-        headers: requestHeaders(open),
+      const opening = new WebSocket(`ws://${server.host}:${String(server.port)}${wanted.path}`, {
+        headers: requestHeaders(wanted),
         perMessageDeflate: false,
       });
       opening.on("open", () => Queue.offerUnsafe(fromServer, { type: "open" }));
@@ -192,7 +200,7 @@ const serveWebSocket = Effect.fnUntraced(function* (
           reason: reason.toString("utf8"),
         }),
       );
-      onSocket(opening);
+      ref.current = opening;
       return opening;
     }),
     (opened, exit) =>
@@ -236,9 +244,9 @@ const decodeOpen = (text: string): NatsTunnelOpen | null => {
   }
 };
 
-const hasSendableHeaders = (open: NatsTunnelOpen): boolean => {
+const hasSendableHeaders = ({ headers }: NatsTunnelRequest): boolean => {
   try {
-    for (const [name, value] of open.headers) {
+    for (const [name, value] of headers) {
       NodeHttp.validateHeaderName(name);
       NodeHttp.validateHeaderValue(name, value);
     }
@@ -255,48 +263,34 @@ const hasSendableHeaders = (open: NatsTunnelOpen): boolean => {
 export const serveTunnels = Effect.fn("NatsBridge.serveTunnels")(function* (input: {
   readonly connection: NatsConnection;
   readonly environmentId: string;
+  readonly keyPair: NoiseKeyPair;
   readonly subjectPrefix?: string;
   readonly server: LocalServer;
   readonly onError: (reason: string) => void;
 }) {
-  const { connection, server } = input;
-  const subjects = natsTunnelSubjects(input.environmentId, input.subjectPrefix);
+  const { connection, environmentId, server } = input;
+  const subjects = natsTunnelSubjects(environmentId, input.subjectPrefix);
   // Tells this host's offers from those of another one on the same environment.
   const instance = nuid.next();
   const tunnels = yield* FiberMap.make<string>();
   const run = yield* FiberMap.runtime(tunnels)();
 
-  const serve = (open: NatsTunnelOpen, onOffered: (to: string) => void) => {
-    const to = `${open.id}-${instance}`;
-    let socket: WebSocket | undefined;
-    const ends = {
-      connection,
-      receiveSubject: subjects.up(to),
-      answerSubject: subjects.down(open.id),
-    };
-    const offered = (tunnel: NatsTunnel) =>
-      Effect.andThen(
-        // The answer follows the tunnel's subscription on this connection, so the broker has both.
-        Effect.sync(() => onOffered(to)),
-        tunnel.picked,
-      );
-    return open.kind === "http"
-      ? withNatsTunnel({ ...ends, streamed: true }, (tunnel) =>
-          Effect.andThen(offered(tunnel), serveHttp(open, server, tunnel)),
-        )
-      : withNatsTunnel(
-          // The server opens the socket only once it has checked who asks, and nothing is held for it
-          // before.
-          { ...ends, acceptsData: () => socket?.readyState === WebSocket.OPEN },
-          (tunnel) =>
-            Effect.andThen(
-              offered(tunnel),
-              serveWebSocket(open, server, tunnel, (opening) => {
-                socket = opening;
-              }),
-            ),
-        );
-  };
+  const serve = Effect.fnUntraced(function* (tunnel: NatsTunnel, socket: SocketRef) {
+    const wanted = yield* tunnel.request;
+    if (!isNatsRouteHost(wanted.host) || wanted.method === "CONNECT") {
+      return yield* new NatsTunnelError({
+        reason: "The environment does not answer this kind of request.",
+      });
+    }
+    if (!hasSendableHeaders(wanted)) {
+      return yield* new NatsTunnelError({
+        reason: "The request has a header that cannot be sent.",
+      });
+    }
+    return yield* wanted.kind === "http"
+      ? serveHttp(wanted, server, tunnel)
+      : serveWebSocket(wanted, server, tunnel, socket);
+  });
 
   const accept = (message: Msg) => {
     const { reply } = message;
@@ -309,16 +303,36 @@ export const serveTunnels = Effect.fn("NatsBridge.serveTunnels")(function* (inpu
     if (open === null) {
       return refuse("The environment does not understand this client. Update both and try again.");
     }
-    if (!isNatsRouteHost(open.host) || open.method === "CONNECT") {
-      return refuse("The environment does not answer this kind of request.");
-    }
-    if (!hasSendableHeaders(open)) return refuse("The request has a header that cannot be sent.");
-    if (FiberMap.hasUnsafe(tunnels, open.id)) return refuse("This connection is already open.");
+    // Only someone else would ask again with the ID of a tunnel that is open.
+    if (FiberMap.hasUnsafe(tunnels, open.id)) return;
     if ([...tunnels].length >= MAX_TUNNELS) {
       return refuse("The environment has too many connections.");
     }
+    const to = `${open.id}-${instance}`;
+    const offer = offerNatsTunnel({ host: input.keyPair, environmentId, open, to });
+    if (offer === null) {
+      return refuse("The environment has another key than this device knows. Pair it again.");
+    }
+    const { handshake, keys } = offer;
+    const socket: SocketRef = { current: undefined };
+    const tunnel = withNatsTunnel(
+      {
+        connection,
+        receiveSubject: subjects.up(to),
+        device: { subject: subjects.down(open.id), keys },
+        // The server opens the socket only once it has checked who asks, and nothing is held for it
+        // before.
+        acceptsSocketData: () => socket.current?.readyState === WebSocket.OPEN,
+      },
+      (opened) =>
+        // The answer follows the tunnel's subscription on this connection, so the broker has both.
+        Effect.andThen(
+          Effect.sync(() => answer({ accepted: true, handshake })),
+          serve(opened, socket),
+        ),
+    );
     // The device is told why its tunnel ended, and nobody here can do anything about it.
-    run(open.id, Effect.ignoreCause(serve(open, (to) => answer({ accepted: true, to }))));
+    run(open.id, Effect.ignoreCause(tunnel));
   };
 
   yield* Effect.acquireRelease(

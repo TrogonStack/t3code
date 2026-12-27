@@ -19,13 +19,13 @@ import * as Result from "effect/Result";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import { NATS_RECONNECT_OPTIONS, natsBrokerProblem, natsMaxPayload } from "./natsBroker.ts";
+import { NATS_RECONNECT_OPTIONS, natsBrokerProblem } from "./natsBroker.ts";
 import { NatsTunnelClosed, NatsTunnelError } from "./natsErrors.ts";
+import type { NatsTunnelRequest } from "./natsFrames.ts";
 import {
   decodeNatsTunnelOpenReply,
-  encodeNatsTunnelOpen,
-  NATS_TUNNEL_VERSION,
-  type NatsTunnelOpen,
+  greetNatsHost,
+  type NatsTunnelOpenReply,
 } from "./natsHandshake.ts";
 import {
   isNatsRouteHost,
@@ -68,7 +68,7 @@ export const forgetNatsRoute = (address: string): void => {
 const findRoute = (host: string): NatsRoute | undefined =>
   unsavedRoutes.get(host) ?? savedRoutes().find((route) => natsRouteHost(route) === host);
 
-type NatsRequest = Pick<NatsTunnelOpen, "kind" | "method" | "headers">;
+type NatsRequest = Pick<NatsTunnelRequest, "kind" | "method" | "headers">;
 type Broker = Pick<NatsRoute, "server" | "auth">;
 
 interface BrokerLink {
@@ -169,31 +169,24 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  /** Every host of the environment answers, and the first that offers itself is the one picked. */
+  /** Every host of the environment answers, and the first that proves its key is the one picked. */
   const findHost = Effect.fn("NatsClient.findHost")(function* (
     connection: NatsConnection,
     subject: string,
-    open: NatsTunnelOpen,
+    tunnel: Parameters<typeof greetNatsHost>[0],
   ) {
-    const payload = yield* encodeNatsTunnelOpen(open).pipe(
-      Effect.map((json) => new TextEncoder().encode(json)),
-      Effect.mapError(
-        (cause) => new NatsTunnelError({ reason: "This request cannot be sent over NATS.", cause }),
-      ),
-    );
-    const limit = natsMaxPayload(connection);
-    if (payload.byteLength > limit) {
-      return yield* new NatsTunnelError({
-        reason: `The request headers do not fit the NATS broker's limit of ${String(limit)} bytes.`,
-      });
-    }
+    const greeting = yield* Effect.try({
+      try: () => greetNatsHost(tunnel),
+      catch: (cause) =>
+        new NatsTunnelError({ reason: "This device could not start an encrypted tunnel.", cause }),
+    });
     let refusal = "The environment did not answer over NATS in time.";
     const failed = (cause: unknown) => new NatsTunnelError({ reason: openProblem(cause), cause });
     // One host may refuse, as when it is full, while another is about to accept.
     const host = yield* Stream.unwrap(
       Effect.tryPromise({
         try: () =>
-          connection.requestMany(subject, payload, {
+          connection.requestMany(subject, greeting.open, {
             strategy: "stall",
             stall: OTHER_HOSTS_MS,
             maxWait: OPEN_TIMEOUT_MS,
@@ -203,21 +196,22 @@ const make = Effect.gen(function* () {
     ).pipe(
       Stream.mapEffect((answer) =>
         decodeNatsTunnelOpenReply(answer.string()).pipe(
-          Effect.orElseSucceed(() => ({
+          Effect.orElseSucceed((): NatsTunnelOpenReply => ({
             accepted: false,
-            to: undefined,
-            reason: "The environment's answer was broken.",
+            reason: "The answer was broken.",
           })),
         ),
       ),
-      Stream.tap(({ reason }) =>
-        Effect.sync(() => {
-          refusal = reason ?? "The environment refused the connection.";
-        }),
-      ),
-      Stream.filterMap(({ accepted, to }) =>
-        accepted && to !== undefined ? Result.succeed(to) : Result.failVoid,
-      ),
+      Stream.filterMap((reply) => {
+        if (!reply.accepted) {
+          refusal = reply.reason ?? "The environment refused the connection.";
+          return Result.failVoid;
+        }
+        const offer = greeting.readOffer(reply.handshake ?? "");
+        if (offer !== null) return Result.succeed(offer);
+        refusal = "The answer did not come from the environment this device was paired with.";
+        return Result.failVoid;
+      }),
       Stream.runHead,
     );
     if (Option.isSome(host)) return host.value;
@@ -236,15 +230,20 @@ const make = Effect.gen(function* () {
         reason: "This NATS connection is not set up on this device.",
       });
     }
+    const { hostKey, environmentId } = route;
+    if (hostKey === undefined) {
+      return yield* new NatsTunnelError({
+        reason:
+          "This NATS connection was set up without encryption. Update the environment, then pair this device again.",
+      });
+    }
     const { connection, online, lost } = yield* brokerLink({
       server: route.server,
       auth: route.auth,
     });
-    const subjects = natsTunnelSubjects(route.environmentId, route.subjectPrefix);
+    const subjects = natsTunnelSubjects(environmentId, route.subjectPrefix);
     const id = nuid.next();
-    const open: NatsTunnelOpen = {
-      version: NATS_TUNNEL_VERSION,
-      id,
+    const wanted: NatsTunnelRequest = {
       host: url.hostname,
       path: `${url.pathname}${url.search}`,
       ...request,
@@ -256,13 +255,13 @@ const make = Effect.gen(function* () {
           Effect.fail(new NatsTunnelError({ reason: "The NATS broker could not be reached." })),
       }),
       Effect.andThen(
-        withNatsTunnel(
-          { connection, receiveSubject: subjects.down(id), streamed: request.kind === "http" },
-          (tunnel) =>
-            findHost(connection, subjects.open, open).pipe(
-              Effect.flatMap((host) => tunnel.start(subjects.up(host))),
-              Effect.andThen(use(tunnel)),
+        withNatsTunnel({ connection, receiveSubject: subjects.down(id) }, (tunnel) =>
+          findHost(connection, subjects.open, { hostKey, environmentId, id }).pipe(
+            Effect.flatMap(({ to, keys }) =>
+              tunnel.start({ subject: subjects.up(to), keys }, wanted),
             ),
+            Effect.andThen(use(tunnel)),
+          ),
         ),
       ),
       Effect.raceFirst(lost),

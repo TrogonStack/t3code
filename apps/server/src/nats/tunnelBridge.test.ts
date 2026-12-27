@@ -10,17 +10,21 @@ import { WebSocketServer } from "@effect/platform-node/NodeWS";
 import { connect, type NatsConnection } from "@nats-io/transport-node";
 import { registerNatsRoute } from "@t3tools/shared/natsClient";
 import { withNatsFetch } from "@t3tools/shared/natsFetch";
+import { noiseKeyPair } from "@t3tools/shared/natsNoise";
 import type { NatsRoute } from "@t3tools/shared/natsRoute";
 import { withNatsWebSocket } from "@t3tools/shared/natsWebSocket";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Base64Url from "effect/encoding/Base64Url";
 import { vi } from "vite-plus/test";
 
 import { serveTunnels } from "./tunnelBridge.ts";
 
 const hasBroker =
   NodeChildProcess.spawnSync("nats-server", ["--version"], { stdio: "ignore" }).status === 0;
+
+const keyPair = noiseKeyPair();
 
 const listen = (server: NodeHttp.Server) =>
   new Promise<number>((resolve) => {
@@ -112,6 +116,7 @@ authorization { users: [
       environmentId: "env-1",
       subjectPrefix: "acme.prod",
       auth: { type: "password", user: "client", password: "c" },
+      hostKey: Base64Url.encode(keyPair.publicKey),
     };
     address = registerNatsRoute(route);
   };
@@ -127,6 +132,7 @@ authorization { users: [
     yield* serveTunnels({
       connection,
       environmentId: "env-1",
+      keyPair,
       subjectPrefix: "acme.prod",
       server: { host: "127.0.0.1", port: (origin.address() as NodeNet.AddressInfo).port },
       onError: (reason) => {
@@ -221,18 +227,36 @@ authorization { users: [
       ),
     );
 
-    it.effect("reaches the host that accepts when another one refuses first", () =>
+    it.effect("reaches the host it was paired with when another answers first", () =>
       Effect.promise(async () => {
-        const full = connection.subscribe("acme.prod.t3code.env.v1.env-1.open", {
+        const impostor = noiseKeyPair();
+        const forged = Base64Url.encode(
+          new Uint8Array([...impostor.publicKey, ...new Uint8Array(40)]),
+        );
+        const answers = [
+          { accepted: false, reason: "full" },
+          { accepted: true, to: "impostor" },
+          { accepted: true, handshake: forged },
+        ];
+        const other = connection.subscribe("acme.prod.t3code.env.v1.env-1.open", {
           callback: (_error, message) => {
-            message.respond(JSON.stringify({ accepted: false, reason: "full" }));
+            for (const answer of answers) message.respond(JSON.stringify(answer));
           },
         });
         await connection.flush();
         for (let index = 0; index < 10; index += 1) {
           expect((await fetch(`${address}echo`, { method: "POST", body: "x" })).ok).toBe(true);
         }
-        full.unsubscribe();
+        other.unsubscribe();
+        const stranger = registerNatsRoute({
+          ...route,
+          hostKey: Base64Url.encode(impostor.publicKey),
+        });
+        await expect(fetch(`${stranger}echo`)).rejects.toThrow("another key");
+        const { hostKey: _hostKey, ...unencrypted } = route;
+        await expect(fetch(`${registerNatsRoute(unencrypted)}echo`)).rejects.toThrow(
+          "without encryption",
+        );
       }),
     );
 

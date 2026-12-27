@@ -35,6 +35,11 @@ export const NatsRoute = Schema.Struct({
   environmentId: Schema.String,
   subjectPrefix: Schema.optionalKey(Schema.String.check(Schema.makeFilter(isNatsSubjectPrefix))),
   auth: NatsAuth,
+  /**
+   * The host's public key, which nobody else can answer for. Without it a route is refused, but can
+   * be read: one that cannot would take every other saved environment down with it.
+   */
+  hostKey: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/))),
 });
 export type NatsRoute = typeof NatsRoute.Type;
 
@@ -85,8 +90,10 @@ export const natsAuthenticator = (auth: NatsAuth): Authenticator | undefined => 
  * The address requests over this route are written with. It names the route, not a network host.
  * A pairing link chooses every field, so the name has to be one that no other route can be given.
  */
-export const natsRouteHost = ({ server, environmentId, subjectPrefix }: NatsRoute): string => {
-  const name = JSON.stringify([server, environmentId, subjectPrefix ?? null]);
+export const natsRouteHost = (route: NatsRoute): string => {
+  const { server, environmentId, subjectPrefix, hostKey } = route;
+  const key = hostKey === undefined ? [] : [hostKey];
+  const name = JSON.stringify([server, environmentId, subjectPrefix ?? null, ...key]);
   return `${bytesToHex(sha256(utf8ToBytes(name))).slice(0, 40)}${NATS_ROUTE_HOST_SUFFIX}`;
 };
 

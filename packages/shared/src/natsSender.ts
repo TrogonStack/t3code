@@ -5,16 +5,25 @@ import { natsMaxPayload } from "./natsBroker.ts";
 import { NatsTunnelError } from "./natsErrors.ts";
 import { MAX_CHUNK_BYTES, SendWindow } from "./natsFlow.ts";
 import {
-  FRAME_HEADER_BYTES,
+  FRAME_OVERHEAD_BYTES,
   FrameType,
+  MAX_FRAMES,
   type NatsTunnelHead,
-  nextSequence,
+  type NatsTunnelRequest,
+  sealFrame,
   writeClose,
-  writeFrame,
   writeHead,
+  writeRequest,
 } from "./natsFrames.ts";
+import type { NoiseKeys } from "./natsNoise.ts";
 
 const EMPTY = new Uint8Array(0);
+
+/** Where the other side listens, and what only it can open. */
+export interface NatsTunnelPeer {
+  readonly subject: string;
+  readonly keys: NoiseKeys;
+}
 
 /** One side's half of a tunnel: numbers its frames, and holds data back while the reader is behind. */
 export class TunnelSender {
@@ -22,7 +31,7 @@ export class TunnelSender {
   readonly #onMoved: () => void;
   readonly #onLost: () => void;
   /** Unknown until the tunnel starts; nothing is sent before. */
-  #subject: string | undefined;
+  #peer: NatsTunnelPeer | undefined;
   #sequence = 0;
   /** Either side closed the tunnel, so nothing more is sent. */
   #closed = false;
@@ -40,24 +49,25 @@ export class TunnelSender {
   }
 
   get started(): boolean {
-    return this.#subject !== undefined;
+    return this.#peer !== undefined;
   }
 
   get closed(): boolean {
     return this.#closed;
   }
 
-  start(subject: string): void {
-    this.#subject = subject;
+  start(peer: NatsTunnelPeer): void {
+    this.#peer = peer;
   }
 
   publish(type: number, payload: Uint8Array = EMPTY): void {
-    if (this.#closed || this.#subject === undefined) return;
+    if (this.#closed || this.#peer === undefined) return;
     if (type !== FrameType.Ping) this.#onMoved();
-    const frame = writeFrame({ type, sequence: this.#sequence, payload });
-    this.#sequence = nextSequence(this.#sequence);
     try {
-      this.#connection.publish(this.#subject, frame);
+      if (this.#sequence === MAX_FRAMES) throw new Error("This tunnel has no numbers left.");
+      const frame = sealFrame(this.#peer.keys.send, { type, sequence: this.#sequence, payload });
+      this.#sequence += 1;
+      this.#connection.publish(this.#peer.subject, frame);
     } catch {
       // Closed for good: NATS reopens a dropped connection itself, and keeps what is sent meanwhile.
       this.#closed = true;
@@ -65,18 +75,30 @@ export class TunnelSender {
     }
   }
 
+  request(request: NatsTunnelRequest): Effect.Effect<void, NatsTunnelError> {
+    return this.#headers(FrameType.Request, "request", () => writeRequest(request));
+  }
+
   head(head: NatsTunnelHead): Effect.Effect<void, NatsTunnelError> {
+    return this.#headers(FrameType.Head, "response", () => writeHead(head));
+  }
+
+  #headers(
+    type: number,
+    name: string,
+    write: () => Uint8Array,
+  ): Effect.Effect<void, NatsTunnelError> {
     return Effect.suspend(() => {
-      const payload = writeHead(head);
+      const payload = write();
       const limit = natsMaxPayload(this.#connection);
-      if (payload.byteLength + FRAME_HEADER_BYTES > limit) {
+      if (payload.byteLength + FRAME_OVERHEAD_BYTES > limit) {
         return Effect.fail(
           new NatsTunnelError({
-            reason: `The response headers do not fit the NATS broker's limit of ${String(limit)} bytes.`,
+            reason: `The ${name} headers do not fit the NATS broker's limit of ${String(limit)} bytes.`,
           }),
         );
       }
-      return Effect.sync(() => this.publish(FrameType.Head, payload));
+      return Effect.sync(() => this.publish(type, payload));
     });
   }
 
@@ -93,7 +115,7 @@ export class TunnelSender {
     function* (message: Uint8Array, last: number, part: number) {
       let offset = 0;
       do {
-        const limit = natsMaxPayload(this.#connection) - FRAME_HEADER_BYTES;
+        const limit = natsMaxPayload(this.#connection) - FRAME_OVERHEAD_BYTES;
         const chunk = message.subarray(offset, offset + Math.min(MAX_CHUNK_BYTES, limit));
         offset += chunk.byteLength;
         yield* this.window.waitForRoom(chunk);

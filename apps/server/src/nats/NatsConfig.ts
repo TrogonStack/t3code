@@ -8,8 +8,10 @@ import {
   type NatsAuth,
   type NatsRoute,
 } from "@t3tools/shared/natsRoute";
+import { noiseKeyPair, type NoiseKeyPair } from "@t3tools/shared/natsNoise";
 import { isNatsSubjectPrefix } from "@t3tools/shared/natsSubjects";
 import * as Config from "effect/Config";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -17,6 +19,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as CliError from "effect/cli/CliError";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
 
 export class NatsConfigError extends Schema.TaggedError<NatsConfigError>()("NatsConfigError", {
@@ -31,6 +34,21 @@ export class NatsConfigError extends Schema.TaggedError<NatsConfigError>()("Nats
     return this.message;
   }
 }
+
+/** This server's own key, which every device paired over NATS knows the public half of. */
+export const hostKeyPair = Effect.gen(function* () {
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  return noiseKeyPair(yield* secrets.getOrCreateRandom("nats-host-key", 32));
+}).pipe(
+  Effect.mapError(
+    (cause) => new NatsConfigError({ detail: "Could not read this server's NATS key.", cause }),
+  ),
+);
+
+export const hostIdentity = (environmentId: string, { publicKey }: NoiseKeyPair): HostIdentity => ({
+  environmentId,
+  hostKey: Base64Url.encode(publicKey),
+});
 
 const optional = (name: string) =>
   Config.String(name).pipe(
@@ -112,9 +130,12 @@ const hostConnection = Effect.fnUntraced(function* (
   return { url: new URL(url), auth, ...(yield* prefixField(subjectPrefix)) };
 });
 
+/** The host a device is paired with: nobody without the matching secret key can answer for it. */
+export type HostIdentity = Required<Pick<NatsRoute, "environmentId" | "hostKey">>;
+
 const deviceRoute = Effect.fnUntraced(function* (
   server: string,
-  environmentId: string,
+  host: HostIdentity,
   subjectPrefix: string,
   auth: NatsAuth,
 ) {
@@ -123,7 +144,7 @@ const deviceRoute = Effect.fnUntraced(function* (
   }
   return {
     server,
-    environmentId,
+    ...host,
     auth,
     ...(yield* prefixField(subjectPrefix)),
   } satisfies NatsRoute;
@@ -140,7 +161,7 @@ const subjectPrefixVariable = optional("T3CODE_NATS_SUBJECT_PREFIX").pipe(
  */
 export const resolveClientRoute = Effect.fn("NatsConfig.resolveClientRoute")(
   function* (input: {
-    readonly environmentId: string;
+    readonly host: HostIdentity;
     readonly url: Option.Option<string>;
     readonly credsFile: Option.Option<string>;
     readonly subjectPrefix: Option.Option<string>;
@@ -153,7 +174,7 @@ export const resolveClientRoute = Effect.fn("NatsConfig.resolveClientRoute")(
       : yield* readAuth("T3CODE_NATS_CLIENT");
     return yield* deviceRoute(
       Option.getOrElse(server, () => ""),
-      input.environmentId,
+      input.host,
       Option.getOrElse(input.subjectPrefix, () => "") || (yield* subjectPrefixVariable),
       auth,
     );
@@ -192,9 +213,9 @@ export const readEnvironment = Effect.gen(function* () {
         yield* readAuth("T3CODE_NATS"),
       );
     }).pipe(Effect.catchTags({ ConfigError: unreadableSettings }), Effect.provideContext(context)),
-    device: (environmentId: string) =>
+    device: (host: HostIdentity) =>
       resolveClientRoute({
-        environmentId,
+        host,
         url: Option.none(),
         credsFile: Option.none(),
         subjectPrefix: Option.none(),
@@ -244,11 +265,11 @@ export const savedHost = Effect.fn("NatsConfig.savedHost")(function* (
 export const savedDevice = Effect.fn("NatsConfig.savedDevice")(function* (
   resolver: SecretResolver.SecretResolver["Service"],
   nats: NatsSettings,
-  environmentId: string,
+  host: HostIdentity,
 ) {
   return yield* deviceRoute(
     nats.device.url || nats.host.url,
-    environmentId,
+    host,
     nats.subjectPrefix,
     yield* savedAuth(resolver, nats.device),
   );

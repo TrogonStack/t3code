@@ -28,6 +28,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpServer from "effect/http/HttpServer";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -116,12 +117,17 @@ export const make = Effect.gen(function* () {
   const policy = yield* ManagedPolicy.ManagedPolicy;
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
   const environment = yield* NatsConfig.readEnvironment;
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  const hostKeyPair = NatsConfig.hostKeyPair.pipe(
+    Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
+  );
   const source = environment.configured ? ("environment" as const) : ("settings" as const);
   const status = yield* SubscriptionRef.make<NatsStatus>({ ...OFF, source });
 
   const serve = Effect.fn("NatsBridge.serve")(function* (host: HostConnection) {
     const { address } = yield* HttpServer.HttpServer;
     if (typeof address === "string" || !("port" in address)) return;
+    const keyPair = yield* hostKeyPair;
     const broker = host.url.host;
     const report = (next: Pick<NatsStatus, "state" | "detail">) =>
       SubscriptionRef.set(status, { ...next, source, broker });
@@ -138,6 +144,7 @@ export const make = Effect.gen(function* () {
     yield* serveTunnels({
       connection,
       environmentId,
+      keyPair,
       ...(host.subjectPrefix === undefined ? {} : { subjectPrefix: host.subjectPrefix }),
       server: { host: loopbackUrlHostForAddress(address), port: address.port },
       onError: (detail) =>
@@ -249,11 +256,11 @@ export const make = Effect.gen(function* () {
     );
   }).pipe(Effect.scoped);
 
-  const deviceRoute = environment.configured
-    ? environment.device(environmentId)
-    : natsSettings.pipe(
-        Effect.flatMap((nats) => NatsConfig.savedDevice(resolver, nats, environmentId)),
-      );
+  const deviceRoute = Effect.gen(function* () {
+    const host = NatsConfig.hostIdentity(environmentId, yield* hostKeyPair);
+    if (environment.configured) return yield* environment.device(host);
+    return yield* NatsConfig.savedDevice(resolver, yield* natsSettings, host);
+  });
 
   return NatsBridge.of({
     status: SubscriptionRef.changes(status),

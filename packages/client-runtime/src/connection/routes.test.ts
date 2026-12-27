@@ -57,8 +57,8 @@ const LAN = direct("lan", "http://192.168.1.10:3773/");
 const TAILNET = direct("tailnet", "https://desk.tail1234.ts.net/");
 const PUBLIC = direct("public", "https://desk.example.com/");
 
-it("does not take a NATS link with another sign-in for a saved route", () => {
-  const nats = (token: string): ConnectionRoute => {
+it("takes a NATS link for a saved route only when it leads to the same host", () => {
+  const nats = (token: string, host?: string): ConnectionRoute => {
     const route = direct("nats", "https://route.nats.invalid/");
     return {
       ...route,
@@ -71,14 +71,21 @@ it("does not take a NATS link with another sign-in for a saved route", () => {
               server: "wss://broker.test",
               environmentId: ENVIRONMENT_ID,
               auth: { type: "token", token },
+              ...(host === undefined ? {} : { hostKey: host.padEnd(43, "0") }),
             },
           }),
       ),
     };
   };
-  const saved = [LAN, nats("mine")];
-  expect(findRouteToSameAddress(saved, nats("mine"))).toBe(saved[1]);
-  expect(findRouteToSameAddress(saved, nats("someone else's"))).toBeUndefined();
+  const saved = [LAN, nats("mine", "host")];
+  expect(findRouteToSameAddress(saved, nats("mine", "host"))).toBe(saved[1]);
+  expect(findRouteToSameAddress(saved, nats("changed", "host"))).toBe(saved[1]);
+  expect(findRouteToSameAddress(saved, nats("mine", "impostor"))).toBeUndefined();
+  expect(findRouteToSameAddress(saved, nats("mine"))).toBeUndefined();
+
+  const keyless = [LAN, nats("mine")];
+  expect(findRouteToSameAddress(keyless, nats("mine", "host"))).toBe(keyless[1]);
+  expect(findRouteToSameAddress(keyless, nats("someone else's", "host"))).toBeUndefined();
 });
 
 function learned(id: string, httpBaseUrl: string): ConnectionRoute {

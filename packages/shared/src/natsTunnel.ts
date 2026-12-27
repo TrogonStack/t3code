@@ -5,31 +5,39 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 
 import { isNatsTunnelError, NatsTunnelClosed, type NatsTunnelError } from "./natsErrors.ts";
-import { FrameType, type NatsTunnelHead, readCredit, writeCredit } from "./natsFrames.ts";
+import {
+  FrameType,
+  type NatsTunnelHead,
+  type NatsTunnelRequest,
+  readCredit,
+  writeCredit,
+} from "./natsFrames.ts";
 import { TunnelLiveness } from "./natsLiveness.ts";
 import { type NatsTunnelEvent, TunnelReceiver } from "./natsReceiver.ts";
-import { TunnelSender } from "./natsSender.ts";
+import { type NatsTunnelPeer, TunnelSender } from "./natsSender.ts";
 
 export interface NatsTunnelInput {
   readonly connection: NatsConnection;
   readonly receiveSubject: string;
-  /** On the host, which waits to be picked: where it answers once it is. */
-  readonly answerSubject?: string;
-  /** An HTTP exchange: parts are handed over as they arrive, and it ends when nothing moves. */
-  readonly streamed?: boolean;
-  /** Asked for each frame; data that arrives while it is false ends the tunnel. */
-  readonly acceptsData?: () => boolean;
+  /** On the host, which waits to be picked: the device it offered itself to. */
+  readonly device?: NatsTunnelPeer;
+  /** Asked for each part of a socket's data; what arrives while it is false ends the tunnel. */
+  readonly acceptsSocketData?: () => boolean;
 }
 
 /** Once the tunnel breaks, whatever `use` is doing is interrupted, so it never has to check. */
 export interface NatsTunnel {
-  /** The device picks the host that listens on `subject`, by sending the first frame. */
-  readonly start: (subject: string) => Effect.Effect<void>;
+  /** The device picks a host, by sending it the request. */
+  readonly start: (
+    host: NatsTunnelPeer,
+    request: NatsTunnelRequest,
+  ) => Effect.Effect<void, NatsTunnelError>;
   /**
    * The host waits for that, and may act and answer only then: a copy of it, or its own dead
-   * connection, can have offered itself for the same tunnel.
+   * connection, can have offered itself for the same tunnel. Nobody but the device whose handshake
+   * was answered can send it.
    */
-  readonly picked: Effect.Effect<void>;
+  readonly request: Effect.Effect<NatsTunnelRequest>;
   /**
    * What the other side sent next, for one reader at a time. Asking for it is what lets the sender go
    * on, so a reader that is done with one event before it takes another never falls behind.
@@ -59,8 +67,8 @@ export const withNatsTunnel = <A, E, R>(
 
 // Untraced, like all of this: a span would be per message, or last as long as a socket is open.
 const makeTunnel = Effect.fnUntraced(function* (input: NatsTunnelInput) {
-  const { connection, answerSubject, streamed = false } = input;
-  const started = yield* Deferred.make<void>();
+  const { connection, device } = input;
+  const requested = yield* Deferred.make<NatsTunnelRequest>();
   const broken = yield* Deferred.make<never, NatsTunnelClosed>();
   const breakOff = (reason: string) => {
     const closed = new NatsTunnelClosed({ code: 1006, reason, clean: false });
@@ -71,31 +79,29 @@ const makeTunnel = Effect.fnUntraced(function* (input: NatsTunnelInput) {
     breakOff(reason);
   };
 
-  const liveness = new TunnelLiveness(streamed);
+  const liveness = new TunnelLiveness();
   const sender = new TunnelSender({
     connection,
     onMoved: () => liveness.moved(),
     onLost: () => breakOff("The NATS connection was lost."),
   });
+  const onRequest = (request: NatsTunnelRequest) => {
+    liveness.carries(request.kind);
+    Deferred.doneUnsafe(requested, Exit.succeed(request));
+  };
   const receiver = new TunnelReceiver({
-    streamed,
-    acceptsData: input.acceptsData ?? (() => true),
+    key: device?.keys.receive,
+    onRequest,
+    acceptsSocketData: input.acceptsSocketData ?? (() => true),
     sendCredit: (bytes) => sender.publish(FrameType.Credit, writeCredit(bytes)),
   });
 
-  const begin = (subject: string) => {
-    sender.start(subject);
-    Deferred.doneUnsafe(started, Exit.void);
-  };
-
   const receive = (data: Uint8Array) => {
     if (sender.closed) return;
-    if (!sender.started) {
-      if (answerSubject === undefined) return fail("A NATS frame came too early.");
-      // Comes before the checks, so a device whose first frame was lost is told at once.
-      begin(answerSubject);
-    }
     const frame = receiver.read(data);
+    if (frame === null) return;
+    // Comes before the checks, so a device whose first frame was lost is told at once.
+    if (!sender.started && device !== undefined) sender.start(device);
     if (typeof frame === "string") return fail(frame);
     liveness.heard();
     if (frame.type === FrameType.Ping) return;
@@ -110,8 +116,9 @@ const makeTunnel = Effect.fnUntraced(function* (input: NatsTunnelInput) {
     if (problem !== null) return fail(problem);
     if (frame.type !== FrameType.Close) return;
     sender.stop();
+    if (!Deferred.isDoneUnsafe(requested)) return breakOff("The device asked for nothing.");
     // A slow reader may finish, but on the host it holds a place, so there it has to move.
-    liveness.otherSideClosed({ endsWhenIdle: answerSubject !== undefined });
+    liveness.otherSideClosed({ endsWhenIdle: device !== undefined });
   };
 
   yield* Effect.acquireRelease(
@@ -134,18 +141,20 @@ const makeTunnel = Effect.fnUntraced(function* (input: NatsTunnelInput) {
   );
   yield* liveness
     .watch({
-      started: Deferred.await(started),
+      started: Deferred.await(requested),
       ping: Effect.sync(() => sender.publish(FrameType.Ping)),
     })
     .pipe(Effect.map(fail), Effect.forkScoped);
 
   const tunnel: NatsTunnel = {
-    start: (subject) =>
-      Effect.sync(() => {
-        begin(subject);
-        sender.publish(FrameType.Ping);
+    start: (host, request) =>
+      Effect.suspend(() => {
+        sender.start(host);
+        receiver.start(host.keys.receive, request.kind);
+        onRequest(request);
+        return sender.request(request);
       }),
-    picked: Deferred.await(started),
+    request: Deferred.await(requested),
     next: receiver.next().pipe(
       Effect.flatMap((event) => {
         if (event !== null) return Effect.succeed(event);
