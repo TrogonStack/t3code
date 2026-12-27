@@ -27,6 +27,9 @@ export const NatsTunnelOpenReply = Schema.Struct({
   reason: Schema.optionalKey(Schema.String),
 });
 
+export type NatsTunnelOpenReply = typeof NatsTunnelOpenReply.Type;
+
+export const decodeNatsTunnelOpen = Schema.decodeUnknownSync(Schema.fromJsonString(NatsTunnelOpen));
 export const encodeNatsTunnelOpen = Schema.encodeEffect(Schema.fromJsonString(NatsTunnelOpen));
 export const decodeNatsTunnelOpenReply = Schema.decodeUnknownEffect(
   Schema.fromJsonString(NatsTunnelOpenReply),
