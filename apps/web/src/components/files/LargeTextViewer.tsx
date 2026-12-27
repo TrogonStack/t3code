@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
 import {
   useEffectEvent,
@@ -274,7 +275,7 @@ export default function LargeTextViewer(props: {
         prefix.abort();
         startWorker();
       }, PREFIX_WAIT_MS);
-      void fetch(src, {
+      void t3Fetch(src, {
         headers: { Range: `bytes=0-${FIRST_SCREEN_BYTES - 1}` },
         cache: "no-store",
         signal: prefix.signal,

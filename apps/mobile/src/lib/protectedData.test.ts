@@ -56,7 +56,7 @@ vi.mock("../features/observability/tracing", async () => ({
 }));
 vi.mock("@t3tools/client-runtime/rpc", async () => {
   const Layer = await import("effect/Layer");
-  return { layerRemoteHttpClient: () => Layer.empty };
+  return { layerRemoteHttpClient: () => Layer.empty, layerRemoteWebSocket: () => Layer.empty };
 });
 
 let runtime: typeof import("./runtime").runtime | undefined;

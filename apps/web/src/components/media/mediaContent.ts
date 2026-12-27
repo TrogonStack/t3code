@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { type M, getMessages, msg } from "gt-react";
 
 import { translatableError } from "@t3tools/client-runtime/errors";
@@ -56,7 +57,7 @@ function readDataUrlBlob(src: string, m: M): Blob {
 }
 
 async function fetchMediaBlob(src: string): Promise<Blob> {
-  const response = await fetch(src).catch(() => null);
+  const response = await t3Fetch(src).catch(() => null);
   if (response?.ok) return response.blob();
   // An <img> can show media that fetch() may not read (CORS, CSP, cookies); desktop reads it natively.
   const desktop = typeof window === "undefined" ? undefined : window.desktopBridge;

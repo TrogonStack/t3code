@@ -1,3 +1,4 @@
+import { t3Transport } from "@t3tools/shared/transport";
 import {
   createPreviewFramePainter,
   createPreviewStreamClient,
@@ -109,6 +110,7 @@ export async function openServerPictureInPicture(input: {
     client = createPreviewStreamClient(
       {
         access,
+        transport: t3Transport,
         threadId: input.threadId,
         tabId: input.tabId,
         maxWidth: 1280,

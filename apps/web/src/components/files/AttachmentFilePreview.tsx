@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
 import { useAtomValue } from "@effect/atom-react";
 import { clientHostEnvironmentAtom } from "~/state/clientHostEnvironment";
@@ -305,7 +306,7 @@ export function AttachmentFilePreview(props: {
         : await downloadWithRetry(
             async (_, isRetry) =>
               readFilePreviewResponse(
-                await fetch(url, {
+                await t3Fetch(url, {
                   signal,
                   ...(props.sizeBytes > 0
                     ? { headers: { Range: `bytes=0-${FILE_TEXT_PREVIEW_MAX_BYTES}` } }
@@ -391,7 +392,7 @@ export function AttachmentFilePreview(props: {
     if (props.file) return props.file;
     const target = await prepareDownload();
     if (!target) throw new Error(gt`Reconnect to the environment and try again.`);
-    const response = await fetch(target);
+    const response = await t3Fetch(target);
     if (!response.ok) throw new Error(gt`The file could not be loaded. Try again.`);
     return response.blob();
   };

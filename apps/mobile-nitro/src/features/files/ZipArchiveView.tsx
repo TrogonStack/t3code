@@ -28,6 +28,7 @@ import { msg, part, plural } from "gt-i18n";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { ScrollView, ScrollViewContent, Text, TextInput, View } from "nitro-ui-renderer";
 
+import { t3Fetch } from "../../platform/t3Fetch.ts";
 import { m as mNow, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { copyText } from "../../platform/native.ts";
 import { useUnloadedAssetUrl } from "../../state/assets.ts";
@@ -199,7 +200,7 @@ function ZipArchiveSession(props: {
         sizeBytes,
       });
       if (sizeBytes > props.limit) return tooLarge(sizeBytes);
-      const response = await fetch(url, { signal: abort.signal });
+      const response = await t3Fetch(url, { signal: abort.signal });
       const headerSize = filePreviewResponseSize(response);
       const knownSize = headerSize ?? (sizeBytes > 0 ? sizeBytes : undefined);
       if (response.status === 413 || (headerSize ?? 0) > props.limit) {

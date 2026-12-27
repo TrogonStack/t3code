@@ -46,6 +46,7 @@ import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Image, Text, View } from "nitro-ui-renderer";
 import type { View as NativeView } from "nitro-ui-renderer/hybrids";
 
+import { t3Fetch } from "../../platform/t3Fetch.ts";
 import { m, type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import {
   copyText,
@@ -723,7 +724,7 @@ function runLinkMenuAction(
           if (url === null) return;
           // The file itself, not its link: a share target wants the document.
           const download = new AbortController();
-          const response = await fetch(url, { signal: download.signal });
+          const response = await t3Fetch(url, { signal: download.signal });
           if (!response.ok) {
             download.abort();
             return;

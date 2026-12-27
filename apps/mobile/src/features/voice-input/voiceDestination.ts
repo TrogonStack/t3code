@@ -31,8 +31,8 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { requireOptionalNativeModule } from "expo";
 import { File } from "expo-file-system";
-import { fetch as expoFetch } from "expo/fetch";
 
+import { t3ExpoFetch } from "../../lib/t3ExpoFetch";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
 import { environmentSession, sessionHasScope } from "../../state/session";
@@ -143,7 +143,7 @@ export function runSpeech<A, E>(
                 code: "cancelled",
                 ...translatableMessage(msg("Your transcription choice changed.")),
               });
-            return expoFetch(url, { ...options, redirect: "error" });
+            return t3ExpoFetch(url, { ...options, redirect: "error" });
           }),
           Effect.provide(context),
         ),

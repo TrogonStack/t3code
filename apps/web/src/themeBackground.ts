@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -45,7 +46,7 @@ async function loadBackground(
   if (minted._tag !== "Success" || connection._tag === "None") return null;
   const url = resolveAssetUrl(connection.value.httpBaseUrl, minted.value.relativeUrl);
   if (url === null) return null;
-  const response = await fetch(url, { signal });
+  const response = await t3Fetch(url, { signal });
   if (!response.ok) return null;
   const image = await response.blob();
   return image.type.startsWith("image/") ? URL.createObjectURL(image) : null;

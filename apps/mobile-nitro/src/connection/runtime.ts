@@ -1,6 +1,6 @@
 import * as ClientState from "@t3tools/client-runtime/state/client-state";
 import { Connection } from "@t3tools/client-runtime/connection";
-import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+import { layerRemoteHttpClient, layerRemoteWebSocket } from "@t3tools/client-runtime/rpc";
 import { PullRequestDiffLoader } from "@t3tools/client-runtime/state/pull-requests";
 import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import {
@@ -139,7 +139,7 @@ const traceStartupFetch: typeof platformFetch = (input, init) => {
 };
 
 const layerHost = Layer.mergeAll(
-  NitroWebSocket.layer,
+  layerRemoteWebSocket(NitroWebSocket.layer),
   layerRemoteHttpClient(traceStartupFetch),
   Crypto.layer,
   ConnectionStorage.layer,

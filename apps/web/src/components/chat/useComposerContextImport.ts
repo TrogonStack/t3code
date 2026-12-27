@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { useMessages, msg } from "gt-react";
 
 import {
@@ -94,7 +95,7 @@ const isUnreachable = Schema.is(
 
 async function downloadAttachmentBlob(url: string): Promise<Blob | null> {
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+    const response = await t3Fetch(url, { signal: AbortSignal.timeout(60_000) });
     return response.ok ? await response.blob() : null;
   } catch {
     return null;
