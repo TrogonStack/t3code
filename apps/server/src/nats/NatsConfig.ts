@@ -123,11 +123,12 @@ const hostConnection = Effect.fnUntraced(function* (
   url: string,
   subjectPrefix: string,
   auth: NatsAuth,
+  encryption: boolean,
 ) {
   if (!isNatsServerUrl(url, NATS_SERVER_PROTOCOLS)) {
     return yield* new NatsConfigError({ detail: HOST_URL_DETAIL });
   }
-  return { url: new URL(url), auth, ...(yield* prefixField(subjectPrefix)) };
+  return { url: new URL(url), auth, encryption, ...(yield* prefixField(subjectPrefix)) };
 });
 
 /** The host a device is paired with: nobody without the matching secret key can answer for it. */
@@ -138,6 +139,7 @@ const deviceRoute = Effect.fnUntraced(function* (
   host: HostIdentity,
   subjectPrefix: string,
   auth: NatsAuth,
+  encryption: boolean,
 ) {
   if (!isNatsServerUrl(server, NATS_CLIENT_PROTOCOLS)) {
     return yield* new NatsConfigError({ detail: DEVICE_URL_DETAIL });
@@ -147,12 +149,27 @@ const deviceRoute = Effect.fnUntraced(function* (
     ...host,
     auth,
     ...(yield* prefixField(subjectPrefix)),
+    ...(encryption ? {} : { unencrypted: true as const }),
   } satisfies NatsRoute;
 });
 
 /** One variable for both parties: they meet only on the same subjects. */
 const subjectPrefixVariable = optional("T3CODE_NATS_SUBJECT_PREFIX").pipe(
   Config.map(Option.getOrElse(() => "")),
+);
+
+const encryptionVariable = optional("T3CODE_NATS_ENCRYPTION").pipe(
+  Effect.flatMap(
+    Option.match({
+      onNone: () => Effect.succeed(true),
+      onSome: (value) =>
+        value === "on" || value === "off"
+          ? Effect.succeed(value === "on")
+          : Effect.fail(
+              new NatsConfigError({ detail: "Set T3CODE_NATS_ENCRYPTION to on or off." }),
+            ),
+    }),
+  ),
 );
 
 /**
@@ -177,6 +194,7 @@ export const resolveClientRoute = Effect.fn("NatsConfig.resolveClientRoute")(
       input.host,
       Option.getOrElse(input.subjectPrefix, () => "") || (yield* subjectPrefixVariable),
       auth,
+      yield* encryptionVariable,
     );
   },
   Effect.catchTags({ ConfigError: unreadableSettings }),
@@ -211,6 +229,7 @@ export const readEnvironment = Effect.gen(function* () {
         Option.getOrElse(url, () => ""),
         yield* subjectPrefixVariable,
         yield* readAuth("T3CODE_NATS"),
+        yield* encryptionVariable,
       );
     }).pipe(Effect.catchTags({ ConfigError: unreadableSettings }), Effect.provideContext(context)),
     device: (host: HostIdentity) =>
@@ -257,7 +276,12 @@ export const savedHost = Effect.fn("NatsConfig.savedHost")(function* (
 ) {
   if (!nats.enabled) return Option.none();
   return Option.some(
-    yield* hostConnection(nats.host.url, nats.subjectPrefix, yield* savedAuth(resolver, nats.host)),
+    yield* hostConnection(
+      nats.host.url,
+      nats.subjectPrefix,
+      yield* savedAuth(resolver, nats.host),
+      nats.encryption,
+    ),
   );
 });
 
@@ -272,5 +296,6 @@ export const savedDevice = Effect.fn("NatsConfig.savedDevice")(function* (
     host,
     nats.subjectPrefix,
     yield* savedAuth(resolver, nats.device),
+    nats.encryption,
   );
 });

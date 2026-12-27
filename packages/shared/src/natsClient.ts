@@ -230,7 +230,7 @@ const make = Effect.gen(function* () {
         reason: "This NATS connection is not set up on this device.",
       });
     }
-    const { hostKey, environmentId } = route;
+    const { hostKey, environmentId, unencrypted } = route;
     if (hostKey === undefined) {
       return yield* new NatsTunnelError({
         reason:
@@ -256,7 +256,12 @@ const make = Effect.gen(function* () {
       }),
       Effect.andThen(
         withNatsTunnel({ connection, receiveSubject: subjects.down(id) }, (tunnel) =>
-          findHost(connection, subjects.open, { hostKey, environmentId, id }).pipe(
+          findHost(connection, subjects.open, {
+            hostKey,
+            environmentId,
+            id,
+            encrypted: unencrypted !== true,
+          }).pipe(
             Effect.flatMap(({ to, keys }) =>
               tunnel.start({ subject: subjects.up(to), keys }, wanted),
             ),

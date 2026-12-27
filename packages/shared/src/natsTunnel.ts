@@ -90,7 +90,7 @@ const makeTunnel = Effect.fnUntraced(function* (input: NatsTunnelInput) {
     Deferred.doneUnsafe(requested, Exit.succeed(request));
   };
   const receiver = new TunnelReceiver({
-    key: device?.keys.receive,
+    key: device && (device.keys?.receive ?? null),
     onRequest,
     acceptsSocketData: input.acceptsSocketData ?? (() => true),
     sendCredit: (bytes) => sender.publish(FrameType.Credit, writeCredit(bytes)),
@@ -150,7 +150,7 @@ const makeTunnel = Effect.fnUntraced(function* (input: NatsTunnelInput) {
     start: (host, request) =>
       Effect.suspend(() => {
         sender.start(host);
-        receiver.start(host.keys.receive, request.kind);
+        receiver.start(host.keys?.receive ?? null, request.kind);
         onRequest(request);
         return sender.request(request);
       }),

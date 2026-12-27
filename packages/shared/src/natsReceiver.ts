@@ -39,7 +39,7 @@ export class TunnelReceiver {
   /** On the host, unknown until the request arrives. */
   #kind: NatsTunnelRequest["kind"] | undefined;
   /** Unknown until the tunnel starts; nothing can be read before. */
-  #key: Uint8Array | undefined;
+  #key: Uint8Array | null | undefined;
   readonly #acceptsSocketData: () => boolean;
   readonly #sendCredit: (bytes: number) => void;
   readonly #onRequest: (request: NatsTunnelRequest) => void;
@@ -54,7 +54,7 @@ export class TunnelReceiver {
 
   constructor(input: {
     /** On the host, which knows the device's before it is picked. */
-    readonly key: Uint8Array | undefined;
+    readonly key: Uint8Array | null | undefined;
     readonly acceptsSocketData: () => boolean;
     readonly sendCredit: (bytes: number) => void;
     readonly onRequest: (request: NatsTunnelRequest) => void;
@@ -66,7 +66,7 @@ export class TunnelReceiver {
   }
 
   /** On the device, once it has picked a host. */
-  start(key: Uint8Array, kind: NatsTunnelRequest["kind"]): void {
+  start(key: Uint8Array | null, kind: NatsTunnelRequest["kind"]): void {
     this.#key = key;
     this.#kind = kind;
   }

@@ -2,7 +2,10 @@ import * as Schema from "effect/Schema";
 
 import { NOISE_TAG_BYTES, noiseOpen, noiseSeal } from "./natsNoise.ts";
 
-/** One message on the wire: `[sequence: 4 bytes]`, then `[type: 1 byte][payload]` sealed. */
+/**
+ * One message on the wire: `[sequence: 4 bytes]`, then `[type: 1 byte][payload]`, which is sealed
+ * unless the tunnel has no keys.
+ */
 export interface Frame {
   readonly type: number;
   readonly sequence: number;
@@ -57,11 +60,16 @@ const decoder = new TextDecoder();
 const parseHead = Schema.decodeUnknownSync(Schema.fromJsonString(NatsTunnelHead));
 const parseRequest = Schema.decodeUnknownSync(Schema.fromJsonString(NatsTunnelRequest));
 
-export const sealFrame = (key: Uint8Array, { type, sequence, payload }: Frame): Uint8Array => {
-  const data = new Uint8Array(FRAME_OVERHEAD_BYTES + payload.byteLength);
+export const sealFrame = (
+  key: Uint8Array | null,
+  { type, sequence, payload }: Frame,
+): Uint8Array => {
+  const tagBytes = key === null ? 0 : NOISE_TAG_BYTES;
+  const data = new Uint8Array(SEQUENCE_BYTES + TYPE_BYTES + payload.byteLength + tagBytes);
   new DataView(data.buffer).setUint32(0, sequence);
   data[SEQUENCE_BYTES] = type;
   data.set(payload, SEQUENCE_BYTES + TYPE_BYTES);
+  if (key === null) return data;
   // Sealed in place, which saves a copy of every payload.
   const sealed = data.subarray(SEQUENCE_BYTES);
   noiseSeal(key, sequence, sealed.subarray(0, -NOISE_TAG_BYTES), undefined, sealed);
@@ -75,9 +83,10 @@ export const readSequence = (data: Uint8Array): number =>
     : new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0);
 
 /** Null when the other side did not seal it, whoever sent it. */
-export const openFrame = (key: Uint8Array, data: Uint8Array): Frame | null => {
+export const openFrame = (key: Uint8Array | null, data: Uint8Array): Frame | null => {
   const sequence = readSequence(data);
-  const opened = noiseOpen(key, sequence, data.subarray(SEQUENCE_BYTES));
+  const sealed = data.subarray(SEQUENCE_BYTES);
+  const opened = key === null ? sealed : noiseOpen(key, sequence, sealed);
   if (opened === null || opened.byteLength < TYPE_BYTES) return null;
   return { type: opened[0]!, sequence, payload: opened.subarray(TYPE_BYTES) };
 };
