@@ -1619,7 +1619,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
           Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
         listActiveThreadPage: ({ cursor, limit }) =>
           Effect.succeed({ threads: [parent, child].slice(cursor, cursor + limit), total: 2 }),
-        getShellSnapshot: () => Effect.succeed(makeShellSnapshot([parent, child])),
+        readShellSnapshot: () => Effect.succeed(Effect.succeed(makeShellSnapshot([parent, child]))),
       });
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
@@ -1741,7 +1741,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             threads: threads.slice(cursor, cursor + limit),
             total: threads.length,
           }),
-        getShellSnapshot: () => Effect.succeed(makeShellSnapshot(threads)),
+        readShellSnapshot: () => Effect.succeed(Effect.succeed(makeShellSnapshot(threads))),
       });
       yield* Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
