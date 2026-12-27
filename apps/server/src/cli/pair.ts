@@ -586,15 +586,6 @@ const mintPairingLink = Effect.fn("pair.mintPairingLink")(function* (input: {
   );
 });
 
-const savedNatsRoute = Effect.fn("pair.savedNatsRoute")(function* (environmentId: string) {
-  const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
-  return yield* NatsConfig.savedDevice(
-    yield* SecretResolverService.SecretResolver,
-    settings.nats,
-    environmentId,
-  );
-});
-
 const resolveNatsPairing = Effect.fn("pair.resolveNatsPairing")(function* (input: {
   readonly target: DiscoveredPairTarget;
   readonly url: Option.Option<string>;
@@ -602,26 +593,27 @@ const resolveNatsPairing = Effect.fn("pair.resolveNatsPairing")(function* (input
   readonly subjectPrefix: Option.Option<string>;
   readonly config: ServerConfig.ServerConfig["Service"];
 }) {
-  const { environmentId } = input.target.descriptor;
-  const given = yield* NatsConfig.hasClientSetup(input);
-  const route = given
-    ? yield* NatsConfig.resolveClientRoute({ environmentId, ...input })
-    : yield* savedNatsRoute(environmentId).pipe(
-        Effect.provide(
-          SecretResolver.layer.pipe(
-            Layer.provideMerge(ServerSettings.layer),
-            Layer.provide(
-              Layer.mergeAll(
-                ServerSecretStore.layer,
-                SqlitePersistence.layerCliConfig,
-                ManagedPolicy.layer,
-              ),
-            ),
-            Layer.provide(ServerConfig.layer(input.config)),
-            Layer.provide(Layer.succeed(References.MinimumLogLevel, input.config.logLevel)),
-          ),
-        ),
-      );
+  const route = yield* Effect.gen(function* () {
+    const host = NatsConfig.hostIdentity(
+      input.target.descriptor.environmentId,
+      yield* NatsConfig.hostKeyPair,
+    );
+    if (yield* NatsConfig.hasClientSetup(input)) {
+      return yield* NatsConfig.resolveClientRoute({ host, ...input });
+    }
+    const { nats } = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
+    return yield* NatsConfig.savedDevice(yield* SecretResolverService.SecretResolver, nats, host);
+  }).pipe(
+    Effect.provide(
+      SecretResolver.layer.pipe(
+        Layer.provideMerge(ServerSettings.layer),
+        Layer.provideMerge(ServerSecretStore.layer),
+        Layer.provide(Layer.mergeAll(SqlitePersistence.layerCliConfig, ManagedPolicy.layer)),
+        Layer.provide(ServerConfig.layer(input.config)),
+        Layer.provide(Layer.succeed(References.MinimumLogLevel, input.config.logLevel)),
+      ),
+    ),
+  );
   const baseUrl = natsRouteBaseUrl(route);
   const probed = yield* probeEnvironmentDescriptor(registerNatsRoute(route)).pipe(
     Effect.provide(FetchHttpClient.layer),

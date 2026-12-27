@@ -1053,6 +1053,7 @@ const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
   Layer.provideMerge(ServerLifecycleEvents.layer),
   Layer.provideMerge(
     NatsBridge.layer.pipe(
+      Layer.provide(ServerSecretStore.layer),
       Layer.provide(layerServerEnvironment),
       Layer.provide(SecretResolver.layer),
       Layer.provide(layerServerSettings),
