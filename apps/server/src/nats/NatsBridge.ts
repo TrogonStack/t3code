@@ -127,6 +127,7 @@ export const make = Effect.gen(function* () {
   const serve = Effect.fn("NatsBridge.serve")(function* (host: HostConnection) {
     const { address } = yield* HttpServer.HttpServer;
     if (typeof address === "string" || !("port" in address)) return;
+    const keyPair = yield* hostKeyPair;
     const broker = host.url.host;
     const report = (next: Pick<NatsStatus, "state" | "detail">) =>
       SubscriptionRef.set(status, { ...next, source, broker });
@@ -143,6 +144,7 @@ export const make = Effect.gen(function* () {
     yield* serveTunnels({
       connection,
       environmentId,
+      keyPair,
       ...(host.subjectPrefix === undefined ? {} : { subjectPrefix: host.subjectPrefix }),
       server: { host: loopbackUrlHostForAddress(address), port: address.port },
       onError: (detail) =>

@@ -1,13 +1,19 @@
 import * as Schema from "effect/Schema";
 
-/** One message on the wire: `[type: 1 byte][sequence: 4 bytes][payload]`. */
+import { NOISE_TAG_BYTES, noiseOpen, noiseSeal } from "./natsNoise.ts";
+
+/** One message on the wire: `[sequence: 4 bytes]`, then `[type: 1 byte][payload]` sealed. */
 export interface Frame {
   readonly type: number;
   readonly sequence: number;
   readonly payload: Uint8Array;
 }
 
-export const FRAME_HEADER_BYTES = 5;
+const SEQUENCE_BYTES = 4;
+const TYPE_BYTES = 1;
+export const FRAME_OVERHEAD_BYTES = SEQUENCE_BYTES + TYPE_BYTES + NOISE_TAG_BYTES;
+/** Another frame would seal two with one nonce. */
+export const MAX_FRAMES = 2 ** 32;
 
 export const FrameType = {
   /** Status and headers of an answer. */
@@ -24,6 +30,8 @@ export const FrameType = {
   /** The reader has read this many bytes, so the sender may send as many again. */
   Credit: 7,
   Ping: 8,
+  /** What the device wants. Always its first, unless it closes instead. */
+  Request: 9,
 } as const;
 
 export const NatsHeaderList = Schema.Array(Schema.Tuple([Schema.String, Schema.String]));
@@ -34,32 +42,50 @@ export const NatsTunnelHead = Schema.Struct({
 });
 export type NatsTunnelHead = typeof NatsTunnelHead.Type;
 
+export const NatsTunnelRequest = Schema.Struct({
+  kind: Schema.Literals(["http", "websocket"]),
+  method: Schema.String.check(Schema.isPattern(/^[A-Z]{1,16}$/)),
+  host: Schema.String.check(Schema.isPattern(/^[a-z0-9.-]{1,253}$/)),
+  // One leading slash: `//host` would name another authority.
+  path: Schema.String.check(Schema.isPattern(/^\/(?!\/)[\x21-\x7e]*$/)),
+  headers: NatsHeaderList,
+});
+export type NatsTunnelRequest = typeof NatsTunnelRequest.Type;
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const parseHead = Schema.decodeUnknownSync(Schema.fromJsonString(NatsTunnelHead));
+const parseRequest = Schema.decodeUnknownSync(Schema.fromJsonString(NatsTunnelRequest));
 
-export const nextSequence = (sequence: number): number => (sequence + 1) >>> 0;
-
-export const writeFrame = ({ type, sequence, payload }: Frame): Uint8Array => {
-  const data = new Uint8Array(FRAME_HEADER_BYTES + payload.byteLength);
-  data[0] = type;
-  new DataView(data.buffer).setUint32(1, sequence);
-  data.set(payload, FRAME_HEADER_BYTES);
+export const sealFrame = (key: Uint8Array, { type, sequence, payload }: Frame): Uint8Array => {
+  const data = new Uint8Array(FRAME_OVERHEAD_BYTES + payload.byteLength);
+  new DataView(data.buffer).setUint32(0, sequence);
+  data[SEQUENCE_BYTES] = type;
+  data.set(payload, SEQUENCE_BYTES + TYPE_BYTES);
+  // Sealed in place, which saves a copy of every payload.
+  const sealed = data.subarray(SEQUENCE_BYTES);
+  noiseSeal(key, sequence, sealed.subarray(0, -NOISE_TAG_BYTES), undefined, sealed);
   return data;
 };
 
-/** Null when the data is too short to be a frame. */
-export const readFrame = (data: Uint8Array): Frame | null => {
-  if (data.byteLength < FRAME_HEADER_BYTES) return null;
-  // A true copy: the client reuses its read buffer, and `slice` on a Node Buffer only points into it.
-  const payload = new Uint8Array(data.byteLength - FRAME_HEADER_BYTES);
-  payload.set(data.subarray(FRAME_HEADER_BYTES));
-  return {
-    type: data[0]!,
-    sequence: new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(1),
-    payload,
-  };
+/** Its place among the frames. Not to be believed before the frame is opened. */
+export const readSequence = (data: Uint8Array): number =>
+  data.byteLength < SEQUENCE_BYTES
+    ? -1
+    : new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0);
+
+/** Null when the other side did not seal it, whoever sent it. */
+export const openFrame = (key: Uint8Array, data: Uint8Array): Frame | null => {
+  const sequence = readSequence(data);
+  const opened = noiseOpen(key, sequence, data.subarray(SEQUENCE_BYTES));
+  if (opened === null || opened.byteLength < TYPE_BYTES) return null;
+  return { type: opened[0]!, sequence, payload: opened.subarray(TYPE_BYTES) };
 };
+
+export const writeRequest = (request: NatsTunnelRequest): Uint8Array =>
+  encoder.encode(JSON.stringify(request));
+export const readRequest = (payload: Uint8Array): NatsTunnelRequest =>
+  parseRequest(decoder.decode(payload));
 
 export const writeHead = (head: NatsTunnelHead): Uint8Array => encoder.encode(JSON.stringify(head));
 export const readHead = (payload: Uint8Array): NatsTunnelHead => parseHead(decoder.decode(payload));
@@ -88,4 +114,4 @@ export const writeCredit = (bytes: number): Uint8Array => {
 
 /** Zero, which no reader ever sends, when the payload is not a credit. */
 export const readCredit = (payload: Uint8Array): number =>
-  payload.byteLength === 4 ? new DataView(payload.buffer).getUint32(0) : 0;
+  payload.byteLength === 4 ? new DataView(payload.buffer, payload.byteOffset).getUint32(0) : 0;

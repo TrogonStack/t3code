@@ -9,6 +9,7 @@ const route: NatsRoute = {
   server: "ws://127.0.0.1:1",
   environmentId: "env-1",
   auth: { type: "none" },
+  hostKey: "A".repeat(43),
 };
 const fetch = withNatsFetch(() => Promise.reject(new Error("left the tunnel")));
 const failure = (address = natsRouteBaseUrl(route)) =>

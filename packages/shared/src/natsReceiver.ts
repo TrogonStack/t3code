@@ -8,10 +8,12 @@ import {
   type Frame,
   FrameType,
   type NatsTunnelHead,
-  nextSequence,
+  type NatsTunnelRequest,
+  openFrame,
   readClose,
-  readFrame,
   readHead,
+  readRequest,
+  readSequence,
 } from "./natsFrames.ts";
 
 export type NatsTunnelEvent =
@@ -30,13 +32,17 @@ type Arrived =
     };
 
 /**
- * The other side's half of a tunnel. `accept` checks a frame the moment it arrives, since the sender
- * may not be a T3 Code client, and `next` hands the frames over in turn.
+ * The other side's half of a tunnel. `read` opens a frame and `accept` checks it the moment it
+ * arrives, since the sender may not be a T3 Code client, and `next` hands the frames over in turn.
  */
 export class TunnelReceiver {
-  readonly #streamed: boolean;
-  readonly #acceptsData: () => boolean;
+  /** On the host, unknown until the request arrives. */
+  #kind: NatsTunnelRequest["kind"] | undefined;
+  /** Unknown until the tunnel starts; nothing can be read before. */
+  #key: Uint8Array | undefined;
+  readonly #acceptsSocketData: () => boolean;
   readonly #sendCredit: (bytes: number) => void;
+  readonly #onRequest: (request: NatsTunnelRequest) => void;
   readonly #arrived = Effect.runSync(Queue.unbounded<Arrived, NatsTunnelClosed>());
   readonly #window = new ReceiveWindow();
   readonly #parts = new MessageParts();
@@ -47,22 +53,33 @@ export class TunnelReceiver {
   #reading: Uint8Array | undefined;
 
   constructor(input: {
-    readonly streamed: boolean;
-    readonly acceptsData: () => boolean;
+    /** On the host, which knows the device's before it is picked. */
+    readonly key: Uint8Array | undefined;
+    readonly acceptsSocketData: () => boolean;
     readonly sendCredit: (bytes: number) => void;
+    readonly onRequest: (request: NatsTunnelRequest) => void;
   }) {
-    this.#streamed = input.streamed;
-    this.#acceptsData = input.acceptsData;
+    this.#key = input.key;
+    this.#acceptsSocketData = input.acceptsSocketData;
     this.#sendCredit = input.sendCredit;
+    this.#onRequest = input.onRequest;
   }
 
-  /** The next frame, or what is wrong with it. */
-  read(data: Uint8Array): Frame | string {
-    const frame = readFrame(data);
-    if (frame === null) return "A NATS frame was malformed.";
+  /** On the device, once it has picked a host. */
+  start(key: Uint8Array, kind: NatsTunnelRequest["kind"]): void {
+    this.#key = key;
+    this.#kind = kind;
+  }
+
+  /** The next frame, or what is wrong with it. Null when the other side did not just send this. */
+  read(data: Uint8Array): Frame | string | null {
+    // Others may use the broker too. What they send, or send again, must not even end the tunnel.
+    if (this.#key === undefined || readSequence(data) < this.#sequence) return null;
+    const frame = openFrame(this.#key, data);
+    if (frame === null) return null;
     // NATS can lose a message without telling anyone.
     if (frame.sequence !== this.#sequence) return "NATS dropped part of the stream.";
-    this.#sequence = nextSequence(this.#sequence);
+    this.#sequence += 1;
     return frame;
   }
 
@@ -73,6 +90,15 @@ export class TunnelReceiver {
       if (type === FrameType.Close) return this.#close(payload);
       // Else repeating the end would count as moving, and hold a place on the host for good.
       if (this.#endReceived) return "The other side sent more after its end.";
+      if ((type === FrameType.Request) !== (this.#kind === undefined)) {
+        return "A NATS frame came out of turn.";
+      }
+      if (type === FrameType.Request) {
+        const request = readRequest(payload);
+        this.#kind = request.kind;
+        this.#onRequest(request);
+        return null;
+      }
       if (type === FrameType.End) {
         this.#endReceived = true;
         Queue.offerUnsafe(this.#arrived, { type: "end" });
@@ -100,7 +126,8 @@ export class TunnelReceiver {
     const text = type === FrameType.Text || type === FrameType.TextPart;
     const last = type === FrameType.Text || type === FrameType.Binary;
     if (!text && !last && type !== FrameType.BinaryPart) return "A NATS frame had an unknown type.";
-    if (!this.#acceptsData()) return "Data arrived before the socket opened.";
+    if (this.#kind === "websocket" && !this.#acceptsSocketData())
+      return "Data arrived before the socket opened.";
     if (!this.#window.arrived(payload)) return "The other side broke flow control.";
     Queue.offerUnsafe(this.#arrived, { type: "chunk", payload, text, last });
     return null;
@@ -123,7 +150,7 @@ export class TunnelReceiver {
       const event = yield* Queue.take(this.#arrived);
       if (event.type !== "chunk") return event;
       const { payload, text, last } = event;
-      if (last || this.#streamed) {
+      if (last || this.#kind === "http") {
         this.#reading = payload;
         const message = last ? this.#parts.finish(payload) : payload;
         return {

@@ -1,5 +1,7 @@
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
 
+import { sealFrame } from "./natsFrames.ts";
+
 type Callback = (error: Error | null, message: Msg) => void;
 
 const toBytes = (data: unknown): Uint8Array =>
@@ -79,15 +81,13 @@ export class TestBroker {
   }
 }
 
-/** A raw tunnel frame, for a peer that does not follow the protocol. */
-export const testFrame = (type: number, sequence: number, payload: Uint8Array | string = "") => {
-  const body = toBytes(payload);
-  const frame = new Uint8Array(5 + body.byteLength);
-  frame[0] = type;
-  new DataView(frame.buffer).setUint32(1, sequence);
-  frame.set(body, 5);
-  return frame;
-};
+/** A sealed tunnel frame, for a peer that does not follow the protocol. */
+export const testFrame = (
+  key: Uint8Array,
+  type: number,
+  sequence: number,
+  payload: Uint8Array | string = "",
+) => sealFrame(key, { type, sequence, payload: toBytes(payload) });
 
 export const TestFrame = {
   Head: 0,
@@ -98,4 +98,5 @@ export const TestFrame = {
   Close: 6,
   Credit: 7,
   Ping: 8,
+  Request: 9,
 } as const;

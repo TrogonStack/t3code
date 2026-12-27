@@ -4,10 +4,14 @@ import type * as NodeNet from "node:net";
 
 import { WebSocketServer } from "@effect/platform-node/NodeWS";
 import type { NatsConnection } from "@nats-io/transport-node";
+import { openFrame } from "@t3tools/shared/natsFrames";
+import { greetNatsHost } from "@t3tools/shared/natsHandshake";
+import { noiseKeyPair } from "@t3tools/shared/natsNoise";
 import { TestBroker, TestFrame, testFrame } from "@t3tools/shared/natsTunnel.testkit";
 import { expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import { vi } from "vite-plus/test";
@@ -16,6 +20,8 @@ import { serveTunnels } from "./tunnelBridge.ts";
 
 const HOST = "0123abcd.nats.invalid";
 const ENVIRONMENT = "t3code.env.v1.env-1";
+const keyPair = noiseKeyPair();
+const HOST_KEY = Base64Url.encode(keyPair.publicKey);
 
 let broker: TestBroker;
 let device: NatsConnection;
@@ -76,6 +82,7 @@ const withBridge = (body: () => Promise<void>, hosts = 1) =>
       yield* serveTunnels({
         connection: broker.connect(),
         environmentId: "env-1",
+        keyPair,
         server: { host: "127.0.0.1", port: (origin.address() as NodeNet.AddressInfo).port },
         onError: () => {},
       }).pipe(Scope.provide(serving));
@@ -88,16 +95,31 @@ const withBridge = (body: () => Promise<void>, hosts = 1) =>
 
 const open = async (request: Readonly<Record<string, unknown>>) => {
   const id = `tunnel-${String((nextId += 1)).padStart(12, "0")}`;
+  const greeting = greetNatsHost({ hostKey: HOST_KEY, environmentId: "env-1", id });
+  const reply = await device.request(`${ENVIRONMENT}.open`, greeting.open);
+  const { accepted, handshake } = JSON.parse(reply.string()) as {
+    readonly accepted: boolean;
+    readonly handshake?: string;
+  };
+  const offer = greeting.readOffer(handshake ?? "");
   const frames: Array<{ readonly type: number; readonly text: string }> = [];
-  device.subscribe(`${ENVIRONMENT}.down.${id}`, {
-    callback: (_error, { data }) =>
-      void frames.push({ type: data[0]!, text: new TextDecoder().decode(data.slice(5)) }),
-  });
-  const reply = await device.request(
-    `${ENVIRONMENT}.open`,
+  let sequence = 0;
+  const send = (type: number, payload?: string | Uint8Array) => {
+    if (offer === null) return;
+    const subject = `${ENVIRONMENT}.up.${offer.to}`;
+    device.publish(subject, testFrame(offer.keys.send, type, sequence++, payload));
+  };
+  if (offer !== null) {
+    device.subscribe(`${ENVIRONMENT}.down.${id}`, {
+      callback: (_error, { data }) => {
+        const { type, payload } = openFrame(offer.keys.receive, data)!;
+        frames.push({ type, text: new TextDecoder().decode(payload) });
+      },
+    });
+  }
+  send(
+    TestFrame.Request,
     JSON.stringify({
-      version: 1,
-      id,
       kind: "http",
       method: "GET",
       host: HOST,
@@ -106,14 +128,6 @@ const open = async (request: Readonly<Record<string, unknown>>) => {
       ...request,
     }),
   );
-  const { accepted, to } = JSON.parse(reply.string()) as {
-    readonly accepted: boolean;
-    readonly to?: string;
-  };
-  let sequence = 0;
-  const send = (type: number, payload?: string | Uint8Array) =>
-    device.publish(`${ENVIRONMENT}.up.${to ?? id}`, testFrame(type, sequence++, payload));
-  if (accepted) send(TestFrame.Ping);
   return {
     accepted,
     frames,
@@ -191,13 +205,44 @@ it.live.each([
   ["a line break in the path", { path: "/a\r\nX: 1" }],
   ["a line break in a header", { headers: [["x", "1\r\nX-Forwarded-For: 127.0.0.1"]] }],
   ["CONNECT", { method: "CONNECT" }],
-  ["a wildcard as its ID", { id: "*" }],
-  ["another protocol version", { version: 2 }],
 ] as const)("refuses %s", ([_name, request]) =>
   withBridge(async () => {
     const tunnel = await open(request);
-    expect(tunnel.accepted).toBe(false);
+    await tunnel.ended();
+    expect(tunnel.frames.map(({ type }) => type)).toEqual([TestFrame.Close]);
     expect(openTunnels()).toBe(0);
+    expect(seen).toEqual([]);
+  }),
+);
+
+it.live("offers a tunnel only to a device that knows its key, version, environment and ID", () =>
+  withBridge(async () => {
+    const id = "tunnel-of-its-own";
+    const ask = async (
+      paired: Partial<Parameters<typeof greetNatsHost>[0]> = {},
+      sent: Readonly<Record<string, unknown>> = {},
+    ) => {
+      const greeting = greetNatsHost({ hostKey: HOST_KEY, environmentId: "env-1", id, ...paired });
+      const reply = await device.request(
+        `${ENVIRONMENT}.open`,
+        JSON.stringify({ ...JSON.parse(greeting.open), ...sent }),
+      );
+      return JSON.parse(reply.string()) as { readonly accepted: boolean; readonly reason?: string };
+    };
+    const otherKey = Base64Url.encode(noiseKeyPair().publicKey);
+    expect((await ask({ hostKey: otherKey })).reason).toContain("another key");
+    expect((await ask({ environmentId: "env-2" })).accepted).toBe(false);
+    expect((await ask({}, { id: "tunnel-of-another" })).accepted).toBe(false);
+    expect((await ask({}, { id: "*" })).accepted).toBe(false);
+    expect((await ask({}, { handshake: "" })).accepted).toBe(false);
+    // What the version before encryption sent.
+    const plaintext = { version: 1, kind: "http", method: "GET", host: HOST, path: "/" };
+    expect((await ask({}, { ...plaintext, headers: [], handshake: undefined })).reason).toContain(
+      "Update both",
+    );
+    expect((await ask({}, { version: 1 })).accepted).toBe(false);
+    expect(openTunnels()).toBe(0);
+    expect((await ask()).accepted).toBe(true);
     expect(seen).toEqual([]);
   }),
 );

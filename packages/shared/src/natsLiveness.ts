@@ -1,5 +1,7 @@
 import * as Effect from "effect/Effect";
 
+import type { NatsTunnelRequest } from "./natsFrames.ts";
+
 const START_TIMEOUT = "15 seconds";
 const CHECK_INTERVAL = "15 seconds";
 // Counted in checks, not time, so a machine waking from sleep gets a chance to hear the other side.
@@ -13,10 +15,11 @@ export class TunnelLiveness {
   #silentChecks = 0;
   #idleChecks = 0;
   #otherSideClosed = false;
-  #endsWhenIdle: boolean;
+  #endsWhenIdle = false;
 
-  constructor(endsWhenIdle: boolean) {
-    this.#endsWhenIdle = endsWhenIdle;
+  /** An HTTP exchange has to move. A socket may be quiet for days. */
+  carries(kind: NatsTunnelRequest["kind"]): void {
+    this.#endsWhenIdle = kind === "http";
   }
 
   /** The other side sent something, if only a ping. */
