@@ -55,12 +55,7 @@ export function connectionRoutes(entry: ConnectionCatalogEntry): ReadonlyArray<C
 }
 
 export const natsRoutes = (entry: ConnectionCatalogEntry): ReadonlyArray<NatsRoute> =>
-  connectionRoutes(entry).flatMap(({ profile }) => {
-    const saved = Option.getOrNull(profile);
-    return saved?._tag === "BearerConnectionProfile" && saved.nats !== undefined
-      ? [saved.nats]
-      : [];
-  });
+  connectionRoutes(entry).flatMap((route) => natsRouteOf(route) ?? []);
 
 export function entryWithRoutes(
   entry: ConnectionCatalogEntry,
@@ -258,16 +253,42 @@ export function findRouteToSameAddress(
   route: ConnectionRoute,
 ): ConnectionRoute | undefined {
   const key = routeAddressKey(route);
-  return key === null ? undefined : routes.find((existing) => routeAddressKey(existing) === key);
+  if (key === null) return undefined;
+  return (
+    routes.find((existing) => routeAddressKey(existing) === key) ??
+    routes.find((existing) => lacksHostKeyOf(existing, route))
+  );
+}
+
+const natsRouteOf = ({ profile }: ConnectionRoute): NatsRoute | undefined => {
+  const saved = Option.getOrNull(profile);
+  return saved?._tag === "BearerConnectionProfile" ? saved.nats : undefined;
+};
+
+/**
+ * Saved before links carried the host's key. It cannot connect anymore, so a link that is otherwise
+ * the same, sign-in included, has to be able to replace it.
+ */
+function lacksHostKeyOf(existing: ConnectionRoute, route: ConnectionRoute): boolean {
+  const saved = natsRouteOf(existing);
+  const incoming = natsRouteOf(route);
+  if (saved === undefined || saved.hostKey !== undefined || incoming === undefined) return false;
+  const { hostKey: _hostKey, ...rest } = incoming;
+  return JSON.stringify(saved) === JSON.stringify(rest);
 }
 
 function routeAddressKey(route: ConnectionRoute): string | null {
   const profile = Option.getOrNull(route.profile);
   switch (profile?._tag) {
     case "BearerConnectionProfile":
-      // A NATS address proves nothing by itself: the sign-in decides whose subjects answer, so a
-      // link with another one is no more known than a new address.
-      if (profile.nats !== undefined) return `nats:${JSON.stringify(profile.nats)}`;
+      // Pairing only gets this far when the host proved the key in the link, so a new sign-in for
+      // the same key still leads to the same host.
+      if (profile.nats !== undefined) {
+        const { server, environmentId, subjectPrefix, hostKey } = profile.nats;
+        return hostKey === undefined
+          ? `nats:${JSON.stringify(profile.nats)}`
+          : `nats:${JSON.stringify([server, environmentId, subjectPrefix ?? null, hostKey])}`;
+      }
       return `bearer:${profile.httpBaseUrl.replace(/\/+$/, "")}`;
     case "SshConnectionProfile":
       return `ssh:${sshTargetKey(profile.target)}`;
