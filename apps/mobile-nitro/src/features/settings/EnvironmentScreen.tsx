@@ -18,6 +18,7 @@ import { Note, SettingsPage, ToggleRow } from "./controls.tsx";
 import { selectOnlySettingsEnvironment } from "./EnvironmentPicker.tsx";
 import { ProvidersSection, RoutesSection, ServerUpdateSection } from "./EnvironmentSections.tsx";
 import { NatsSection } from "./NatsScreen.tsx";
+import { SharedThreadsSection } from "./SharedThreadsSection.tsx";
 import { ConnectionEnvironmentRow, setEnvironmentPinned } from "./EnvironmentRows.tsx";
 
 /** apps/mobile's environment detail page: connection, routes, T3 Code updates and providers. */
@@ -96,6 +97,7 @@ export function EnvironmentScreen() {
         />
       </GroupedSection>
       {connected ? <NatsSection environmentId={environmentId} /> : null}
+      {connected ? <SharedThreadsSection environmentId={environmentId} /> : null}
       {outdated ? (
         <ServerUpdateSection environmentId={environmentId} connected={connected} outdated />
       ) : null}
