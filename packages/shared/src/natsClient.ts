@@ -234,7 +234,7 @@ const make = Effect.gen(function* () {
     if (hostKey === undefined) {
       return yield* new NatsTunnelError({
         reason:
-          "This NATS connection was set up without encryption. Update the environment, then pair this device again.",
+          "This NATS connection was set up by an older version. Update the environment, then pair this device again.",
       });
     }
     const { connection, online, lost } = yield* brokerLink({

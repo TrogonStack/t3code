@@ -2336,7 +2336,7 @@
   "832f34306b855de9": "Enter the NATS user.",
   "71211fb31e2b274c": "Enter the sign-in secret.",
   "ef4d0f0ef46c182f": "Use letters, digits, - and _, with dots between parts, up to 100 characters.",
-  "3ac07cbc2089ac1f": "Keeps the broker and the other devices on it from reading traffic or acting as your devices. Turn it off only if you trust all of them. Devices paired while it is off must pair again once it is on.",
+  "408f3fef5fd15eb9": "Keeps the broker and the other devices on it from reading traffic or acting as your devices. Turn it on unless you trust all of them. Devices paired while it is off must pair again once it is on.",
   "3d000b56e95f3150": "Release control",
   "0633c3bcdcb95b2f": "Take control",
   "b8ba763621bcdd70": "The server's browser loaded this page but is not drawing it. Try reloading, or open the page in a browser on this computer.",

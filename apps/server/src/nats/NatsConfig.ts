@@ -161,7 +161,7 @@ const subjectPrefixVariable = optional("T3CODE_NATS_SUBJECT_PREFIX").pipe(
 const encryptionVariable = optional("T3CODE_NATS_ENCRYPTION").pipe(
   Effect.flatMap(
     Option.match({
-      onNone: () => Effect.succeed(true),
+      onNone: () => Effect.succeed(false),
       onSome: (value) =>
         value === "on" || value === "off"
           ? Effect.succeed(value === "on")

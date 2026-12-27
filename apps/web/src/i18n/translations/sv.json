@@ -2588,7 +2588,7 @@
   "832f34306b855de9": "Ange NATS-användaren.",
   "71211fb31e2b274c": "Ange inloggningshemligheten.",
   "ef4d0f0ef46c182f": "Använd bokstäver, siffror, - och _, med punkter mellan delarna, högst 100 tecken.",
-  "3ac07cbc2089ac1f": "Hindrar brokern och andra enheter på den från att läsa trafiken eller utge sig för att vara dina enheter. Stäng bara av det om du litar på alla. Enheter som parkopplas medan det är avstängt måste parkopplas igen när det slås på.",
+  "408f3fef5fd15eb9": "Hindrar brokern och andra enheter på den från att läsa trafiken eller utge sig för att vara dina enheter. Slå på det om du inte litar på alla. Enheter som parkopplas medan det är avstängt måste parkopplas igen när det slås på.",
   "3d000b56e95f3150": "Släpp kontrollen",
   "0633c3bcdcb95b2f": "Ta kontrollen",
   "b8ba763621bcdd70": "Serverns webbläsare har läst in sidan men ritar inte upp den. Försök läsa in den igen, eller öppna sidan i en webbläsare på den här datorn.",

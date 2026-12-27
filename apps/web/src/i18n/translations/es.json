@@ -2818,7 +2818,7 @@
   "832f34306b855de9": "Introduce el usuario de NATS.",
   "71211fb31e2b274c": "Introduce el secreto de inicio de sesión.",
   "ef4d0f0ef46c182f": "Usa letras, números, - y _, con puntos entre las partes, hasta 100 caracteres.",
-  "3ac07cbc2089ac1f": "Impide que el bróker y los demás dispositivos conectados a él lean el tráfico o se hagan pasar por tus dispositivos. Desactívalo solo si confías en todos ellos. Los dispositivos vinculados mientras está desactivado deben volver a vincularse cuando se active.",
+  "408f3fef5fd15eb9": "Impide que el bróker y los demás dispositivos conectados a él lean el tráfico o se hagan pasar por tus dispositivos. Actívalo, salvo que confíes en todos ellos. Los dispositivos vinculados mientras está desactivado deben volver a vincularse cuando se active.",
   "3d000b56e95f3150": "Ceder el control",
   "0633c3bcdcb95b2f": "Tomar el control",
   "b8ba763621bcdd70": "El navegador del servidor cargó esta página, pero no la está dibujando. Prueba a recargarla o abre la página en un navegador de este ordenador.",

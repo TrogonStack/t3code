@@ -2782,7 +2782,7 @@
   "832f34306b855de9": "Digite o usuário NATS.",
   "71211fb31e2b274c": "Digite o segredo de login.",
   "ef4d0f0ef46c182f": "Use letras, números, - e _, com pontos entre as partes, até 100 caracteres.",
-  "3ac07cbc2089ac1f": "Impede que o broker e os outros dispositivos conectados a ele leiam o tráfego ou se passem pelos seus dispositivos. Desative apenas se você confiar em todos eles. Os dispositivos pareados enquanto estiver desativado precisam ser pareados novamente depois que for ativado.",
+  "408f3fef5fd15eb9": "Impede que o broker e os outros dispositivos conectados a ele leiam o tráfego ou se passem pelos seus dispositivos. Ative, a menos que você confie em todos eles. Os dispositivos pareados enquanto estiver desativado precisam ser pareados novamente depois que for ativado.",
   "3d000b56e95f3150": "Liberar o controle",
   "0633c3bcdcb95b2f": "Assumir o controle",
   "b8ba763621bcdd70": "O navegador do servidor carregou esta página, mas não a está desenhando. Tente recarregar ou abra a página em um navegador neste computador.",

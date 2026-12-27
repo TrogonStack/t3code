@@ -67,7 +67,7 @@
     "nats": {
       "value": {
         "enabled": false,
-        "encryption": true,
+        "encryption": false,
         "subjectPrefix": "",
         "host": { "url": "", "method": "none", "user": "", "secret": "" },
         "device": { "url": "", "method": "none", "user": "", "secret": "" }

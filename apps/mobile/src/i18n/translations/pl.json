@@ -3248,7 +3248,7 @@
   "832f34306b855de9": "Wpisz użytkownika NATS.",
   "71211fb31e2b274c": "Wpisz sekret logowania.",
   "ef4d0f0ef46c182f": "Użyj liter, cyfr, - i _, z kropkami między częściami, maksymalnie 100 znaków.",
-  "3ac07cbc2089ac1f": "Uniemożliwia brokerowi i innym podłączonym do niego urządzeniom odczytywanie ruchu oraz podszywanie się pod Twoje urządzenia. Wyłącz tylko wtedy, gdy ufasz im wszystkim. Urządzenia sparowane przy wyłączonej opcji trzeba po jej włączeniu sparować ponownie.",
+  "408f3fef5fd15eb9": "Uniemożliwia brokerowi i innym podłączonym do niego urządzeniom odczytywanie ruchu oraz podszywanie się pod Twoje urządzenia. Włącz, chyba że ufasz im wszystkim. Urządzenia sparowane przy wyłączonej opcji trzeba po jej włączeniu sparować ponownie.",
   "81637e5d81ca080e": "Łączenie",
   "923433741e1c10a2": "Połączono",
   "b1b6544a2908aef6": "Zgłoszenia",

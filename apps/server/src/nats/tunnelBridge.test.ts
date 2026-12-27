@@ -272,10 +272,8 @@ authorization { users: [
           hostKey: Base64Url.encode(impostor.publicKey),
         });
         await expect(fetch(`${stranger}echo`)).rejects.toThrow("another key");
-        const { hostKey: _hostKey, ...unencrypted } = route;
-        await expect(fetch(`${registerNatsRoute(unencrypted)}echo`)).rejects.toThrow(
-          "without encryption",
-        );
+        const { hostKey: _hostKey, ...older } = route;
+        await expect(fetch(`${registerNatsRoute(older)}echo`)).rejects.toThrow("older version");
       }),
     );
 

@@ -3239,7 +3239,7 @@
   "832f34306b855de9": "Enter the NATS user.",
   "71211fb31e2b274c": "Enter the sign-in secret.",
   "ef4d0f0ef46c182f": "Use letters, digits, - and _, with dots between parts, up to 100 characters.",
-  "3ac07cbc2089ac1f": "Keeps the broker and the other devices on it from reading traffic or acting as your devices. Turn it off only if you trust all of them. Devices paired while it is off must pair again once it is on.",
+  "408f3fef5fd15eb9": "Keeps the broker and the other devices on it from reading traffic or acting as your devices. Turn it on unless you trust all of them. Devices paired while it is off must pair again once it is on.",
   "81637e5d81ca080e": "Connecting",
   "923433741e1c10a2": "Connected",
   "b1b6544a2908aef6": "Issues",

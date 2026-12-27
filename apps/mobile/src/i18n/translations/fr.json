@@ -3245,7 +3245,7 @@
   "832f34306b855de9": "Saisissez l’utilisateur NATS.",
   "71211fb31e2b274c": "Saisissez le secret de connexion.",
   "ef4d0f0ef46c182f": "Utilisez des lettres, des chiffres, - et _, avec des points entre les parties, 100 caractères au maximum.",
-  "3ac07cbc2089ac1f": "Empêche le courtier et les autres appareils qui y sont connectés de lire le trafic ou d’agir à la place de vos appareils. Ne désactivez cette option que si vous leur faites confiance à tous. Les appareils associés pendant qu’elle est désactivée devront être associés à nouveau une fois qu’elle sera activée.",
+  "408f3fef5fd15eb9": "Empêche le courtier et les autres appareils qui y sont connectés de lire le trafic ou d’agir à la place de vos appareils. Activez cette option, sauf si vous leur faites confiance à tous. Les appareils associés pendant qu’elle est désactivée devront être associés à nouveau une fois qu’elle sera activée.",
   "81637e5d81ca080e": "Connexion",
   "923433741e1c10a2": "Connecté",
   "b1b6544a2908aef6": "Tickets",

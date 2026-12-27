@@ -26,8 +26,8 @@ const DEFAULT_NATS_CONNECTION: NatsConnectionSettings = {
 
 export const NatsSettings = Schema.Struct({
   enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /** Off lets new pairing links go without; devices that were paired with it keep it. */
-  encryption: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** On refuses devices paired without it; off still takes those that were paired with it. */
+  encryption: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Goes in front of every subject, such as `acme.prod`. Both parties use it; empty for none. */
   subjectPrefix: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   /** How this server signs in. */
@@ -43,7 +43,7 @@ export type NatsSettings = typeof NatsSettings.Type;
 
 export const DEFAULT_NATS_SETTINGS: NatsSettings = {
   enabled: false,
-  encryption: true,
+  encryption: false,
   subjectPrefix: "",
   host: DEFAULT_NATS_CONNECTION,
   device: DEFAULT_NATS_CONNECTION,

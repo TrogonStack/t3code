@@ -3273,7 +3273,7 @@
   "832f34306b855de9": "Gib den NATS-Benutzer ein.",
   "71211fb31e2b274c": "Gib das Anmeldegeheimnis ein.",
   "ef4d0f0ef46c182f": "Verwende Buchstaben, Ziffern, - und _, mit Punkten zwischen den Teilen, höchstens 100 Zeichen.",
-  "3ac07cbc2089ac1f": "Verhindert, dass der Broker und die anderen Geräte dort den Datenverkehr mitlesen oder sich als deine Geräte ausgeben. Schalte das nur aus, wenn du allen vertraust. Geräte, die ohne Verschlüsselung gekoppelt wurden, musst du nach dem Einschalten erneut koppeln.",
+  "408f3fef5fd15eb9": "Verhindert, dass der Broker und die anderen Geräte dort den Datenverkehr mitlesen oder sich als deine Geräte ausgeben. Schalte das ein, außer du vertraust allen. Geräte, die ohne Verschlüsselung gekoppelt wurden, musst du nach dem Einschalten erneut koppeln.",
   "81637e5d81ca080e": "Verbindung wird hergestellt",
   "923433741e1c10a2": "Verbunden",
   "b1b6544a2908aef6": "Issues",

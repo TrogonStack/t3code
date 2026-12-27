@@ -101,7 +101,7 @@ export function natsSubjectPrefixProblem(prefix: string, resolve: M = mSource): 
 export const natsEncryptionDescription = (resolve: M = mSource): string =>
   resolve(
     msg(
-      "Keeps the broker and the other devices on it from reading traffic or acting as your devices. Turn it off only if you trust all of them. Devices paired while it is off must pair again once it is on.",
+      "Keeps the broker and the other devices on it from reading traffic or acting as your devices. Turn it on unless you trust all of them. Devices paired while it is off must pair again once it is on.",
     ),
   );
 
