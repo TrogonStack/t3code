@@ -101,6 +101,10 @@ second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
     any tunnel. A real frame that went missing still shows as a gap in the numbers.
   - The handshake proves the host, not the device. Who the device is stays the business of the token
     inside, as on every other route, so scopes and revocation work unchanged.
+- **Going without encryption is decided by the pairing link, never while connecting.** Anything the two
+  sides could agree on in the open, someone on the broker could ask for. So the host has to allow it, the
+  link has to say it, and the handshake, which still runs, covers what the device asked for. A host that
+  allows it keeps taking encrypted devices.
 - **What the broker can still do.** It sees subjects, sizes, times and frame numbers, can drop traffic, and can refuse
   a tunnel with a message of its own. Anyone it lets in can fill the host's places for tunnels.
 

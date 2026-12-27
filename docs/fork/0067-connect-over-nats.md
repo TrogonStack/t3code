@@ -10,7 +10,7 @@
 - Set it up in Settings or with environment variables, using whatever sign-in the broker has.
 - Pair a device with one link, from Settings or `t3 pair --nats`.
 - Share a broker without trusting it: traffic is encrypted between the device and the host, and the
-  pairing link says which host to believe.
+  pairing link says which host to believe. A setting turns this off for a broker you trust.
 
 ## Why
 
