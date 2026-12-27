@@ -138,7 +138,7 @@ const subjectPrefixVariable = optional("T3CODE_NATS_SUBJECT_PREFIX").pipe(
  * How a paired device reaches the broker. It never falls back to the server's own credentials,
  * which may answer for the environment and so would let the device impersonate it.
  */
-const resolveClientRoute = Effect.fn("NatsConfig.resolveClientRoute")(
+export const resolveClientRoute = Effect.fn("NatsConfig.resolveClientRoute")(
   function* (input: {
     readonly environmentId: string;
     readonly url: Option.Option<string>;
@@ -157,6 +157,22 @@ const resolveClientRoute = Effect.fn("NatsConfig.resolveClientRoute")(
       Option.getOrElse(input.subjectPrefix, () => "") || (yield* subjectPrefixVariable),
       auth,
     );
+  },
+  Effect.catchTags({ ConfigError: unreadableSettings }),
+);
+
+/** Whether flags or variables say how a device connects, so the saved settings are not needed. */
+export const hasClientSetup = Effect.fn("NatsConfig.hasClientSetup")(
+  function* (input: {
+    readonly url: Option.Option<string>;
+    readonly credsFile: Option.Option<string>;
+    readonly subjectPrefix: Option.Option<string>;
+  }) {
+    const names = ["_CLIENT_URL", "_CLIENT_CREDS_FILE", "_CLIENT_NKEY_SEED", "_CLIENT_TOKEN"];
+    const variables = yield* Effect.forEach([...names, "_CLIENT_USER", "_URL"], (name) =>
+      optional(`T3CODE_NATS${name}`),
+    );
+    return [input.url, input.credsFile, input.subjectPrefix, ...variables].some(Option.isSome);
   },
   Effect.catchTags({ ConfigError: unreadableSettings }),
 );
