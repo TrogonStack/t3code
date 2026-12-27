@@ -7,6 +7,7 @@ import {
   createAssetEnvironmentAtoms,
   createProjectFaviconUrlAtomFamily,
   EMPTY_ASSET_URL_ATOM,
+  holdAssetUrl,
   makeRevisionedAssetUrlFamily,
   type OpenAssetUrl,
   retainLoadedAssetUrl,
@@ -15,7 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/assets";
 import { executeAtomQuery, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { msg, useMessages } from "gt-react-native";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Clock from "effect/Clock";
@@ -44,6 +45,12 @@ export const projectFaviconUrlAtom = createProjectFaviconUrlAtomFamily({
   imageCache: projectFaviconDatabaseCache,
   projectClones: environmentProjectCloneListAtom,
 });
+
+/** Keeps a file saved over NATS for as long as this view may show it. */
+function useHeldAssetUrl(url: string | null) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The file cache must know what is on screen, and only unmounting says that it no longer is.
+  useEffect(() => (url === null ? undefined : holdAssetUrl(url)), [url]);
+}
 
 const revisionedAssetUrl = makeRevisionedAssetUrlFamily(assetEnvironment.createUrl);
 
@@ -78,6 +85,7 @@ export function useImageAssetUrlState(
     state._tag === "Failure" && state.reason !== "disconnected",
   );
   if (next !== shown) setShown(next);
+  useHeldAssetUrl(next?.state.url ?? null);
   return state._tag === "Success" ? state : (next?.state ?? state);
 }
 
@@ -253,6 +261,7 @@ export function useUnloadedAssetUrl(url: string | null) {
   const [open, setOpen] = useState<OpenAssetUrl>({ url, isLoaded: false });
   const next = retainLoadedAssetUrl(open, url);
   if (next !== open) setOpen(next);
+  useHeldAssetUrl(next.url);
   return {
     url: next.url,
     /** Call with false when the file fails after all. */

@@ -36,6 +36,18 @@ const MAX_DOWNLOADS = 4;
 // HTML and other documents are left out on purpose: a local copy would lose the server's sandbox.
 const LOADED_BY_URL = /^(?:(?:image|video|audio)\/|application\/pdf$)/;
 
+const heldUrls = new Map<string, number>();
+
+/** Keeps the file behind `url`, if it is one, until the returned release runs. */
+export const holdAssetUrl = (url: string): (() => void) => {
+  heldUrls.set(url, (heldUrls.get(url) ?? 0) + 1);
+  return () => {
+    const holds = (heldUrls.get(url) ?? 1) - 1;
+    if (holds === 0) heldUrls.delete(url);
+    else heldUrls.set(url, holds);
+  };
+};
+
 const keyOf = (environmentId: EnvironmentId, resource: AssetResource, revision: string | null) =>
   JSON.stringify([environmentId, resource, revision]);
 
@@ -68,6 +80,8 @@ export function makeAssetFileCache(store: AssetFileStore) {
     for (const [key, entry] of entries) {
       if (totalBytes + size <= ASSET_FILES_MAX_BYTES) break;
       if (now - entry.usedAt < ASSET_FILE_HELD_MS) break;
+      // While its environment is away nothing is minted, yet a view can still show it.
+      if (heldUrls.has(new URL(entry.url).href)) continue;
       entries.delete(key);
       totalBytes -= entry.size;
       store.remove(entry.url);

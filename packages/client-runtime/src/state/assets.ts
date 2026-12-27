@@ -427,5 +427,5 @@ export function createProjectFaviconUrlAtomFamily<R, E>(input: {
 
 export { resolveAssetUrl } from "./assetUrlMinter.ts";
 export * as AssetUrlMinter from "./assetUrlMinter.ts";
-export { AssetFiles, type AssetFileStore } from "./assetFiles.ts";
+export { AssetFiles, type AssetFileStore, holdAssetUrl } from "./assetFiles.ts";
 export * as ProjectFaviconUrls from "./projectFaviconUrls.ts";
