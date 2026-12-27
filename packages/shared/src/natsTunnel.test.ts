@@ -4,6 +4,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as TestClock from "effect/testing/TestClock";
 
 import { natsBrokerProblem } from "./natsBroker.ts";
@@ -297,9 +298,10 @@ describe("someone else on the broker", () => {
   it.effect("cannot say anything in the tunnel, or end it", () =>
     Effect.gen(function* () {
       const broker = new TestBroker();
-      const { left, right } = yield* pair(broker);
+      const read = yield* Queue.unbounded<void>();
+      const { left, right } = yield* pair(broker, { onData: Queue.offer(read, undefined) });
       yield* left.tunnel.send("one");
-      yield* settle;
+      yield* Queue.take(read);
       const sent = broker.published.filter(({ subject }) => subject === "up");
       const other = broker.connect();
       const altered = testFrame(UP, TestFrame.Text, 2, "altered");
@@ -317,9 +319,9 @@ describe("someone else on the broker", () => {
       ]) {
         other.publish("up", data);
       }
-      yield* settle;
+      // Delivered in order, so all of that has been read by the time this has.
       yield* left.tunnel.send("two");
-      yield* settle;
+      yield* Queue.take(read);
       expect(right.received).toEqual(["one", "two"]);
       expect(right.closes).toEqual([]);
     }),
@@ -331,7 +333,6 @@ describe("someone else on the broker", () => {
       const { left } = yield* pair(broker);
       yield* left.tunnel.send("secret");
       yield* left.tunnel.send("secret");
-      yield* settle;
       const [, first, second] = broker.published.map(({ data }) => data.subarray(4));
       expect(first).toHaveLength("secret".length + 17);
       expect(new TextDecoder().decode(first)).not.toContain("secret");

@@ -7,6 +7,7 @@ afterEach(() => {
 });
 
 const loadNoise = (runtime: "Node" | "a browser") => {
+  vi.restoreAllMocks();
   vi.resetModules();
   if (runtime === "a browser") vi.spyOn(process, "getBuiltinModule").mockReturnValue(undefined);
   return import("./natsNoise.ts");
