@@ -215,23 +215,24 @@ export function isFileResponseMismatch(cause: unknown): boolean {
   );
 }
 
-/** expo-file-system's downloader reads neither `file:` URLs nor every route to an environment. */
+/** Saves what an address names to `file`: another local file, or an environment over any route. */
 export async function saveUrlToFile(
   uri: string,
   file: ExpoFile,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<ExpoFile> {
   const { File } = await import("expo-file-system");
   if (/^(file|content):/.test(uri)) {
     await new File(uri).copy(file);
-  } else if (!platformCanLoad(uri)) {
-    const response = await t3Fetch(uri, { signal });
-    if (!response.ok) throw new Error(`The request failed with status ${response.status}.`);
-    file.create();
-    await file.write(new Uint8Array(await response.arrayBuffer()));
-  } else {
-    await File.downloadFileAsync(uri, file, { signal });
+    return file;
   }
+  // Expo's downloader streams to disk, but reaches only what the platform can load by itself.
+  if (platformCanLoad(uri)) return await File.downloadFileAsync(uri, file, { signal });
+  const response = await t3Fetch(uri, { signal });
+  if (!response.ok) throw new Error(`The request failed with status ${response.status}.`);
+  file.create();
+  await file.write(new Uint8Array(await response.arrayBuffer()));
+  return file;
 }
 
 /** Saves the file a web link names, unless the server answers with an error or a web page. */

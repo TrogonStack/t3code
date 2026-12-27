@@ -105,11 +105,7 @@ function systemPlayback(text: string, settings: ReadAloudSettings): SpeechPlayba
 async function downloadSpeech(url: string, signal: AbortSignal) {
   const file = new File(Paths.cache, `read-aloud-${uuidv4()}.mp3`);
   try {
-    if (platformCanLoad(url)) {
-      return await File.downloadFileAsync(url, file, { signal, idempotent: true });
-    }
-    await saveUrlToFile(url, file, signal);
-    return file;
+    return await saveUrlToFile(url, file, signal);
   } catch (error) {
     deleteSpeech(file);
     throw error;
