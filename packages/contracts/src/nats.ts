@@ -69,3 +69,15 @@ export const NatsSettingsPatch = Schema.Struct({
   device: Schema.optionalKey(NatsConnectionPatch),
 });
 export type NatsSettingsPatch = typeof NatsSettingsPatch.Type;
+
+export const NatsStatusInput = Schema.Struct({});
+
+export const NatsStatus = Schema.Struct({
+  state: Schema.Literals(["off", "connecting", "connected", "failed"]),
+  /** `environment` means T3CODE_NATS_URL is set and the saved settings are not used. */
+  source: Schema.Literals(["settings", "environment"]),
+  /** The broker's host, never its credentials. */
+  broker: Schema.optionalKey(Schema.String),
+  detail: Schema.optionalKey(Schema.String),
+});
+export type NatsStatus = typeof NatsStatus.Type;
