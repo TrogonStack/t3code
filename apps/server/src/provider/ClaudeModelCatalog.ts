@@ -281,6 +281,27 @@ function stripClaudeBackendDecoration(wireModel: string): string {
     .replace(/@[^@]*$/, "");
 }
 
+/** The catalog models that `listedIds`, an endpoint's complete model list, leaves out. */
+export function claudeModelsNotListed(
+  catalog: ClaudeModelCatalog,
+  listedIds: ReadonlyArray<string>,
+): ReadonlySet<string> {
+  const listed = new Set(
+    listedIds.map((id) =>
+      stripClaudeBackendDecoration(
+        stripClaudeContextWindowSuffix(id).toLowerCase().replace(/^.*\//, ""),
+      ).replace(/-\d{8}$/, ""),
+    ),
+  );
+  return new Set(
+    catalog.models.flatMap(({ model }) =>
+      [model.slug, ...(model.aliases ?? [])].some((id) => listed.has(id.toLowerCase()))
+        ? []
+        : [model.slug],
+    ),
+  );
+}
+
 /**
  * On Bedrock, Vertex and similar backends Claude Code does not accept the first-party slug: it
  * either sends it verbatim or, when `availableModels` excludes it, silently runs the default

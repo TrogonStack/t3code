@@ -55,6 +55,7 @@ import {
   claudeOAuthTokenFromEnvironment,
   verifyClaudeOAuthToken,
 } from "./Drivers/ClaudeCredential.ts";
+import { listClaudeEndpointModels } from "./Drivers/ClaudeEndpointModels.ts";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
 import {
   claudeSignedOutMessage,
@@ -80,6 +81,7 @@ import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
   CLAUDE_EFFORT_LEVELS,
   capClaudeCatalogEffort,
+  claudeModelsNotListed,
   type ClaudeEffortCapSource,
   type ClaudeEffortLevel,
   type ClaudeModelCatalog,
@@ -1006,14 +1008,21 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     claudeSettings.customModels,
     capabilities?.models,
   );
-  const models = capClaudeCatalogEffort(
-    modelCatalog,
-    claudeProviderModels(
-      [...resolveClaudeModelsForVersion(modelCatalog, parsedVersion), ...reportedModels],
-      claudeSettings.customModels,
-    ),
-    capabilities?.effortCapSources ?? [],
-  );
+  const modelsWithout = (unserved: ReadonlySet<string>) =>
+    capClaudeCatalogEffort(
+      modelCatalog,
+      claudeProviderModels(
+        [
+          ...resolveClaudeModelsForVersion(modelCatalog, parsedVersion).filter(
+            (model) => !unserved.has(model.slug),
+          ),
+          ...reportedModels,
+        ],
+        claudeSettings.customModels,
+      ),
+      capabilities?.effortCapSources ?? [],
+    );
+  const models = modelsWithout(new Set());
   // Skills are scanned per project when a composer asks (probeClaudeWorkspaceSnapshot), not at startup.
   const skills: ServerProvider["skills"] = [];
   const slashCommands = [COMPACT_SLASH_COMMAND, ...(capabilities?.slashCommands ?? [])];
@@ -1127,12 +1136,19 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     parsedVersion
       ? yield* resolveResetCredits(parsedVersion)
       : undefined;
+  const listedModels =
+    customApiEndpoint && baseUrl
+      ? yield* listClaudeEndpointModels(baseUrl, resolvedEnvironment)
+      : undefined;
+  const unserved = listedModels
+    ? claudeModelsNotListed(modelCatalog, listedModels)
+    : new Set<string>();
   const provider = buildServerProvider({
     presentation: CLAUDE_PRESENTATION,
     enabled: claudeSettings.enabled,
     checkedAt,
-    models,
-    updateRequiredModels,
+    models: unserved.size > 0 ? modelsWithout(unserved) : models,
+    updateRequiredModels: updateRequiredModels.filter((model) => !unserved.has(model.slug)),
     slashCommands: dedupedSlashCommands,
     skills,
     probe: {
@@ -1152,9 +1168,11 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   // Claude Code lists gateway models only while its one gateway cache holds this base URL, and
   // then all of them, including those already configured as custom models. First-party
   // Anthropic has no gateway cache, so its list is complete.
-  return customApiEndpoint && !hasNonCatalogModels
-    ? { ...provider, modelsIncomplete: true }
-    : provider;
+  return {
+    ...provider,
+    ...(customApiEndpoint && !hasNonCatalogModels ? { modelsIncomplete: true } : {}),
+    ...(unserved.size > 0 ? { unservedModels: [...unserved] } : {}),
+  };
 }, Effect.scoped);
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);

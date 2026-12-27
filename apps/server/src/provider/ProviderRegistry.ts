@@ -342,6 +342,7 @@ const mergeProviderModels = (
 ): ReadonlyArray<ServerProvider["models"][number]> => {
   const shouldRetainMissingModels = shouldRetainMissingProviderModels(provider);
   const updateRequiredSlugs = new Set(provider.updateRequiredModels?.map((model) => model.slug));
+  const unservedSlugs = new Set(provider.unservedModels);
   const unavailableSubProviders = new Set(
     provider.subProviders?.flatMap((subProvider) =>
       subProvider.unavailableReason === undefined ? [] : [subProvider.name],
@@ -351,6 +352,7 @@ const mergeProviderModels = (
     (model) =>
       !model.isCustom &&
       !updateRequiredSlugs.has(model.slug) &&
+      !unservedSlugs.has(model.slug) &&
       !unavailableSubProviders.has(model.subProvider ?? ""),
   );
 
