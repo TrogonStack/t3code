@@ -90,7 +90,9 @@ second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
   code stays in the URL fragment, and it never falls back to the host's own sign-in, which can answer
   for the environment.
 - **The broker is trusted with content.** Traffic is not encrypted end to end: a NATS user allowed on
-  the environment's subjects can read it, and one with the host's permissions can answer as it.
+  the environment's subjects can read it, and one with the host's permissions can answer as it. A
+  device's permissions are enough to take another device's token or write into its open socket, so
+  scopes and revocation do not separate devices that share a broker.
 
 ## Access and process ownership are separate
 

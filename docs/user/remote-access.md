@@ -74,7 +74,9 @@ The pairing link holds the device's NATS credentials, and they keep working afte
 
 To keep these under your own naming, set a **Subject prefix** in Settings, or `T3CODE_NATS_SUBJECT_PREFIX`. With `acme.prod`, every subject above starts with `acme.prod.t3code`, and permissions must too. `_INBOX.>` stays as it is. The prefix is part of the pairing link, so after a change, pair devices that use NATS again.
 
-`<id>` is the host's environment ID. The broker can read the traffic. So can any user allowed to subscribe to these subjects, including another device that shares the device user. A user with the host's permissions can also answer in its place. Use a broker you trust, and keep the two users apart.
+`<id>` is the host's environment ID. The broker can read the traffic. A user with the host's permissions can also answer in its place, so keep the two users apart.
+
+**Warning:** any device with these permissions can read what other devices send and receive, and can act as them on the host. Revoking a device in T3 Code does not stop that: change the NATS sign-in too, then pair the others again. Use NATS only with a broker and devices that you trust with full control of the host.
 
 Turn NATS off on a copy of a host. Two hosts with the same environment ID share the requests between them.
 
