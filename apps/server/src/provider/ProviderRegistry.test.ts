@@ -3922,6 +3922,95 @@ it.layer(
       ),
     );
 
+    it.effect.each([
+      {
+        list: "without Claude models",
+        response: { data: [{ id: "DeepSeek-V4.1-Flash" }] },
+        expected: ["DeepSeek-V4.1-Flash"],
+      },
+      {
+        list: "with a dated and a prefixed Claude model",
+        response: {
+          data: [{ id: "claude-opus-4-5-20251101" }, { id: "anthropic/claude-sonnet-5" }],
+        },
+        expected: ["claude-opus-4-5", "claude-sonnet-5", "DeepSeek-V4.1-Flash"],
+      },
+      {
+        list: "with a wildcard",
+        response: { data: [{ id: "anthropic/*" }] },
+        expected: undefined,
+      },
+      {
+        list: "with more pages",
+        response: { data: [{ id: "claude-sonnet-5" }], has_more: true },
+        expected: undefined,
+      },
+      { list: "that is empty", response: { data: [] }, expected: undefined },
+    ])("offers the built-in models of an endpoint list $list", ({ response, expected }) =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; authorization: string | undefined }> = [];
+        const customModels = [{ slug: "DeepSeek-V4.1-Flash", name: "DeepSeek" }];
+        const check = (body: unknown) =>
+          checkClaudeProviderStatus(
+            { ...defaultClaudeSettings, customModels },
+            claudeCapabilities({
+              models: [
+                {
+                  value: "opus",
+                  resolvedModel: "DeepSeek-V4.1-Flash",
+                  displayName: "Opus",
+                  description: "",
+                },
+              ],
+            }),
+            {
+              ANTHROPIC_BASE_URL: "https://gateway.example/proxy/",
+              ANTHROPIC_AUTH_TOKEN: "endpoint-token",
+            },
+          ).pipe(
+            Effect.provideService(
+              HttpClient.HttpClient,
+              HttpClient.make((request) => {
+                requests.push({
+                  url: request.url,
+                  authorization: request.headers["authorization"],
+                });
+                return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body)));
+              }),
+            ),
+            Effect.map((draft): ServerProvider => ({
+              ...draft,
+              instanceId: ProviderInstanceId.make("claudeAgent_gateway"),
+              driver: ProviderDriverKind.make("claudeAgent"),
+            })),
+          );
+        const slugs = (provider: ServerProvider) => provider.models.map((model) => model.slug);
+
+        const unfiltered = yield* check({ error: "not a model list" });
+        assert.include(slugs(unfiltered), "claude-opus-5-6");
+        const listed = yield* check(response);
+
+        assert.deepStrictEqual(new Set(slugs(listed)), new Set(expected ?? slugs(unfiltered)));
+        assert.deepStrictEqual(requests.at(-1), {
+          url: "https://gateway.example/proxy/v1/models?limit=1000",
+          authorization: "Bearer endpoint-token",
+        });
+        // The saved snapshot from before the list was read must not bring them back.
+        assert.deepStrictEqual(
+          new Set(slugs(ProviderRegistry.mergeProviderSnapshot(unfiltered, listed))),
+          new Set(slugs(listed)),
+        );
+      }).pipe(
+        Effect.provide(
+          layerMockSpawner((args) => {
+            const joined = args.join(" ");
+            if (joined === "--version") return { stdout: "9.0.0\n", stderr: "", code: 0 };
+            throw new Error(`Unexpected args: ${joined}`);
+          }),
+        ),
+      ),
+    );
+
     it.effect.each(["firstParty", "gateway"])("uses the settings endpoint: %s", (apiProvider) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;

@@ -80,7 +80,14 @@ export const hydrateCachedProvider = (input: {
   }
 
   const { message: _fallbackMessage, ...fallbackWithoutMessage } = input.fallbackProvider;
-  const models = mergeProviderModels(input.fallbackProvider.models, input.cachedProvider.models);
+  const { unservedModels } = input.cachedProvider;
+  const unservedSlugs = new Set(unservedModels);
+  const models = mergeProviderModels(
+    input.fallbackProvider.models.filter(
+      (model) => model.isCustom || !unservedSlugs.has(model.slug),
+    ),
+    input.cachedProvider.models,
+  );
   const hydratedProvider: ServerProvider = {
     ...fallbackWithoutMessage,
     models: input.fallbackProvider.auth.subscriptionSharing
@@ -98,6 +105,7 @@ export const hydrateCachedProvider = (input: {
     // Not from a probe of this run. An older build can have saved it without an endpoint marker,
     // so analytics does not trust its model names. The first probe replaces it.
     modelsIncomplete: true,
+    ...(unservedModels ? { unservedModels } : {}),
   };
 
   return input.cachedProvider.message
