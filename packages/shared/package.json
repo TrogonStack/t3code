@@ -20,7 +20,9 @@
     "./socketFrameParts": "./src/socketFrameParts.ts",
     "./natsBroker": "./src/natsBroker.ts",
     "./natsErrors": "./src/natsErrors.ts",
+    "./natsFrames": "./src/natsFrames.ts",
     "./natsHandshake": "./src/natsHandshake.ts",
+    "./natsNoise": "./src/natsNoise.ts",
     "./natsSubjects": "./src/natsSubjects.ts",
     "./natsTunnel": "./src/natsTunnel.ts",
     "./natsTunnel.testkit": "./src/natsTunnel.testkit.ts",
@@ -236,6 +238,7 @@
   },
   "dependencies": {
     "@nats-io/nats-core": "3.5.0",
+    "@noble/ciphers": "2.4.0",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@t3tools/contracts": "workspace:*",
