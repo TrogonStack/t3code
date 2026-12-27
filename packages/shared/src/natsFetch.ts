@@ -11,8 +11,25 @@ import { type NatsTunnel } from "./natsTunnel.ts";
 
 const MAX_REDIRECTS = 5;
 const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+const UPLOAD_SLICE_BYTES = 256 * 1024;
 
 type Fetch = typeof globalThis.fetch;
+
+interface LocalFile {
+  readonly mimeType: string;
+  readonly read: () => Promise<ArrayBuffer>;
+}
+
+const localFiles = new Map<string, LocalFile>();
+
+/** For runtimes whose `fetch` cannot read the files that downloads over NATS are saved to. */
+export const serveNatsFile = (url: string, file: LocalFile): void => {
+  localFiles.set(url, file);
+};
+
+export const forgetNatsFile = (url: string): void => {
+  localFiles.delete(url);
+};
 
 interface OutgoingRequest {
   readonly url: URL;
@@ -20,6 +37,7 @@ interface OutgoingRequest {
   readonly headers: Headers;
   readonly body: Uint8Array | null;
   readonly signal: AbortSignal | null;
+  readonly onUploadProgress?: ((fraction: number) => void) | undefined;
 }
 
 /** Turns what arrives into a `Response`. */
@@ -91,8 +109,16 @@ const bufferedAnswer = (url: URL, settle: Settle): Answer => {
   };
 };
 
-const upload = Effect.fnUntraced(function* (tunnel: NatsTunnel, { body }: OutgoingRequest) {
-  if (body !== null && body.byteLength > 0) yield* tunnel.send(body);
+const upload = Effect.fnUntraced(function* (
+  tunnel: NatsTunnel,
+  { body, onUploadProgress }: OutgoingRequest,
+) {
+  const total = body?.byteLength ?? 0;
+  for (let offset = 0; offset < total; offset += UPLOAD_SLICE_BYTES) {
+    const slice = body!.subarray(offset, offset + UPLOAD_SLICE_BYTES);
+    yield* tunnel.send(slice);
+    onUploadProgress?.((offset + slice.byteLength) / total);
+  }
   yield* tunnel.end;
 });
 
@@ -299,8 +325,44 @@ const natsFetch = Effect.fn("NatsFetch.fetch")(function* (
 
 /** Sends requests for NATS routes over NATS and every other request with `base`. */
 export const withNatsFetch = (base: Fetch): Fetch =>
-  Object.assign(
-    (input: RequestInfo | URL, init?: RequestInit) =>
-      isNatsRequest(input) ? natsRuntime.runPromise(natsFetch(input, init)) : base(input, init),
-    base,
+  Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
+    if (localFiles.size > 0 && typeof input === "string") {
+      const file = localFiles.get(input);
+      if (file !== undefined) return fetchLocalFile(input, file);
+    }
+    return isNatsRequest(input)
+      ? natsRuntime.runPromise(natsFetch(input, init))
+      : base(input, init);
+  }, base);
+
+const fetchLocalFile = async (url: string, file: LocalFile) =>
+  bufferedResponse(
+    new URL(url),
+    200,
+    [["content-type", file.mimeType]],
+    new Uint8Array(await file.read()),
+  );
+
+/**
+ * A POST that reports how much of its body has been handed to the broker, which `fetch` cannot.
+ * The URL must be a NATS route.
+ */
+export const sendNatsUpload = (
+  url: string,
+  input: {
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body: Uint8Array;
+    readonly signal: AbortSignal;
+    readonly onProgress?: (fraction: number) => void;
+  },
+): Promise<Response> =>
+  natsRuntime.runPromise(
+    exchange({
+      url: new URL(url),
+      method: "POST",
+      headers: new Headers(input.headers),
+      body: input.body,
+      signal: input.signal,
+      onUploadProgress: input.onProgress,
+    }),
   );

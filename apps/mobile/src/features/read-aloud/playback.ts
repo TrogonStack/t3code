@@ -1,3 +1,4 @@
+import { platformCanLoad } from "@t3tools/shared/transport";
 import {
   appleSystemSpeechRate,
   createEnvironmentReadAloud,
@@ -20,6 +21,7 @@ import type { ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { environmentSession } from "../../state/session";
+import { saveUrlToFile } from "../../lib/attachmentDownload";
 import { createAudioPlaybackSession, disposeAudioPlayer } from "../../lib/audioSession";
 import { uuidv4 } from "../../lib/uuid";
 import { runSpeech } from "../voice-input/voiceDestination";
@@ -103,7 +105,7 @@ function systemPlayback(text: string, settings: ReadAloudSettings): SpeechPlayba
 async function downloadSpeech(url: string, signal: AbortSignal) {
   const file = new File(Paths.cache, `read-aloud-${uuidv4()}.mp3`);
   try {
-    return await File.downloadFileAsync(url, file, { signal, idempotent: true });
+    return await saveUrlToFile(url, file, signal);
   } catch (error) {
     deleteSpeech(file);
     throw error;
@@ -161,8 +163,8 @@ export const readAloudController = createReadAloudController(
     const speech = await environmentReadAloud.start(text, settings, signal, from);
     const rate = speech.rate(settings.speed);
     // AVPlayer needs a finite file to play at a rate other than 1×.
-    const file =
-      Platform.OS === "ios" && rate !== 1 ? await downloadSpeech(speech.url, signal) : null;
+    const needsFile = (Platform.OS === "ios" && rate !== 1) || !platformCanLoad(speech.url);
+    const file = needsFile ? await downloadSpeech(speech.url, signal) : null;
     if (file && signal.aborted) deleteSpeech(file);
     signal.throwIfAborted();
     const player = createAudioPlayer(file?.uri ?? speech.url, { updateInterval: 500 });
@@ -249,7 +251,7 @@ export const readAloudController = createReadAloudController(
       seek: (at) => {
         const seconds = timed?.secondsAt(at);
         if (seconds === undefined) return false;
-        if (Platform.OS === "android") {
+        if (Platform.OS === "android" && !file) {
           // ExoPlayer cannot seek a stream of unknown length; the environment opens it there.
           opensAt = seconds;
           player.replace(speech.urlAt(seconds));

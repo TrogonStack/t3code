@@ -188,7 +188,13 @@ export function createProjectFaviconCache(input: {
       remove(key);
       return null;
     }
-    const revision = getProjectFaviconCacheKey(target.environmentId, target.cwd, url);
+    // A NATS route's local copy names the file after `#/`; the rest of the URL changes per copy.
+    const local = /^(?:blob|data):/.test(url) ? url.indexOf("#/") : -1;
+    const revision = getProjectFaviconCacheKey(
+      target.environmentId,
+      target.cwd,
+      local === -1 ? url : url.slice(local + 1),
+    );
     const cached = entries.get(key);
     if (cached) {
       entries.delete(key);

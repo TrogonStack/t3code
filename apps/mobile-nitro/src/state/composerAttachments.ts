@@ -1,3 +1,4 @@
+import { t3Upload } from "@t3tools/shared/transport";
 import { useAtomValue } from "@effect/atom-react";
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
 import { decodeUndeclaredUtf8Html } from "@t3tools/client-runtime/file-preview";
@@ -291,16 +292,26 @@ async function transfer(
   armStallCheck();
   let status: number;
   try {
-    status = await t3Platform().uploadCacheFile(
-      id,
-      url,
-      attachment.path,
-      attachment.kind === "image" ? imageMimeType(attachment) : attachment.mimeType,
-      (progress) => {
-        armStallCheck();
-        onProgress(progress);
-      },
-    );
+    const mimeType = attachment.kind === "image" ? imageMimeType(attachment) : attachment.mimeType;
+    const reportProgress = (progress: number) => {
+      armStallCheck();
+      onProgress(progress);
+    };
+    ({ status } = await t3Upload(url, {
+      headers: { "Content-Type": mimeType },
+      body: () => t3Platform().readCacheFileBytes(attachment.path),
+      signal,
+      onProgress: reportProgress,
+      platformUpload: async () => ({
+        status: await t3Platform().uploadCacheFile(
+          id,
+          url,
+          attachment.path,
+          mimeType,
+          reportProgress,
+        ),
+      }),
+    }));
   } catch (cause) {
     if (signal.aborted) throw cause;
     onTransportFailure();

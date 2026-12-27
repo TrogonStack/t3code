@@ -1,3 +1,4 @@
+import { platformCanLoad, t3Fetch } from "@t3tools/shared/transport";
 import type { ChatFileAttachment } from "@t3tools/contracts/chatAttachment";
 import * as Schema from "effect/Schema";
 import type { Directory, File as ExpoFile } from "expo-file-system";
@@ -214,6 +215,30 @@ export function isFileResponseMismatch(cause: unknown): boolean {
   );
 }
 
+/** Saves what an address names to `file`: another local file, or an environment over any route. */
+export async function saveUrlToFile(
+  uri: string,
+  file: ExpoFile,
+  signal: AbortSignal,
+): Promise<ExpoFile> {
+  const { File } = await import("expo-file-system");
+  if (/^(file|content):/.test(uri)) {
+    await new File(uri).copy(file);
+    return file;
+  }
+  // Expo's downloader streams to disk, but reaches only what the platform can load by itself.
+  if (platformCanLoad(uri)) return await File.downloadFileAsync(uri, file, { signal });
+  const response = await t3Fetch(uri, { signal });
+  if (!response.ok) {
+    throw new Error(
+      (await getMessages())(msg("The file could not be loaded. Reconnect and try again.")),
+    );
+  }
+  file.create();
+  await file.write(new Uint8Array(await response.arrayBuffer()));
+  return file;
+}
+
 /** Saves the file a web link names, unless the server answers with an error or a web page. */
 async function downloadWebLink(uri: string, file: ExpoFile, signal: AbortSignal): Promise<void> {
   // expo/fetch, not File.downloadFileAsync: that one does not return the Content-Type.
@@ -246,17 +271,14 @@ export async function openAttachmentInViewer(input: {
   readonly signal: AbortSignal;
   readonly webLink?: boolean;
 }): Promise<void> {
-  const { File } = await import("expo-file-system");
   const { requireNativeModule } = await import("expo");
   if (input.signal.aborted) return;
   const cached = await createCachedAttachmentFile(input.attachment);
   try {
-    if (/^(file|content):/.test(input.uri)) {
-      await new File(input.uri).copy(cached.file);
-    } else if (input.webLink) {
+    if (input.webLink && !/^(file|content):/.test(input.uri)) {
       await downloadWebLink(input.uri, cached.file, input.signal);
     } else {
-      await File.downloadFileAsync(input.uri, cached.file, { signal: input.signal });
+      await saveUrlToFile(input.uri, cached.file, input.signal);
     }
     if (input.signal.aborted) return;
     const endHandoff = beginForegroundHandoff();
@@ -284,7 +306,6 @@ export async function downloadAttachmentForPreview(input: {
   readonly allowInlineImage?: boolean;
 }): Promise<AttachmentPreviewFile | null> {
   if (input.signal.aborted) return null;
-  const { File } = await import("expo-file-system");
   const cached = await createCachedAttachmentFile(input.attachment);
   try {
     if (input.signal.aborted) {
@@ -309,7 +330,7 @@ export async function downloadAttachmentForPreview(input: {
         await cached.file.write(Uint8Array.from(bytes));
       }
     } else {
-      await File.downloadFileAsync(input.url, cached.file, { signal: input.signal });
+      await saveUrlToFile(input.url, cached.file, input.signal);
     }
     if (input.signal.aborted) {
       cached.preview.dispose();

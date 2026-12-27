@@ -95,6 +95,11 @@ export const natsRouteBaseUrl = (route: NatsRoute): string => `https://${natsRou
 export const isNatsRouteHost = (hostname: string): boolean =>
   hostname.endsWith(NATS_ROUTE_HOST_SUFFIX);
 
+export const isNatsRouteUrl = (value: string): boolean => {
+  const url = parseUrl(value);
+  return url !== null && isNatsRouteHost(url.hostname);
+};
+
 const toBase64Url = (value: string): string => {
   let binary = "";
   for (const byte of new TextEncoder().encode(value)) binary += String.fromCharCode(byte);
