@@ -4,6 +4,17 @@ import type { NatsConnection } from "@nats-io/nats-core";
 const MIN_BROKER_PAYLOAD_BYTES = 4 * 1024;
 
 /**
+ * NATS reopens a dropped connection and its subscriptions itself. Its default takes minutes to notice
+ * one that died in silence, as after a laptop or phone sleeps.
+ */
+export const NATS_RECONNECT_OPTIONS = {
+  maxReconnectAttempts: -1,
+  pingInterval: 10_000,
+  maxPingOut: 1,
+  ignoreClusterUpdates: true,
+};
+
+/**
  * The largest message the broker takes, which it states when a client connects. Read it when it is
  * needed: after a reconnect it can be another server's.
  */

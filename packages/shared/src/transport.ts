@@ -1,7 +1,9 @@
+import { withNatsFetch } from "./natsFetch.ts";
+
 type Fetch = typeof globalThis.fetch;
 
 /** `t3Fetch` over an app's own `fetch`, for a platform whose native one behaves differently. */
-export const makeT3Fetch = (platformFetch: Fetch): Fetch => platformFetch;
+export const makeT3Fetch = (platformFetch: Fetch): Fetch => withNatsFetch(platformFetch);
 
 /**
  * `fetch` that reaches an environment over whichever route its address names. Code that loads from

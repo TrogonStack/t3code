@@ -26,7 +26,7 @@ export const FrameType = {
   Ping: 8,
 } as const;
 
-const NatsHeaderList = Schema.Array(Schema.Tuple([Schema.String, Schema.String]));
+export const NatsHeaderList = Schema.Array(Schema.Tuple([Schema.String, Schema.String]));
 
 export const NatsTunnelHead = Schema.Struct({
   status: Schema.Int,

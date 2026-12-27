@@ -3,7 +3,7 @@ import { NatsTunnelError } from "./natsErrors.ts";
 const SUBJECT_ROOT = "t3code.env.v1";
 // Leaves room under the 256 characters NATS advises for a whole subject.
 const SUBJECT_PREFIX = /^(?=.{1,100}$)(?!_INBOX(?:\.|$))[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
-const NATS_SUBJECT_TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
+export const NATS_SUBJECT_TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** Subjects of one environment. A broker can grant a client exactly these and its inbox. */
 export interface NatsTunnelSubjects {
