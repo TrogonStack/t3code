@@ -273,7 +273,7 @@ function lacksHostKeyOf(existing: ConnectionRoute, route: ConnectionRoute): bool
   const saved = natsRouteOf(existing);
   const incoming = natsRouteOf(route);
   if (saved === undefined || saved.hostKey !== undefined || incoming === undefined) return false;
-  const { hostKey: _hostKey, ...rest } = incoming;
+  const { hostKey: _hostKey, unencrypted: _unencrypted, ...rest } = incoming;
   return JSON.stringify(saved) === JSON.stringify(rest);
 }
 

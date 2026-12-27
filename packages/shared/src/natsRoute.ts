@@ -40,6 +40,8 @@ export const NatsRoute = Schema.Struct({
    * be read: one that cannot would take every other saved environment down with it.
    */
   hostKey: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{43}$/))),
+  /** Only the pairing link can say so. It is never agreed on while connecting. */
+  unencrypted: Schema.optionalKey(Schema.Literal(true)),
 });
 export type NatsRoute = typeof NatsRoute.Type;
 
@@ -91,9 +93,10 @@ export const natsAuthenticator = (auth: NatsAuth): Authenticator | undefined => 
  * A pairing link chooses every field, so the name has to be one that no other route can be given.
  */
 export const natsRouteHost = (route: NatsRoute): string => {
-  const { server, environmentId, subjectPrefix, hostKey } = route;
+  const { server, environmentId, subjectPrefix, hostKey, unencrypted } = route;
   const key = hostKey === undefined ? [] : [hostKey];
-  const name = JSON.stringify([server, environmentId, subjectPrefix ?? null, ...key]);
+  const kind = unencrypted === true ? ["unencrypted"] : [];
+  const name = JSON.stringify([server, environmentId, subjectPrefix ?? null, ...key, ...kind]);
   return `${bytesToHex(sha256(utf8ToBytes(name))).slice(0, 40)}${NATS_ROUTE_HOST_SUFFIX}`;
 };
 

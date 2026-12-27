@@ -89,8 +89,10 @@ second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
 - **The pairing code carries the broker sign-in.** A device needs the broker before it can pair. The
   code stays in the URL fragment, and it never falls back to the host's own sign-in, which can answer
   for the environment.
-- **The broker and the other devices are not trusted.** Devices usually share one NATS user, which may
-  read every `down` subject and write to every `up` one. So each tunnel starts with the
+- **Encryption is a setting, off by default like on every other route.** Without it the broker and the
+  other devices are trusted: devices usually share one NATS user, which may read every `down` subject
+  and write to every `up` one, so scopes and revocation do not separate them.
+- **With it, neither is trusted.** Each tunnel starts with the
   [Noise](https://noiseprotocol.org/noise.html) handshake NK
   ([`natsNoise.ts`](../../packages/shared/src/natsNoise.ts)): the pairing link carries the host's
   public key, both sides add a key used once, and all that follows is sealed except for the number of
@@ -101,8 +103,13 @@ second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
     any tunnel. A real frame that went missing still shows as a gap in the numbers.
   - The handshake proves the host, not the device. Who the device is stays the business of the token
     inside, as on every other route, so scopes and revocation work unchanged.
-- **What the broker can still do.** It sees subjects, sizes, times and frame numbers, can drop traffic, and can refuse
-  a tunnel with a message of its own. Anyone it lets in can fill the host's places for tunnels.
+- **The pairing link decides, never the connection.** Anything the two sides could agree on in the open,
+  someone on the broker could ask for. So going without encryption takes a host that allows it and a
+  link that says it, and the handshake, which always runs, covers what the device asked for. A host
+  with the setting off still takes devices that were paired with encryption.
+- **What the broker can do in both cases.** It sees subjects, sizes, times and frame numbers, can drop
+  traffic, and can refuse a tunnel with a message of its own. Anyone it lets in can fill the host's
+  places for tunnels.
 
 ## Access and process ownership are separate
 

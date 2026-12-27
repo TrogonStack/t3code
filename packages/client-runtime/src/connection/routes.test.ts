@@ -58,7 +58,7 @@ const TAILNET = direct("tailnet", "https://desk.tail1234.ts.net/");
 const PUBLIC = direct("public", "https://desk.example.com/");
 
 it("takes a NATS link for a saved route only when it leads to the same host", () => {
-  const nats = (token: string, host?: string): ConnectionRoute => {
+  const nats = (token: string, host?: string, unencrypted?: true): ConnectionRoute => {
     const route = direct("nats", "https://route.nats.invalid/");
     return {
       ...route,
@@ -72,6 +72,7 @@ it("takes a NATS link for a saved route only when it leads to the same host", ()
               environmentId: ENVIRONMENT_ID,
               auth: { type: "token", token },
               ...(host === undefined ? {} : { hostKey: host.padEnd(43, "0") }),
+              ...(unencrypted ? { unencrypted } : {}),
             },
           }),
       ),
@@ -80,6 +81,7 @@ it("takes a NATS link for a saved route only when it leads to the same host", ()
   const saved = [LAN, nats("mine", "host")];
   expect(findRouteToSameAddress(saved, nats("mine", "host"))).toBe(saved[1]);
   expect(findRouteToSameAddress(saved, nats("changed", "host"))).toBe(saved[1]);
+  expect(findRouteToSameAddress(saved, nats("mine", "host", true))).toBe(saved[1]);
   expect(findRouteToSameAddress(saved, nats("mine", "impostor"))).toBeUndefined();
   expect(findRouteToSameAddress(saved, nats("mine"))).toBeUndefined();
 

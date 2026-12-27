@@ -165,6 +165,7 @@ it.effect("reads a collected reference again once it is invalidated", () =>
         simlockDeviceHosts,
         nats: {
           enabled: true,
+          encryption: true,
           subjectPrefix: "",
           host: { url: "", method: "creds", user: "", secret: source("nats#host") },
           device: { url: "", method: "creds", user: "", secret: source("nats#device") },

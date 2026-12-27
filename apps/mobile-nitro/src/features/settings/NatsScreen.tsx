@@ -3,6 +3,7 @@ import {
   NATS_SIGN_IN_METHODS,
   natsBrokerUrl,
   natsConnectionProblem,
+  natsEncryptionDescription,
   natsSecretLabel,
   natsSignInMethodLabel,
   natsSubjectPrefixProblem,
@@ -179,6 +180,7 @@ function NatsForm(props: {
   const canWrite = useEnvironmentScope(environmentId, AuthAccessWriteScope);
   const canUseReferences = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const [enabledDraft, setEnabled] = useState<boolean | null>(null);
+  const [encryptionDraft, setEncryption] = useState<boolean | null>(null);
   const [host, setHost] = useState(() => partyDraft(settings.host));
   const [device, setDevice] = useState(() => partyDraft(settings.device));
   const [subjectPrefix, setSubjectPrefix] = useState(settings.subjectPrefix);
@@ -205,6 +207,7 @@ function NatsForm(props: {
   const deviceProblem = problemOf("device", deviceSettled);
   const ready = hostProblem === null && deviceProblem === null;
   const enabled = enabledDraft ?? settings.enabled;
+  const encryption = encryptionDraft ?? settings.encryption;
   const prefixProblem = natsSubjectPrefixProblem(subjectPrefix, m);
   const blocked =
     prefixProblem !== null ||
@@ -223,7 +226,9 @@ function NatsForm(props: {
         input: {
           patch: {
             nats: {
-              enabled,
+              // Only what was changed here, or an old value could undo a change made elsewhere.
+              ...(enabledDraft === null ? {} : { enabled }),
+              ...(encryptionDraft === null ? {} : { encryption }),
               subjectPrefix: subjectPrefix.trim(),
               host: hostSettled.patch,
               device: deviceSettled.patch,
@@ -240,6 +245,7 @@ function NatsForm(props: {
       setHost(saved);
       setDevice(saved);
       setEnabled(null);
+      setEncryption(null);
       setSaves((count) => count + 1);
     } else if (!isAtomCommandInterrupted(result)) {
       setError(
@@ -325,6 +331,16 @@ function NatsForm(props: {
           sameBroker={sameBroker("device")}
           onChange={setDevice}
         />
+        {fromEnvironment ? null : (
+          <GroupedSection key="encryption" footer={natsEncryptionDescription(m)}>
+            <ToggleRow
+              title={m(msg("Encrypt traffic"))}
+              value={encryption}
+              disabled={locked}
+              onChange={setEncryption}
+            />
+          </GroupedSection>
+        )}
         <GroupedSection
           key="prefix"
           title={m(msg("Subject prefix"))}

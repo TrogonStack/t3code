@@ -133,6 +133,7 @@ authorization { users: [
       connection,
       environmentId: "env-1",
       keyPair,
+      requiresEncryption: false,
       subjectPrefix: "acme.prod",
       server: { host: "127.0.0.1", port: (origin.address() as NodeNet.AddressInfo).port },
       onError: (reason) => {
@@ -166,6 +167,24 @@ authorization { users: [
           "x-forwarded-proto": "https",
         });
         expect(seen.at(-1)).not.toHaveProperty("cf-ray");
+      }),
+    );
+
+    it.effect("carries a request unencrypted for a device whose link says so", () =>
+      Effect.promise(async () => {
+        const plain = registerNatsRoute({ ...route, unencrypted: true });
+        const read: Array<string> = [];
+        const listener = connection.subscribe("acme.prod.t3code.env.v1.env-1.up.*", {
+          callback: (_error, message) => void read.push(message.string()),
+        });
+        const send = (to: string) => fetch(`${to}echo`, { method: "POST", body: "readable" });
+        expect(await (await send(address)).text()).toBe("readable");
+        await connection.flush();
+        expect(read.join()).not.toContain("readable");
+        expect(await (await send(plain)).text()).toBe("readable");
+        await connection.flush();
+        expect(read.join()).toContain("readable");
+        listener.unsubscribe();
       }),
     );
 
@@ -253,10 +272,8 @@ authorization { users: [
           hostKey: Base64Url.encode(impostor.publicKey),
         });
         await expect(fetch(`${stranger}echo`)).rejects.toThrow("another key");
-        const { hostKey: _hostKey, ...unencrypted } = route;
-        await expect(fetch(`${registerNatsRoute(unencrypted)}echo`)).rejects.toThrow(
-          "without encryption",
-        );
+        const { hostKey: _hostKey, ...older } = route;
+        await expect(fetch(`${registerNatsRoute(older)}echo`)).rejects.toThrow("older version");
       }),
     );
 

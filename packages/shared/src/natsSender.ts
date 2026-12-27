@@ -19,10 +19,10 @@ import type { NoiseKeys } from "./natsNoise.ts";
 
 const EMPTY = new Uint8Array(0);
 
-/** Where the other side listens, and what only it can open. */
+/** Where the other side listens, and what only it can open. Without keys, anyone can. */
 export interface NatsTunnelPeer {
   readonly subject: string;
-  readonly keys: NoiseKeys;
+  readonly keys: NoiseKeys | null;
 }
 
 /** One side's half of a tunnel: numbers its frames, and holds data back while the reader is behind. */
@@ -65,7 +65,11 @@ export class TunnelSender {
     if (type !== FrameType.Ping) this.#onMoved();
     try {
       if (this.#sequence === MAX_FRAMES) throw new Error("This tunnel has no numbers left.");
-      const frame = sealFrame(this.#peer.keys.send, { type, sequence: this.#sequence, payload });
+      const frame = sealFrame(this.#peer.keys?.send ?? null, {
+        type,
+        sequence: this.#sequence,
+        payload,
+      });
       this.#sequence += 1;
       this.#connection.publish(this.#peer.subject, frame);
     } catch {

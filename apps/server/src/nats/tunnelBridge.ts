@@ -264,6 +264,8 @@ export const serveTunnels = Effect.fn("NatsBridge.serveTunnels")(function* (inpu
   readonly connection: NatsConnection;
   readonly environmentId: string;
   readonly keyPair: NoiseKeyPair;
+  /** Else a device may choose, by the link it was paired with. */
+  readonly requiresEncryption: boolean;
   readonly subjectPrefix?: string;
   readonly server: LocalServer;
   readonly onError: (reason: string) => void;
@@ -302,6 +304,9 @@ export const serveTunnels = Effect.fn("NatsBridge.serveTunnels")(function* (inpu
     const open = decodeOpen(message.string());
     if (open === null) {
       return refuse("The environment does not understand this client. Update both and try again.");
+    }
+    if (open.unencrypted === true && input.requiresEncryption) {
+      return refuse("The environment only takes encrypted connections. Pair this device again.");
     }
     // Only someone else would ask again with the ID of a tunnel that is open.
     if (FiberMap.hasUnsafe(tunnels, open.id)) return;

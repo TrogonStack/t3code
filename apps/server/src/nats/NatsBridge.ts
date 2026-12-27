@@ -71,6 +71,7 @@ interface HostConnection {
   readonly url: URL;
   readonly subjectPrefix?: string;
   readonly auth: NatsAuth;
+  readonly encryption: boolean;
 }
 
 const openConnection = ({ url, auth }: HostConnection) => {
@@ -145,6 +146,7 @@ export const make = Effect.gen(function* () {
       connection,
       environmentId,
       keyPair,
+      requiresEncryption: host.encryption,
       ...(host.subjectPrefix === undefined ? {} : { subjectPrefix: host.subjectPrefix }),
       server: { host: loopbackUrlHostForAddress(address), port: address.port },
       onError: (detail) =>
@@ -236,7 +238,12 @@ export const make = Effect.gen(function* () {
       changes.pipe(Stream.map((current) => current.nats)),
     ).pipe(
       // A new device sign-in must not drop the devices already connected.
-      Stream.map(({ enabled, subjectPrefix, host }) => ({ enabled, subjectPrefix, host })),
+      Stream.map(({ enabled, encryption, subjectPrefix, host }) => ({
+        enabled,
+        encryption,
+        subjectPrefix,
+        host,
+      })),
       Stream.changesWith(Equal.equals),
       Stream.switchMap(() =>
         Stream.fromEffect(

@@ -98,6 +98,13 @@ export function natsSubjectPrefixProblem(prefix: string, resolve: M = mSource): 
     : resolve(msg("Use letters, digits, - and _, with dots between parts, up to 100 characters."));
 }
 
+export const natsEncryptionDescription = (resolve: M = mSource): string =>
+  resolve(
+    msg(
+      "Keeps the broker and the other devices on it from reading traffic or acting as your devices. Turn it on unless you trust all of them. Devices paired while it is off must pair again once it is on.",
+    ),
+  );
+
 export interface NatsStatusPresentation {
   readonly tone: "ok" | "warning" | "neutral";
   readonly label: string;
