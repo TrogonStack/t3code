@@ -1563,6 +1563,33 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
 
+  it.effect("a NATS sign-in stays with the broker it was saved for", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const host = { url: "tls://broker.test", method: "token" as const, secret: "host-fixture" };
+      const device = { url: "", method: "token" as const, secret: "device-fixture" };
+      const secrets = ({ nats }: ServerSettings) => [nats.host.secret, nats.device.secret];
+      const save = (nats: NonNullable<ServerSettingsPatch["nats"]>) =>
+        service.updateSettings({ nats }).pipe(Effect.map(secrets));
+
+      assert.deepEqual(yield* save({ host, device }), ["host-fixture", "device-fixture"]);
+      assert.deepEqual(yield* save({ subjectPrefix: "acme" }), ["host-fixture", "device-fixture"]);
+      // Naming the host's broker is no change, whether the secret is left out or echoed.
+      assert.deepEqual(yield* save({ device: { url: host.url, secret: SECRET_REDACTED } }), [
+        "host-fixture",
+        "device-fixture",
+      ]);
+      yield* save({ device: { url: "" } });
+      // Without a URL of its own, the device follows the host to the new broker.
+      assert.deepEqual(yield* save({ host: { url: "tls://elsewhere.test" } }), ["", ""]);
+      assert.deepEqual(yield* save({ host, device }), ["host-fixture", "device-fixture"]);
+      assert.deepEqual(
+        yield* save({ host: { url: "tls://elsewhere.test", secret: "typed-fixture" } }),
+        ["typed-fixture", ""],
+      );
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect("a kept secret is dropped when the address it is sent to changes", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
@@ -1785,7 +1812,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   it.effect("knows every strictly decoded field that can hold a secret reference", () =>
     Effect.sync(() => {
       // Shipped clients decode these as strings. Each must be covered by the older-client case above.
+      // The NATS fields are the exception: no shipped client ever decoded them as strings.
       assert.deepEqual(strictSecretReferencePaths(ServerSettings.ast), [
+        "nats.host.secret",
+        "nats.device.secret",
         "cloudSpeechCredentials.openai",
         "cloudSpeechCredentials.xai",
         "cloudSpeechCredentials.openrouter",
