@@ -1,10 +1,12 @@
 import {
   connect,
+  errors,
   wsconnect,
   type NatsConnection,
   type NodeConnectionOptions,
 } from "@nats-io/transport-node";
 import type { NatsStatus } from "@t3tools/contracts/nats";
+import { isSecretReference } from "@t3tools/contracts/settingsSecretValue";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import {
   natsAuthenticator,
@@ -15,6 +17,7 @@ import {
 import { NATS_RECONNECT_OPTIONS, natsBrokerProblem } from "@t3tools/shared/natsBroker";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -95,6 +98,17 @@ const openConnection = ({ url, auth }: HostConnection) => {
   });
 };
 
+const isRejectedSignIn = (cause: unknown): boolean =>
+  cause instanceof errors.AuthorizationError ||
+  cause instanceof errors.UserAuthenticationExpiredError;
+
+const checkBroker = (connection: NatsConnection) => {
+  const problem = natsBrokerProblem(connection);
+  return problem === null
+    ? Effect.void
+    : Effect.fail(new NatsConfig.NatsConfigError({ detail: problem }));
+};
+
 /** @public */
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -104,8 +118,6 @@ export const make = Effect.gen(function* () {
   const environment = yield* NatsConfig.readEnvironment;
   const source = environment.configured ? ("environment" as const) : ("settings" as const);
   const status = yield* SubscriptionRef.make<NatsStatus>({ ...OFF, source });
-  const context = yield* Effect.context<never>();
-  const runFork = Effect.runForkWith(context);
 
   const serve = Effect.fn("NatsBridge.serve")(function* (host: HostConnection) {
     const { address } = yield* HttpServer.HttpServer;
@@ -120,17 +132,19 @@ export const make = Effect.gen(function* () {
       ),
       (open) => Effect.promise(() => open.close().catch(() => {})),
     );
-    const limitProblem = natsBrokerProblem(connection);
-    if (limitProblem !== null) {
-      return yield* new NatsConfig.NatsConfigError({ detail: limitProblem });
-    }
+    yield* checkBroker(connection);
+    // NATS does not repeat a subscription that the broker refused, so only a new connection does.
+    const refused = yield* Deferred.make<never, NatsConfig.NatsConfigError>();
     yield* serveTunnels({
       connection,
       environmentId,
       ...(host.subjectPrefix === undefined ? {} : { subjectPrefix: host.subjectPrefix }),
       server: { host: loopbackUrlHostForAddress(address), port: address.port },
-      onError: (detail) => void runFork(report({ state: "failed", detail })),
+      onError: (detail) =>
+        Deferred.doneUnsafe(refused, Effect.fail(new NatsConfig.NatsConfigError({ detail }))),
     });
+    // The broker refuses a subscription before it answers this.
+    yield* Effect.promise(() => connection.flush()).pipe(Effect.raceFirst(Deferred.await(refused)));
     yield* report({ state: "connected" });
     yield* Effect.logInfo("Reachable over NATS", { broker });
     yield* Stream.fromAsyncIterable(
@@ -142,22 +156,36 @@ export const make = Effect.gen(function* () {
           case "disconnect":
             return report({ state: "connecting" });
           case "reconnect":
-            return report({ state: "connected" });
+            // It may be another broker by now, or the same one with new limits.
+            return Effect.andThen(checkBroker(connection), report({ state: "connected" }));
           case "error":
-            return report({ state: "failed", detail: event.error.message });
+            return isRejectedSignIn(event.error)
+              ? Effect.fail(
+                  new NatsConfig.NatsConfigError({
+                    detail: event.error.message,
+                    cause: event.error,
+                  }),
+                )
+              : report({ state: "failed", detail: event.error.message });
           default:
             return Effect.void;
         }
       }),
+      Effect.raceFirst(Deferred.await(refused)),
     );
     return yield* new NatsConfig.NatsConfigError({ detail: "The NATS connection ended." });
   });
 
   const follow = Effect.fn("NatsBridge.follow")(
-    function* (load: Effect.Effect<Option.Option<HostConnection>, NatsConfig.NatsConfigError>) {
+    function* (
+      load: Effect.Effect<Option.Option<HostConnection>, NatsConfig.NatsConfigError>,
+      forgetSignIn: Effect.Effect<void> = Effect.void,
+    ) {
       const host = yield* load;
       if (Option.isNone(host)) return yield* SubscriptionRef.set(status, { ...OFF, source });
-      return yield* Effect.scoped(serve(host.value));
+      return yield* Effect.scoped(serve(host.value)).pipe(
+        Effect.tapError(({ cause }) => (isRejectedSignIn(cause) ? forgetSignIn : Effect.void)),
+      );
     },
     Effect.tapError((error) =>
       SubscriptionRef.update(status, (current) => ({
@@ -205,7 +233,16 @@ export const make = Effect.gen(function* () {
       Stream.changesWith(Equal.equals),
       Stream.switchMap(() =>
         Stream.fromEffect(
-          follow(natsSettings.pipe(Effect.flatMap((nats) => NatsConfig.savedHost(resolver, nats)))),
+          follow(
+            natsSettings.pipe(Effect.flatMap((nats) => NatsConfig.savedHost(resolver, nats))),
+            // It may have changed at the secret provider since it was read.
+            natsSettings.pipe(
+              Effect.flatMap(({ host: { secret } }) =>
+                isSecretReference(secret) ? resolver.invalidate([secret]) : Effect.void,
+              ),
+              Effect.ignore,
+            ),
+          ),
         ),
       ),
       Stream.runDrain,
