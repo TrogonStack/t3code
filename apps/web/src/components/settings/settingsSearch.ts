@@ -1899,6 +1899,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "nats",
+    title: msg("NATS"),
+    to: "/settings/access",
+    searchTerms: [msg("broker remote connection creds nkey token pairing link devices synadia")],
+  },
+  {
     id: "linked-environments",
     peerLinksOnly: true,
     title: msg("Linked environments"),

@@ -54,6 +54,7 @@ import { EnvironmentSandboxSummary } from "./SandboxesSettings";
 import { ClientStorageSetting } from "./ClientStorageSetting";
 import { useSearchableSetting } from "./settingsSearch";
 import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
+import { NatsSettingsSection } from "./NatsSettingsSection";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import { EnvironmentsMap } from "./EnvironmentsMap";
@@ -389,9 +390,14 @@ function ConnectionsSettingsContent({
   const [createdPairingCredentials, setCreatedPairingCredentials] = useState<
     ReadonlyMap<string, string>
   >(() => new Map());
+  const [createdNatsLinks, setCreatedNatsLinks] = useState<
+    ReadonlyMap<string, NonNullable<AuthPairingCredentialResult["nats"]>>
+  >(() => new Map());
   const [newestPairingLinkId, setNewestPairingLinkId] = useState<string | null>(null);
   const handlePairingLinkCreated = (created: AuthPairingCredentialResult, watched: boolean) => {
     setCreatedPairingCredentials((current) => new Map(current).set(created.id, created.credential));
+    const { nats } = created;
+    if (nats) setCreatedNatsLinks((current) => new Map(current).set(created.id, nats));
     if (watched) setNewestPairingLinkId(created.id);
   };
   const [addBackendDialogOpen, setAddBackendDialogOpen] = useState(false);
@@ -1143,6 +1149,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             sharing: {
               newestLinkId: newestPairingLinkId,
               credentials: createdPairingCredentials,
+              natsLinks: createdNatsLinks,
               servedByEnvironment: isPrimaryAccess,
               endpointUrl: desktopServerExposureState?.endpointUrl,
               endpoints: visibleDesktopAdvertisedEndpoints,
@@ -1326,6 +1333,13 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
               </details>
             ) : null}
           </SettingsSection>
+
+          {canReadAccess && accessServerConfig?.settings.nats ? (
+            <NatsSettingsSection
+              environmentId={accessEnvironmentId}
+              settings={accessServerConfig.settings.nats}
+            />
+          ) : null}
 
           <AlertDialog
             open={pendingDesktopServerExposureMode !== null && canManageLocalBackend}

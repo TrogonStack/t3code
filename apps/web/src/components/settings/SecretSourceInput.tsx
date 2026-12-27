@@ -229,6 +229,8 @@ type SecretSourceInputProps = Omit<ComponentProps<typeof SecretInput>, "value" |
   readonly onSecretChange: (secret: SecretReference | undefined) => void;
   /** Whether the selected source and committed field can be saved or used. */
   readonly onValidityChange?: (valid: boolean) => void;
+  /** Replaces the single-line field for a typed value, such as with a multi-line one. */
+  readonly typedField?: ReactNode;
   /** Places the parts in the caller's layout; `source` is null when there is nothing to pick. */
   readonly children?: (parts: {
     readonly source: ReactNode;
@@ -243,6 +245,7 @@ export function SecretSourceInput({
   sources,
   onSecretChange,
   onValidityChange,
+  typedField,
   children,
   ...rest
 }: SecretSourceInputProps) {
@@ -281,7 +284,7 @@ export function SecretSourceInput({
 
   const valueField =
     provider === null ? (
-      <SecretInput {...input} />
+      (typedField ?? <SecretInput {...input} />)
     ) : (
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex min-w-0 items-center gap-1.5">

@@ -108,6 +108,7 @@ export type SettingsLinkScreen =
         | "AccessPermissions"
         | "AccessClient"
         | "PairingLink"
+        | "Nats"
         | "AddEnvironment"
         | "ServerSettings"
         | "ProviderEnvironments"

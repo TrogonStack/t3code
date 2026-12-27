@@ -1,4 +1,8 @@
-import type { AuthAccessSnapshot, AuthEnvironmentScope } from "@t3tools/contracts/auth";
+import type {
+  AuthAccessSnapshot,
+  AuthEnvironmentScope,
+  AuthPairingCredentialResult,
+} from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Atom from "effect/reactivity/Atom";
@@ -11,6 +15,8 @@ export interface CreatedPairingLink {
   readonly id: string;
   readonly environmentId: EnvironmentId;
   readonly credential: string;
+  /** The same code for a device that connects over NATS; its credential holds the NATS sign-in. */
+  readonly nats?: AuthPairingCredentialResult["nats"];
   readonly label: string | undefined;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly expiresAt: string;

@@ -6,6 +6,7 @@ import {
   pairingScopePreset,
   pairingScopeWarning,
   pairingShareOptions,
+  type PairingShareOption,
   resolveAdvertisedEndpointPairingUrl,
   resolveCurrentOriginPairingUrl,
   resolveDirectPairingUrl,
@@ -62,6 +63,7 @@ import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
 import { authEnvironment } from "~/state/auth";
 import { readEnvironmentScope } from "~/state/session";
+import { qrCodePath } from "@t3tools/client-runtime/qr-code-path";
 import { useManagedPolicy, usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { ManagedControl } from "../ManagedPolicy";
@@ -131,12 +133,23 @@ function endpointRowClassName(isAvailable: boolean) {
   );
 }
 
+/** A link carrying a `.creds` file can be longer than any QR code holds. */
+function fitsQrCode(value: string): boolean {
+  try {
+    qrCodePath(value, "L", 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 type PairingLinkListRowProps = {
   environmentId: EnvironmentId | null;
   pairingLink: AccessPairingLink;
   /** The environment isn't answering, so the link may have ended since it was listed. */
   mayBeUsed?: boolean;
   credential: string | undefined;
+  nats?: AuthPairingCredentialResult["nats"] | undefined;
   defaultShareOpen: boolean;
   /** Whether this page is served by the environment the link pairs with. */
   servedByEnvironment: boolean;
@@ -153,6 +166,7 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
   pairingLink,
   mayBeUsed = false,
   credential,
+  nats,
   defaultShareOpen,
   servedByEnvironment,
   endpointUrl,
@@ -202,6 +216,10 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
       : servedByEnvironment
         ? currentOriginPairingUrl
         : null);
+  const natsPairingUrl = nats
+    ? resolveHostedPairingUrl(nats.httpBaseUrl, nats.credential, hostedAppUrl)
+    : null;
+  const natsWarning = gt`This NATS link holds long-lived NATS credentials. Share it only with your own devices.`;
   const [failedCopyValue, setFailedCopyValue] = useState<string | null>(null);
   const revealValue = failedCopyValue ?? shareablePairingUrl ?? credential ?? "";
   const isRevealValueUrl = revealValue !== credential;
@@ -257,14 +275,41 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
   const expiresAbsolute = formatAccessTimestamp(pairingLink.expiresAt, timestampFormat);
 
   const primaryLabel = pairingLink.label ?? gt`Pairing link`;
-  const selectedQrOption = selectPairingShareOption(
-    endpointCopyOptions,
-    qrEndpointId,
-    defaultEndpointKey,
-  );
+  const natsOption: PairingShareOption | null =
+    natsPairingUrl === null
+      ? null
+      : {
+          id: "nats",
+          preferenceKey: "nats",
+          label: "NATS",
+          url: natsPairingUrl,
+          detail: gt`Through your NATS broker`,
+          qrShareable: true,
+        };
+  const directOptions =
+    natsOption !== null && endpointCopyOptions.length === 0 && shareablePairingUrl !== null
+      ? [
+          {
+            id: "direct",
+            preferenceKey: "direct",
+            label: gt`Direct`,
+            url: shareablePairingUrl,
+            detail: shareablePairingUrl,
+            qrShareable: true,
+          },
+        ]
+      : endpointCopyOptions;
+  const shareOptions = natsOption === null ? directOptions : [...directOptions, natsOption];
+  // The NATS link is never preselected over another one.
+  const selectedQrOption =
+    natsOption !== null && qrEndpointId === natsOption.id
+      ? natsOption
+      : (selectPairingShareOption(directOptions, qrEndpointId, defaultEndpointKey) ?? natsOption);
+  const isNatsSelected = selectedQrOption !== null && selectedQrOption === natsOption;
   const qrPairingUrl = selectedQrOption?.url ?? shareablePairingUrl;
   const isLinkCopied = isCopied && copiedValue === qrPairingUrl;
   const canRenderQrForSelection = selectedQrOption?.qrShareable ?? true;
+  const natsQrTooLong = isNatsSelected && !fitsQrCode(selectedQrOption.url);
   if (expiresAtMs <= nowMs) {
     return null;
   }
@@ -298,7 +343,7 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
             <p className="text-2xs text-muted-foreground/70">
               <T>Create a new link to share from this client.</T>
             </p>
-          ) : shareablePairingUrl === null ? (
+          ) : shareablePairingUrl === null && natsPairingUrl === null ? (
             <p className="text-2xs text-muted-foreground/70">
               <T>
                 Copy the token and pair from another client using this backend&apos;s reachable
@@ -308,7 +353,7 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
           ) : null}
         </div>
         <div className="flex w-full shrink-0 items-center gap-2 sm:w-auto sm:justify-end">
-          {shareablePairingUrl && canCopyToClipboard ? (
+          {natsPairingUrl !== null || (shareablePairingUrl && canCopyToClipboard) ? (
             <Button
               size="xs"
               variant="outline"
@@ -365,7 +410,10 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
                   onFocus={(event) => event.currentTarget.select()}
                   onClick={(event) => event.currentTarget.select()}
                 />
-                {isRevealValueUrl && isRevealValueQrShareable ? (
+                {revealValue === natsPairingUrl ? (
+                  <p className="text-xs text-warning">{natsWarning}</p>
+                ) : null}
+                {isRevealValueUrl && isRevealValueQrShareable && fitsQrCode(revealValue) ? (
                   <div className="flex justify-center rounded-xl border border-border/60 bg-muted/30 p-4">
                     <QRCodeSvg
                       value={revealValue}
@@ -403,10 +451,14 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
       {isQrPanelOpen && qrPairingUrl !== null ? (
         <div
           id={qrPanelId}
-          className="mt-3 flex flex-col gap-4 border-t border-border/50 pt-3 sm:flex-row sm:items-start sm:justify-between"
+          className={cn(
+            "mt-3 flex flex-col gap-4 border-t border-border/50 pt-3",
+            // Its QR code holds far more, so it needs the width a side-by-side layout leaves.
+            !isNatsSelected && "sm:flex-row sm:items-start sm:justify-between",
+          )}
         >
           <div className="min-w-0 flex-1 space-y-3">
-            {endpointCopyOptions.length > 1 ? (
+            {shareOptions.length > 1 ? (
               <div
                 className="space-y-1.5"
                 role="radiogroup"
@@ -415,7 +467,7 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
                 <p className="text-2xs text-muted-foreground/70">
                   <T>Reach this machine via</T>
                 </p>
-                {endpointCopyOptions.map((option) => {
+                {shareOptions.map((option) => {
                   const isSelected = option.id === selectedQrOption?.id;
                   return (
                     <button
@@ -469,17 +521,32 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
                 {isLinkCopied ? gt`Copied` : gt`Copy link`}
               </Button>
             </div>
-            <Button size="xs" variant="ghost" onClick={handleCopyCode}>
-              {isCodeCopied ? <CheckIcon aria-hidden /> : null}
-              {isCodeCopied ? gt`Copied` : gt`Copy code only`}
-            </Button>
+            {isNatsSelected ? (
+              <p className="text-xs text-warning">{natsWarning}</p>
+            ) : (
+              <Button size="xs" variant="ghost" onClick={handleCopyCode}>
+                {isCodeCopied ? <CheckIcon aria-hidden /> : null}
+                {isCodeCopied ? gt`Copied` : gt`Copy code only`}
+              </Button>
+            )}
           </div>
-          {canRenderQrForSelection ? (
-            <div className="w-fit shrink-0 self-center rounded-xl bg-white p-3 sm:self-start">
+          {natsQrTooLong ? (
+            <div className="flex size-[192px] shrink-0 items-center justify-center self-center rounded-xl border border-border/50 p-4 sm:self-start">
+              <p className="text-center text-2xs text-muted-foreground/70">
+                <T>This link is too long for a QR code. Copy it instead.</T>
+              </p>
+            </div>
+          ) : canRenderQrForSelection ? (
+            <div
+              className={cn(
+                "w-fit shrink-0 self-center rounded-xl bg-white p-3",
+                !isNatsSelected && "sm:self-start",
+              )}
+            >
               <QRCodeSvg
                 value={qrPairingUrl}
-                size={168}
-                level="M"
+                size={isNatsSelected ? 288 : 168}
+                level={isNatsSelected ? "L" : "M"}
                 marginSize={1}
                 title={gt`Pairing link. Scan to open on another device`}
               />

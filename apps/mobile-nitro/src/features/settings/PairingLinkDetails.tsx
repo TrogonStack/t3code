@@ -10,6 +10,7 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import { createdPairingLinksAtom } from "@t3tools/client-runtime/created-pairing-links";
 import {
   type AccessPairingLink,
+  resolveHostedPairingUrl,
   selectPairingShareOption,
 } from "@t3tools/client-runtime/environment-access";
 import { qrCodePath } from "@t3tools/client-runtime/qr-code-path";
@@ -20,6 +21,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { msg } from "gt-i18n";
 import { Image, Text, View } from "nitro-ui-renderer";
 import { ImageLoader } from "nitro-ui-renderer/hybrids";
@@ -61,10 +63,14 @@ export function PairingLinkDetails(props: {
   // Reads 0 while the page is covered, when nothing shows the time left.
   const clockMs = useSecondClock(useIsFocused());
   useForgetEndedPairingLinks(clockMs);
-  const credential =
+  const made =
     useAtomValue(createdPairingLinksAtom).find(
       (created) => created.environmentId === environmentId && created.id === link.id,
-    )?.credential ?? null;
+    ) ?? null;
+  const credential = made?.credential ?? null;
+  const natsUrl = made?.nats
+    ? resolveHostedPairingUrl(made.nats.httpBaseUrl, made.nats.credential, DEFAULT_HOSTED_APP_URL)
+    : null;
   const { connected, canRead, error } = useEnvironmentAccess(environmentId);
   const options = usePairingShareOptions(environmentId, credential);
   const [optionId, setOptionId] = useState<string | null>(null);
@@ -176,6 +182,28 @@ export function PairingLinkDetails(props: {
       {showsPermissions ? (
         <PermissionTable environments={[{ ...environment, online: true, scopes: link.scopes }]} />
       ) : null}
+      {natsUrl === null ? null : (
+        <GroupedSection
+          separated
+          title={m(msg("NATS link"))}
+          footer={m(
+            msg(
+              "Connects through your NATS broker. It holds the device's NATS sign-in, which keeps working after the code expires. Share it only with your own devices.",
+            ),
+          )}
+        >
+          <ActionRow
+            icon="doc.on.doc"
+            title={m(msg("Copy NATS link"))}
+            onPress={() => copyText(natsUrl)}
+          />
+          <ActionRow
+            icon="square.and.arrow.up"
+            title={m(msg("Share NATS link"))}
+            onPress={() => shareUrl(natsUrl)}
+          />
+        </GroupedSection>
+      )}
       <GroupedSection separated>
         {option === null ? null : (
           <ActionRow
