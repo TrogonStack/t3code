@@ -277,10 +277,12 @@ const layer = Layer.effect(NatsClient, make);
 /** `fetch` and `WebSocket` are called from code that has no Effect runtime, so they bring this one. */
 export const natsRuntime = ManagedRuntime.make(layer);
 
+const ROUTE_HOST = /\.nats\.invalid/i;
+
 const requestHostname = (input: RequestInfo | URL): string => {
   const value = typeof input === "string" ? input : "href" in input ? input.href : input.url;
   // Every other request skips parsing, and a `data:` URL can be large.
-  if (!value.includes(NATS_ROUTE_HOST_SUFFIX)) return "";
+  if (!ROUTE_HOST.test(value)) return "";
   try {
     return new URL(value).hostname;
   } catch {

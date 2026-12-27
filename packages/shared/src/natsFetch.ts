@@ -10,6 +10,7 @@ import { type NatsTunnelHead } from "./natsFrames.ts";
 import { type NatsTunnel } from "./natsTunnel.ts";
 
 const MAX_REDIRECTS = 5;
+const REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 
 type Fetch = typeof globalThis.fetch;
 
@@ -35,7 +36,7 @@ interface Answer {
 type Settle = (response: Exit.Exit<Response, NatsTunnelError | NatsTunnelClosed>) => void;
 
 /** Settles at the headers; the body follows as it is read. */
-const streamedAnswer = (settle: Settle): Answer => {
+const streamedAnswer = (url: URL, settle: Settle): Answer => {
   const wanted = Latch.makeUnsafe();
   const canceled = Latch.makeUnsafe();
   let output: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -56,6 +57,8 @@ const streamedAnswer = (settle: Settle): Answer => {
         status,
         headers: headers.map(([name, value]): [string, string] => [name, value]),
       });
+      // A response that was not fetched has no address of its own.
+      Object.defineProperty(response, "url", { value: url.href });
       settle(Exit.succeed(response));
     },
     data: (data) =>
@@ -129,7 +132,7 @@ const exchange = Effect.fn("NatsFetch.exchange")(function* (request: OutgoingReq
     typeof Response === "function" &&
     typeof ReadableStream === "function" &&
     "body" in Response.prototype;
-  const answer = streams ? streamedAnswer(settle) : bufferedAnswer(url, settle);
+  const answer = streams ? streamedAnswer(url, settle) : bufferedAnswer(url, settle);
   yield* client
     .withTunnel(url, { kind: "http", method, headers: [...headers] }, (tunnel) =>
       // The answer can come before the upload is done, and then the rest of it is not sent.
@@ -168,9 +171,12 @@ function bufferedResponse(
 ): Response {
   let used = false;
   let stream: ReadableStream<Uint8Array> | null = null;
-  const read = async <A>(body: () => A): Promise<A> => {
+  const consume = () => {
     if (used) throw new TypeError("Response body has already been consumed.");
     used = true;
+  };
+  const read = async <A>(body: () => A): Promise<A> => {
+    consume();
     return body();
   };
   const text = () => new TextDecoder().decode(bytes);
@@ -185,12 +191,17 @@ function bufferedResponse(
     // Bounded file previews read through a reader.
     get body() {
       if (typeof ReadableStream !== "function") return null;
-      return (stream ??= new ReadableStream<Uint8Array>({
-        start: (controller) => {
-          if (bytes.byteLength > 0) controller.enqueue(bytes.slice());
-          controller.close();
+      return (stream ??= new ReadableStream<Uint8Array>(
+        {
+          // Runs at the first read, which is what uses up the body.
+          pull: (controller) => {
+            consume();
+            if (bytes.byteLength > 0) controller.enqueue(bytes.slice());
+            controller.close();
+          },
         },
-      }));
+        { highWaterMark: 0 },
+      ));
     },
     get bodyUsed() {
       return used;
@@ -199,7 +210,10 @@ function bufferedResponse(
     text: () => read(text),
     json: () => read(() => JSON.parse(text()) as unknown),
     blob: () => read(() => new Blob([bytes])),
-    clone: () => bufferedResponse(url, status, headers, bytes.slice()),
+    clone: () => {
+      if (used) throw new TypeError("Response body has already been consumed.");
+      return bufferedResponse(url, status, headers, bytes.slice());
+    },
   } as unknown as Response;
 }
 
@@ -227,7 +241,7 @@ async function readRequest(
             ? new TextEncoder().encode(body)
             : ArrayBuffer.isView(body)
               ? new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice()
-              : new Uint8Array(body as ArrayBuffer),
+              : new Uint8Array((body as ArrayBuffer).slice(0)),
       signal: init?.signal ?? null,
       redirect: init?.redirect,
     };
@@ -253,13 +267,17 @@ const natsFetch = Effect.fn("NatsFetch.fetch")(function* (
   init?: RequestInit,
 ) {
   // What it rejects with is for whoever called `fetch`, and passes through as a defect.
-  const first = yield* Effect.promise(() => readRequest(input, init));
+  const canceledBy =
+    init?.signal ?? (typeof input === "object" && "signal" in input ? input.signal : null);
+  const first = yield* Effect.promise(() => readRequest(input, init)).pipe(
+    Effect.raceFirst(canceledBy === null ? Effect.never : aborted(canceledBy)),
+  );
   const { headers, signal, redirect } = first;
   let { method, body, url } = first;
   for (let hops = 0; ; hops += 1) {
     const response = yield* exchange({ url, method, headers, body, signal });
     const location = response.headers.get("location");
-    if (location === null || response.status < 301 || response.status > 308) return response;
+    if (location === null || !REDIRECT_STATUSES.has(response.status)) return response;
     if (redirect === "manual") return response;
     yield* Effect.promise(async () => response.body?.cancel());
     const next = new URL(location, url);
@@ -268,7 +286,10 @@ const natsFetch = Effect.fn("NatsFetch.fetch")(function* (
       return yield* new NatsTunnelError({ reason: "The environment answered with a redirect." });
     }
     url = next;
-    if (response.status === 303 || (response.status < 303 && method === "POST")) {
+    if (
+      (response.status === 303 && method !== "HEAD") ||
+      (response.status < 303 && method === "POST")
+    ) {
       method = "GET";
       body = null;
       headers.delete("content-type");
