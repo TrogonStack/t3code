@@ -83,8 +83,9 @@ second protocol, so pairing, scopes, DPoP and every RPC work unchanged.
   code that loads from an environment calls `t3Fetch`, `t3WebSocket` or `t3Upload`, never the global
   ones. The name can never resolve, so code that forgets fails instead of leaking a token. Anything
   the platform loads by URL itself needs a local copy of the bytes first.
-- **The bridge must not look local.** It reaches the server over loopback, so it drops every
-  proxy-vouching header a client sends and marks each request as forwarded.
+- **The bridge must not look local.** It reaches the server over loopback, so it
+  passes on only the client headers it knows and marks each request as forwarded. A header that
+  clients start to send has to be added there.
 - **The pairing code carries the broker sign-in.** A device needs the broker before it can pair. The
   code stays in the URL fragment, and it never falls back to the host's own sign-in, which can answer
   for the environment.

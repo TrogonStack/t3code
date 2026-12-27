@@ -21,4 +21,4 @@ permissions.
 Fork only: upstream has T3 Connect for this. A NATS route tunnels ordinary HTTP and WebSocket traffic,
 so upstream protocol changes need no port. A sync does have to check two things: new code that opens
 an environment URL or socket with the global `fetch` or `WebSocket` instead of `t3Fetch` and
-`t3WebSocket`, which a NATS route cannot serve, and new request headers the server trusts from a proxy, which the bridge must drop.
+`t3WebSocket`, which a NATS route cannot serve, and new request headers that clients send, which the bridge drops until its list names them.
