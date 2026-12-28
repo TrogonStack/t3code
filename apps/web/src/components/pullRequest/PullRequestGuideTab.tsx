@@ -35,6 +35,7 @@ export function PullRequestGuideTab({
   rangeComments,
   completionScope,
   onAskAboutLines,
+  agentIsDefault = false,
   onAskAboutStop,
   onFinishReview,
   onOpenFile,
@@ -50,6 +51,7 @@ export function PullRequestGuideTab({
   rangeComments: boolean;
   completionScope: PullRequestCompletionScope | null;
   onAskAboutLines: ((comment: ReviewCommentContext, request: string) => void) | null;
+  agentIsDefault?: boolean;
   onAskAboutStop:
     | ((stop: PullRequestReviewGuideStop, index: number, question: string) => void)
     | null;
@@ -86,6 +88,7 @@ export function PullRequestGuideTab({
             }),
           onRemove: (commentId) => removeComment(reviewKey, commentId),
           onAskAgent: onAskAboutLines,
+          agentIsDefault,
         };
   const guide = data?.guide ?? null;
   const tourShown = active && guide !== null;

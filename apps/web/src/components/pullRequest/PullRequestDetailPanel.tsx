@@ -2595,6 +2595,7 @@ export function PullRequestDetailPanel({
                   onAskAboutLines={(comment, request) =>
                     addSelectionToAgent({ comment, request }, { keepGuide: true })
                   }
+                  agentIsDefault={attachTarget !== null}
                   onAskAboutStop={askAboutGuideStop}
                   onFinishReview={
                     detail.capabilities.review.verdicts.some((verdict) =>
@@ -2659,6 +2660,7 @@ export function PullRequestDetailPanel({
                   <PullRequestCodeTab
                     scrollerRef={scrollerRefs.code}
                     onAddToAgentSelection={addSelectionToAgent}
+                    agentIsDefault={attachTarget !== null}
                     environmentId={environmentId}
                     threadRef={threadRef}
                     reference={reference}
