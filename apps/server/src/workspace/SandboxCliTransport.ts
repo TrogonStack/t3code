@@ -1,15 +1,16 @@
 import { BrokerSandboxError } from "@t3tools/contracts/brokerSandbox";
 import * as Effect from "effect/Effect";
-import type * as FileSystem from "effect/FileSystem";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
-import type * as Path from "effect/Path";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import type * as ProcessRunner from "../processRunner.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import { parseSandboxDescription, type SandboxDescription } from "./SandboxDescribe.ts";
 import {
   Deadline,
   LeaseId,
+  type SandboxIdentity,
   type SandboxTransport,
   type SandboxTransportStatus,
 } from "./SandboxTransport.ts";
@@ -57,10 +58,10 @@ const invalidReceipt = (cause: unknown) =>
   new BrokerSandboxError({ category: "invalid-receipt", cause });
 
 export const cliStatus = Effect.fn("SandboxCliTransport.status")(function* (
-  runner: ProcessRunner.ProcessRunner["Service"],
   binary: string,
   profile: string,
 ) {
+  const runner = yield* ProcessRunner.ProcessRunner;
   const result = yield* runner
     .run({
       command: binary,
@@ -98,14 +99,18 @@ export const cliStatus = Effect.fn("SandboxCliTransport.status")(function* (
 });
 
 /** Drives the operator's `sandbox` CLI, which talks to the gateway. */
-export function makeSandboxCliTransport(input: {
+export const makeSandboxCliTransport = Effect.fn("SandboxCliTransport.make")(function* (input: {
   readonly binary: string;
   readonly profile: string;
-  readonly runner: ProcessRunner.ProcessRunner["Service"];
-  readonly fs: FileSystem.FileSystem;
-  readonly path: Path.Path;
-}): SandboxTransport {
-  const { binary, profile, runner, fs, path } = input;
+}) {
+  const { binary, profile } = input;
+  const runner = yield* ProcessRunner.ProcessRunner;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const bound = (identity: SandboxIdentity) =>
+    "binary" in identity && identity.binary === binary && identity.profile === profile
+      ? Effect.void
+      : Effect.fail(new BrokerSandboxError({ category: "configuration" }));
   const run = (args: readonly string[], creating = false) =>
     runner
       .run({
@@ -119,7 +124,9 @@ export function makeSandboxCliTransport(input: {
       .pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
   return {
     identity: Effect.succeed({ binary, profile }),
-    status: cliStatus(runner, binary, profile),
+    status: cliStatus(binary, profile).pipe(
+      Effect.provideService(ProcessRunner.ProcessRunner, runner),
+    ),
     describe: runner
       .run({
         command: binary,
@@ -141,11 +148,13 @@ export function makeSandboxCliTransport(input: {
         ),
       ),
     create: Effect.fn("SandboxCliTransport.create")(function* ({
+      identity,
       name,
       provider,
       image,
       timeoutMs,
     }) {
+      yield* bound(identity);
       const result = yield* run(
         [
           "create",
@@ -170,7 +179,8 @@ export function makeSandboxCliTransport(input: {
         deadlineMs: receipt.deadline.secs_since_epoch * 1000,
       };
     }),
-    find: Effect.fn("SandboxCliTransport.find")(function* (name) {
+    find: Effect.fn("SandboxCliTransport.find")(function* (identity, name) {
+      yield* bound(identity);
       const result = yield* run(["get", name]);
       if (result.code !== 0) {
         if (result.code === 1 && result.stderr.includes(`sandbox with name "${name}" not found`))
@@ -186,7 +196,8 @@ export function makeSandboxCliTransport(input: {
         deadlineMs: receipt.deadline.secs_since_epoch * 1000,
       };
     }),
-    exec: Effect.fn("SandboxCliTransport.exec")(function* (leaseId, command) {
+    exec: Effect.fn("SandboxCliTransport.exec")(function* (identity, leaseId, command) {
+      yield* bound(identity);
       const tmp = yield* fs
         .makeTempDirectoryScoped({ prefix: "t3-sandbox-exec-" })
         .pipe(
@@ -218,11 +229,12 @@ export function makeSandboxCliTransport(input: {
         truncated: result.stdoutTruncated || result.stderrTruncated,
       };
     }, Effect.scoped),
-    remove: Effect.fn("SandboxCliTransport.remove")(function* (leaseId) {
+    remove: Effect.fn("SandboxCliTransport.remove")(function* (identity, leaseId) {
+      yield* bound(identity);
       const result = yield* run(["remove", leaseId]);
       if (result.code !== 0) return yield* new BrokerSandboxError({ category: "unavailable" });
       const removed = yield* decodeRemoved(result.stdout).pipe(Effect.mapError(invalidReceipt));
       return removed.lease_id;
     }),
-  };
-}
+  } satisfies SandboxTransport;
+});

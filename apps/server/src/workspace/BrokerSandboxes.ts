@@ -29,9 +29,6 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as ProcessRunner from "../processRunner.ts";
-import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
-import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedWorkspaceSlots from "./ManagedWorkspaceSlots.ts";
 import { makeSandboxCliTransport } from "./SandboxCliTransport.ts";
 import {
@@ -242,15 +239,12 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
-  const runner = yield* ProcessRunner.ProcessRunner;
   const managedWorkspaceSlots = Option.getOrUndefined(
     yield* Effect.serviceOption(ManagedWorkspaceSlots.ManagedWorkspaceSlots),
   );
   const invalidateGuestWorkspaceRoots =
     managedWorkspaceSlots?.invalidateGuestWorkspaceRoots ?? Effect.void;
   const lock = yield* Semaphore.make(1);
-  const resolver = yield* SecretResolver.SecretResolver;
-  const settings = yield* ServerSettings.ServerSettingsService;
   const operatorFile = yield* configurationPath;
   const parsed = yield* Effect.gen(function* () {
     if (Option.isNone(operatorFile) || !path.isAbsolute(operatorFile.value)) return undefined;
@@ -275,8 +269,8 @@ const make = Effect.gen(function* () {
     parsed === undefined
       ? undefined
       : "nats" in parsed
-        ? yield* makeSandboxNatsTransport({ config: parsed.nats, fs, resolver, settings })
-        : makeSandboxCliTransport({ ...parsed.cli, runner, fs, path });
+        ? yield* makeSandboxNatsTransport(parsed.nats)
+        : yield* makeSandboxCliTransport(parsed.cli);
   // Released clients require a profile, so NATS shows its tenant where that is a valid one.
   const connectionLabel =
     parsed === undefined
@@ -339,7 +333,7 @@ const make = Effect.gen(function* () {
   });
   const find = Effect.fn("BrokerSandboxes.find")(function* (row: RecordRow) {
     const current = yield* requireConfiguration(row);
-    const receipt = yield* current.transport.find(row.brokerName);
+    const receipt = yield* current.transport.find(current.identity, row.brokerName);
     if (receipt === undefined) return undefined;
     if (
       receipt.provider !== row.provider ||
@@ -527,6 +521,30 @@ const make = Effect.gen(function* () {
             ] satisfies ReadonlyArray<SandboxStatusTarget>),
     };
   });
+  /** Sends the lease request for a row that is already stored. */
+  const allocate = Effect.fnUntraced(function* (
+    transport: SandboxTransport,
+    id: BrokerSandboxResourceId,
+    request: Parameters<SandboxTransport["create"]>[0],
+  ) {
+    const receipt = yield* transport.create(request);
+    if (receipt.provider !== request.provider)
+      return yield* new BrokerSandboxError({ category: "invalid-receipt" });
+    yield* sql`
+      UPDATE broker_sandboxes SET lease_id = ${receipt.leaseId}, deadline_ms = ${receipt.deadlineMs}
+      WHERE id = ${id}
+    `.pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
+  });
+  const availableOffering = Effect.fnUntraced(function* (provider: string) {
+    const described = yield* describe();
+    const offering = described?.offerings.find((entry) => entry.provider === provider);
+    if (offering === undefined || offering.unavailableReason !== undefined)
+      return yield* new BrokerSandboxError({
+        category: "configuration",
+        reason: offering?.unavailableReason ?? "not-offered",
+      });
+    return { offering, createSpec: described?.createSpecs.get(provider) };
+  });
   const create = Effect.fn("BrokerSandboxes.create")(function* (input: BrokerSandboxCreateInput) {
     const current = yield* requireConfiguration();
     const { config, identity } = current;
@@ -551,15 +569,24 @@ const make = Effect.gen(function* () {
         return yield* new BrokerSandboxError({ category: "conflict" });
       }
       const replayed = yield* observe(existing[0]);
-      return yield* toResource(replayed, yield* offeringFor(provider));
-    }
-    const described = yield* describe();
-    const offering = described?.offerings.find((entry) => entry.provider === provider);
-    if (offering === undefined || offering.unavailableReason !== undefined)
-      return yield* new BrokerSandboxError({
-        category: "configuration",
-        reason: offering?.unavailableReason ?? "not-offered",
+      if (replayed.leaseId !== null)
+        return yield* toResource(replayed, yield* offeringFor(provider));
+      // The broker has no such sandbox, so the first request never took effect. Past its
+      // lifetime a new one would outlive what was asked for.
+      if (replayed.createdAtMs + replayed.timeoutMs <= (yield* Clock.currentTimeMillis))
+        return yield* new BrokerSandboxError({ category: "not-running" });
+      const again = yield* availableOffering(provider);
+      yield* allocate(current.transport, replayed.id, {
+        identity,
+        name: replayed.brokerName,
+        provider,
+        image: replayed.image,
+        spec: resolveSandboxSpec(again.createSpec, pinnedImage(config, provider)),
+        timeoutMs: replayed.timeoutMs,
       });
+      return yield* toResource(yield* observe(yield* read(replayed.id)), again.offering);
+    }
+    const { offering, createSpec } = yield* availableOffering(provider);
     const image = offering.image!;
     const maxTimeoutMs = (offering.maxLifetimeSeconds ?? Number.POSITIVE_INFINITY) * 1000;
     const timeoutMs = input.timeoutMs ?? Math.min(defaultTimeoutMs, maxTimeoutMs);
@@ -582,19 +609,14 @@ const make = Effect.gen(function* () {
       INSERT INTO broker_sandboxes (id, request_id, name, broker_name, configuration, timeout_ms, state, created_at_ms)
       VALUES (${id}, ${input.requestId}, ${name}, ${brokerName}, ${storedConfiguration}, ${timeoutMs}, 'creating', ${createdAtMs})
     `.pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
-    const receipt = yield* current.transport.create({
+    yield* allocate(current.transport, id, {
+      identity,
       name: brokerName,
       provider,
       image,
-      spec: resolveSandboxSpec(described?.createSpecs.get(provider), pinnedImage(config, provider)),
+      spec: resolveSandboxSpec(createSpec, pinnedImage(config, provider)),
       timeoutMs,
     });
-    if (receipt.provider !== provider)
-      return yield* new BrokerSandboxError({ category: "invalid-receipt" });
-    yield* sql`
-      UPDATE broker_sandboxes SET lease_id = ${receipt.leaseId}, deadline_ms = ${receipt.deadlineMs}
-      WHERE id = ${id}
-    `.pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
     return yield* toResource(yield* observe(yield* read(id)), offering);
   }, lock.withPermits(1));
   const remove = Effect.fn("BrokerSandboxes.remove")(function* (id: BrokerSandboxResourceId) {
@@ -615,7 +637,7 @@ const make = Effect.gen(function* () {
     yield* sql`UPDATE broker_sandboxes SET state = 'stopping' WHERE id = ${id}`.pipe(
       Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
     );
-    if ((yield* current.transport.remove(leaseId)) !== leaseId)
+    if ((yield* current.transport.remove(current.identity, leaseId)) !== leaseId)
       return yield* new BrokerSandboxError({ category: "invalid-receipt" });
     const observedAtMs = yield* Clock.currentTimeMillis;
     yield* sql`UPDATE broker_sandboxes SET state = 'stopped', lease_id = ${leaseId}, observed_at_ms = ${observedAtMs} WHERE id = ${id}`.pipe(
@@ -632,7 +654,7 @@ const make = Effect.gen(function* () {
     if (live?.status !== "running" || live.deadlineMs <= (yield* Clock.currentTimeMillis))
       return yield* new BrokerSandboxError({ category: "not-running" });
     yield* requireShell(row);
-    return yield* current.transport.exec(live.leaseId, input.command);
+    return yield* current.transport.exec(current.identity, live.leaseId, input.command);
   });
   const prepareConversation = Effect.fn("BrokerSandboxes.prepareConversation")(function* (input: {
     readonly id: BrokerSandboxResourceId;

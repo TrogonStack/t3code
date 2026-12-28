@@ -369,6 +369,46 @@ describe("Broker sandbox controls", () => {
       .toBeInTheDocument();
   });
 
+  it("moves an open create form off a provider that a refresh withdraws", async () => {
+    const offering = (provider: string, maxLifetimeSeconds: number) => ({
+      provider,
+      displayName: provider,
+      shell: true,
+      maxLifetimeSeconds,
+    });
+    setup();
+    server.inventory = {
+      configured: true,
+      resources: [],
+      offerings: [offering("large", 3600), offering("small", 600)],
+    };
+    server.create.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("Not yet"))));
+    await using screen = await render(<BrokerSandboxesSettings environment={environment} />);
+    await userEvent.click(screen.getByRole("button", { name: "Create sandbox" }));
+    const create = page.getByRole("dialog", { name: "Create sandbox" });
+    await userEvent.fill(create.getByRole("textbox", { name: "Name", exact: true }), "moved");
+    const submit = create.getByRole("button", { name: "Create sandbox" });
+    await userEvent.click(submit);
+    await expect.element(create.getByRole("alert")).toBeVisible();
+    // The dialog covers Refresh, so this stands in for the query refreshing on its own.
+    const refreshButton = [...document.querySelectorAll("button")].find(
+      (button) => button.textContent === "Refresh",
+    )!;
+    const refresh = async (offerings: ReadonlyArray<ReturnType<typeof offering>>) => {
+      server.inventory = { configured: true, resources: [], offerings };
+      await act(async () => refreshButton.click());
+    };
+    await refresh([offering("small", 600)]);
+    await expect.element(create.getByLabelText("Lifetime (minutes)")).toHaveValue(10);
+    await userEvent.click(submit);
+    await vi.waitFor(() => expect(server.create).toHaveBeenCalledTimes(2));
+    const [first, second] = server.create.mock.calls.map((call) => call[0].input);
+    expect(second).toMatchObject({ provider: "small", timeoutMs: 600_000 });
+    expect(second.requestId).not.toBe(first.requestId);
+    await refresh([]);
+    await expect.element(submit).toBeDisabled();
+  });
+
   it("creates a resource, runs a bounded command and waits for deletion confirmation", async () => {
     setup();
     await using screen = await render(<BrokerSandboxesSettings environment={environment} />);

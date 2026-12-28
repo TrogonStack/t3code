@@ -135,7 +135,9 @@ To reach the sandbox broker over NATS instead, without the CLI or gateway, repla
 }
 ```
 
-`credentials` (a NATS `.creds` file) and `apiKey` are each an absolute file path or a reference to a configured secret provider, never the secret itself. Omit `url` to use the server's own NATS connection from Settings or `T3CODE_NATS_URL`, including its sign-in unless `credentials` replaces it. A `url` here gets no sign-in but `credentials`. The NATS subject prefix does not apply to sandbox subjects.
+`credentials` (a NATS `.creds` file) and `apiKey` are each an absolute file path or a reference to a configured secret provider, never the secret itself. Omit `url` to use the server's own NATS connection from Settings or `T3CODE_NATS_URL`, including its sign-in unless `credentials` replaces it. A `url` here gets no sign-in but `credentials`. With `credentials`, only the address is taken from the server's connection.
+
+`apiKey` needs `url` or `T3CODE_NATS_URL`: an address saved in Settings can be changed by whoever edits Settings, so the key is never sent there. The NATS subject prefix does not apply to sandbox subjects.
 
 The NATS user needs to publish `sandbox.capability.list`, `sandbox.operation.capabilities`, `sandbox.lease.request`, `sandbox.lease.get_by_name`, `sandbox.lease.run_command.*` and `sandbox.lease.delete.*`, and to subscribe to `_INBOX.>`. Give each tenant its own user: the broker does not limit subjects to a tenant.
 

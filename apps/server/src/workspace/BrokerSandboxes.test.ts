@@ -6,14 +6,15 @@ import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { connect } from "@nats-io/transport-node";
-import { assert, it } from "@effect/vitest";
+import { connect, nkeys } from "@nats-io/transport-node";
+import { assert, describe, it } from "@effect/vitest";
 import { ThreadId, CommandId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   BrokerSandboxResourceId,
   BrokerSandboxListConversationsInput,
 } from "@t3tools/contracts/brokerSandbox";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
@@ -23,6 +24,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -380,6 +382,37 @@ it.effect(
     }).pipe(Effect.provide(fixtures)),
 );
 
+it.effect("resends a lease request only while the broker confirms it never took effect", () =>
+  Effect.gen(function* () {
+    const { service, state, calls } = yield* setup;
+    const creates = () => calls.filter((call) => call.args[3] === "create").length;
+    state.createFails = true;
+    yield* service.create(createInput).pipe(Effect.flip);
+    state.allocated = false;
+    state.unavailable = true;
+    assert.equal((yield* service.create(createInput).pipe(Effect.flip)).category, "unavailable");
+    assert.equal(creates(), 1);
+    state.unavailable = false;
+    state.createFails = false;
+    const resent = yield* service.create(createInput);
+    assert.equal(resent.leaseId, leaseId);
+    assert.equal(creates(), 2);
+    const [first, second] = calls.filter((call) => call.args[3] === "create");
+    assert.deepEqual(second?.args, first?.args);
+
+    // Neither a deleted sandbox nor a request past its lifetime starts another.
+    yield* service.remove(resent.id);
+    assert.equal((yield* service.create(createInput)).state, "stopped");
+    state.createFails = true;
+    const late = { requestId: CommandId.make("late"), name: "late" };
+    yield* service.create(late).pipe(Effect.flip);
+    state.allocated = false;
+    yield* TestClock.adjust("15 minutes");
+    assert.equal((yield* service.create(late).pipe(Effect.flip)).category, "not-running");
+    assert.equal(creates(), 3);
+  }).pipe(Effect.provide(fixtures)),
+);
+
 it.effect("rejects unowned IDs, unsafe grant IDs, and mismatched live/deletion receipts", () =>
   Effect.gen(function* () {
     const { service, state, calls } = yield* setup;
@@ -712,230 +745,384 @@ const startNats = Effect.acquireRelease(
 );
 
 // Needs `nats-server` on PATH, which CI does not have.
-it.live.skipIf(!hasBroker)("drives sandboxes over NATS without the CLI", () =>
-  Effect.gen(function* () {
-    const { operator, calls, runner } = yield* setup;
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const nats = yield* startNats;
-    const apiKeyFile = path.join(path.dirname(operator), "api-key");
-    yield* fs.writeFileString(apiKeyFile, "test-api-key\n");
+describe.skipIf(!hasBroker)("sandboxes over NATS", () => {
+  it.live("drives sandboxes over NATS without the CLI", () =>
+    Effect.gen(function* () {
+      const { operator, calls, runner } = yield* setup;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const nats = yield* startNats;
+      const apiKeyFile = path.join(path.dirname(operator), "api-key");
+      yield* fs.writeFileString(apiKeyFile, "test-api-key\n");
 
-    const requests: Array<{ subject: string; body: any; authorization: string | undefined }> = [];
-    const script = {
-      launching: 1,
-      createReply: undefined as unknown,
-      keyRefused: false,
-      run: { exit_code: 7, timed_out: false },
-    };
-    let name = "";
-    const spec = (reference: object) => ({
-      image: { kind: "registry", reference },
-      cpu_seconds: 60,
-      memory_mib: 1908,
-      boot_mode: "entrypoint_default",
-    });
-    const offering = (provider: string, create_spec: object | null) => ({
-      provider,
-      live_workers: 1,
-      display_name: provider.toUpperCase(),
-      isolation_tier: "microvm",
-      image: { kinds: ["container"], default: "guest:base" },
-      network: { deny_all: true, enforcement: "host" },
-      limits: {},
-      actions: { shell: true },
-      create_spec,
-    });
-    const lease = { lease_id: leaseId, provider: "firecracker", deadline };
-    const reply = (subject: string, body: any): unknown => {
-      if (subject === "sandbox.operation.capabilities") {
-        return script.keyRefused
-          ? { outcome: "denied", kind: "unauthorized", reason: "UnknownKey" }
-          : { cancel: true };
-      }
-      if (subject === "sandbox.capability.list") {
-        return {
-          profiles: [],
-          offerings: [
-            offering("firecracker", {
-              ...spec({ registry: "docker.io", repository: "guest", tag: "base" }),
-              // None of these may reach the broker.
-              network_policy: "allow_all",
-              env: { SECRET: "1" },
-              workspace: { snapshot: {} },
-            }),
-            offering("templated", spec({ registry: "", repository: "base" })),
-            offering("specless", null),
-          ],
-        };
-      }
-      if (subject === "sandbox.lease.request") {
-        if (script.createReply !== undefined) return script.createReply;
-        if (script.launching-- > 0)
-          return {
-            outcome: "denied",
-            kind: "lease_launching",
-            lease_id: leaseId,
-            retry_after_ms: 1,
-          };
-        name = body.name;
-        return { outcome: "granted", ...lease, sandbox_id: "guest", evidence_subject: "e" };
-      }
-      if (subject === "sandbox.lease.get_by_name") {
-        return body.name === name
-          ? { outcome: "found", row: { ...lease, tenant: "acme", status: "running", name } }
-          : { outcome: "not_found" };
-      }
-      return {
-        outcome: "completed",
-        stdout: [...new TextEncoder().encode("out")],
-        stderr: [],
-        ...script.run,
+      const requests: Array<{ subject: string; body: any; authorization: string | undefined }> = [];
+      const script = {
+        launching: 1,
+        createReply: undefined as unknown,
+        keyRefused: false,
+        run: { exit_code: 7, timed_out: false },
       };
-    };
-    const responder = nats.broker.subscribe("sandbox.>", {
-      callback: (_, message) => {
-        const body = JSON.parse(message.string()) as unknown;
-        requests.push({
-          subject: message.subject,
-          body,
-          authorization: message.headers?.get("Authorization"),
-        });
-        const answer = reply(message.subject, body);
-        message.respond(typeof answer === "string" ? answer : JSON.stringify(answer));
-      },
-    });
-    yield* Effect.promise(() => nats.broker.flush());
-
-    const layer = BrokerSandboxes.layer.pipe(
-      Layer.provide(runner),
-      Layer.provide(dependencies),
-      Layer.provide(
-        ConfigProvider.layer(ConfigProvider.fromUnknown({ T3CODE_SANDBOX_CONFIG: operator })),
-      ),
-    );
-    const configure = (config: object) =>
-      fs
-        .writeFileString(operator, JSON.stringify(config))
-        .pipe(Effect.andThen(BrokerSandboxes.BrokerSandboxes.pipe(Effect.provide(layer))));
-    const service = yield* configure({
-      nats: { tenant: "acme", url: nats.url, apiKey: apiKeyFile },
-    });
-
-    const listed = yield* service.list;
-    assert.deepEqual(listed.configuration, { profile: "acme", transport: "nats" });
-    assert.equal(listed.connection, "connected");
-    assert.equal((yield* service.providerNames).get("firecracker"), "FIRECRACKER");
-    assert.deepEqual(
-      listed.offerings?.map((entry) => entry.unavailableReason),
-      [undefined, undefined, "no-image"],
-    );
-    const target = (yield* service.statusSnapshot).targets[0]!;
-    assert.deepEqual(yield* target.nats!, {
-      connection: "connected",
-      providers: ["firecracker", "templated", "specless"].map((kind) => ({
-        kind,
+      let name = "";
+      const spec = (reference: object) => ({
+        image: { kind: "registry", reference },
+        cpu_seconds: 60,
+        memory_mib: 1908,
+        boot_mode: "entrypoint_default",
+      });
+      const offering = (provider: string, create_spec: object | null) => ({
+        provider,
         live_workers: 1,
-      })),
-    });
+        display_name: provider.toUpperCase(),
+        isolation_tier: "microvm",
+        image: { kinds: ["container"], default: "guest:base" },
+        network: { deny_all: true, enforcement: "host" },
+        limits: {},
+        actions: { shell: true },
+        create_spec,
+      });
+      const lease = { lease_id: leaseId, provider: "firecracker", deadline };
+      const reply = (subject: string, body: any): unknown => {
+        if (subject === "sandbox.operation.capabilities") {
+          return script.keyRefused
+            ? { outcome: "denied", kind: "unauthorized", reason: "UnknownKey" }
+            : { cancel: true };
+        }
+        if (subject === "sandbox.capability.list") {
+          return {
+            profiles: [],
+            offerings: [
+              offering("firecracker", {
+                ...spec({ registry: "docker.io", repository: "guest", tag: "base" }),
+                // None of these may reach the broker.
+                network_policy: "allow_all",
+                env: { SECRET: "1" },
+                workspace: { snapshot: {} },
+              }),
+              offering("templated", spec({ registry: "", repository: "base" })),
+              offering("specless", null),
+            ],
+          };
+        }
+        if (subject === "sandbox.lease.request") {
+          if (script.createReply !== undefined) return script.createReply;
+          if (script.launching-- > 0)
+            return {
+              outcome: "denied",
+              kind: "lease_launching",
+              lease_id: leaseId,
+              retry_after_ms: 1,
+            };
+          name = body.name;
+          return { outcome: "granted", ...lease, sandbox_id: "guest", evidence_subject: "e" };
+        }
+        if (subject === "sandbox.lease.get_by_name") {
+          return body.name === name
+            ? { outcome: "found", row: { ...lease, tenant: "acme", status: "running", name } }
+            : { outcome: "not_found" };
+        }
+        return {
+          outcome: "completed",
+          stdout: [...new TextEncoder().encode("out")],
+          stderr: [],
+          ...script.run,
+        };
+      };
+      const responder = nats.broker.subscribe("sandbox.>", {
+        callback: (_, message) => {
+          const body = JSON.parse(message.string()) as unknown;
+          requests.push({
+            subject: message.subject,
+            body,
+            authorization: message.headers?.get("Authorization"),
+          });
+          const answer = reply(message.subject, body);
+          message.respond(typeof answer === "string" ? answer : JSON.stringify(answer));
+        },
+      });
+      yield* Effect.promise(() => nats.broker.flush());
 
-    script.keyRefused = true;
-    assert.equal((yield* service.list).connection, "configuration-error");
-    assert.equal((yield* target.nats!).connection, "configuration-error");
-    assert.deepEqual(requests.at(-1)?.authorization, "Bearer test-api-key");
-    script.keyRefused = false;
+      const layer = BrokerSandboxes.layer.pipe(
+        Layer.provide(runner),
+        Layer.provide(dependencies),
+        Layer.provide(
+          ConfigProvider.layer(ConfigProvider.fromUnknown({ T3CODE_SANDBOX_CONFIG: operator })),
+        ),
+      );
+      const configure = (config: object) =>
+        fs
+          .writeFileString(operator, JSON.stringify(config))
+          .pipe(Effect.andThen(BrokerSandboxes.BrokerSandboxes.pipe(Effect.provide(layer))));
+      const service = yield* configure({
+        nats: { tenant: "acme", url: nats.url, apiKey: apiKeyFile },
+      });
 
-    const input = { ...createInput, provider: "firecracker" };
-    const first = yield* service.create(input);
-    assert.equal(first.state, "running");
-    assert.equal(first.leaseId, leaseId);
-    assert.equal((yield* service.create(input)).id, first.id);
-    const creates = requests.filter((request) => request.subject === "sandbox.lease.request");
-    // One retry while the lease launched, with the same request, and none for the replay.
-    assert.equal(creates.length, 2);
-    assert.deepEqual(creates[0]?.body, creates[1]?.body);
-    assert.equal(creates[0]?.authorization, "Bearer test-api-key");
-    assert.equal(creates[0]?.body.idempotency_key, creates[0]?.body.name);
-    assert.isFalse(creates[0]?.body.persistent);
-    assert.isFalse(creates[0]?.body.prewarm);
-    assert.deepEqual(creates[0]?.body.spec, {
-      ...spec({ registry: "docker.io", repository: "guest", tag: "base" }),
-      network_policy: "deny_all",
-      env: {},
-      workspace: { empty: {} },
-    });
+      const listed = yield* service.list;
+      assert.deepEqual(listed.configuration, { profile: "acme", transport: "nats" });
+      assert.equal(listed.connection, "connected");
+      assert.equal((yield* service.providerNames).get("firecracker"), "FIRECRACKER");
+      assert.deepEqual(
+        listed.offerings?.map((entry) => entry.unavailableReason),
+        [undefined, undefined, "no-image"],
+      );
+      const target = (yield* service.statusSnapshot).targets[0]!;
+      assert.deepEqual(yield* target.nats!, {
+        connection: "connected",
+        providers: ["firecracker", "templated", "specless"].map((kind) => ({
+          kind,
+          live_workers: 1,
+        })),
+      });
 
-    assert.deepEqual(yield* service.exec({ id: first.id, command: "exit 7" }), {
-      stdout: "out",
-      stderr: "",
-      exitCode: 7,
-      truncated: false,
-    });
-    script.run = { exit_code: -1, timed_out: true };
-    assert.isNull((yield* service.exec({ id: first.id, command: "sleep 30" })).exitCode);
+      script.keyRefused = true;
+      assert.equal((yield* service.list).connection, "configuration-error");
+      assert.equal((yield* target.nats!).connection, "configuration-error");
+      assert.deepEqual(requests.at(-1)?.authorization, "Bearer test-api-key");
+      script.keyRefused = false;
 
-    // The NATS user may not publish deletes.
-    const refused = yield* service.remove(first.id).pipe(Effect.flip);
-    assert.equal(refused.reason, "denied");
-    assert.notInclude(refused.message, "test-api-key");
+      const input = { ...createInput, provider: "firecracker" };
+      const first = yield* service.create(input);
+      assert.equal(first.state, "running");
+      assert.equal(first.leaseId, leaseId);
+      assert.equal((yield* service.create(input)).id, first.id);
+      const creates = requests.filter((request) => request.subject === "sandbox.lease.request");
+      // One retry while the lease launched, with the same request, and none for the replay.
+      assert.equal(creates.length, 2);
+      assert.deepEqual(creates[0]?.body, creates[1]?.body);
+      assert.equal(creates[0]?.authorization, "Bearer test-api-key");
+      assert.equal(creates[0]?.body.idempotency_key, creates[0]?.body.name);
+      assert.isFalse(creates[0]?.body.persistent);
+      assert.isFalse(creates[0]?.body.prewarm);
+      assert.deepEqual(creates[0]?.body.spec, {
+        ...spec({ registry: "docker.io", repository: "guest", tag: "base" }),
+        network_policy: "deny_all",
+        env: {},
+        workspace: { empty: {} },
+      });
 
-    const other = { requestId: CommandId.make("other"), name: "other", provider: "firecracker" };
-    script.createReply = { outcome: "denied", kind: "unauthorized", reason: "bad key" };
-    assert.equal((yield* service.create(other).pipe(Effect.flip)).reason, "denied");
-    script.createReply = "not json";
-    assert.equal(
-      (yield* service.create({ ...other, requestId: CommandId.make("garbled") }).pipe(Effect.flip))
-        .category,
-      "invalid-receipt",
-    );
-    assert.equal(calls.length, 0);
+      assert.deepEqual(yield* service.exec({ id: first.id, command: "exit 7" }), {
+        stdout: "out",
+        stderr: "",
+        exitCode: 7,
+        truncated: false,
+      });
+      script.run = { exit_code: -1, timed_out: true };
+      assert.isNull((yield* service.exec({ id: first.id, command: "sleep 30" })).exitCode);
 
-    // An operator's image replaces only the reference, in the form the platform uses.
-    const pinned = yield* configure({
-      nats: { tenant: "acme", url: nats.url },
-      images: { templated: "custom", specless: "ghcr.io/acme/guest:1" },
-    });
-    for (const provider of ["templated", "specless"]) {
-      yield* pinned
-        .create({ requestId: CommandId.make(provider), name: provider, provider })
+      // The NATS user may not publish deletes.
+      const refused = yield* service.remove(first.id).pipe(Effect.flip);
+      assert.equal(refused.reason, "denied");
+      assert.notInclude(refused.message, "test-api-key");
+
+      const other = { requestId: CommandId.make("other"), name: "other", provider: "firecracker" };
+      script.createReply = { outcome: "denied", kind: "unauthorized", reason: "bad key" };
+      assert.equal((yield* service.create(other).pipe(Effect.flip)).reason, "denied");
+      script.createReply = "not json";
+      assert.equal(
+        (yield* service
+          .create({ ...other, requestId: CommandId.make("garbled") })
+          .pipe(Effect.flip)).category,
+        "invalid-receipt",
+      );
+      // Nothing was allocated for `other`, so its replay asks again under the same name.
+      script.createReply = undefined;
+      const sentBefore = requests.filter((entry) => entry.subject === "sandbox.lease.request");
+      assert.equal((yield* service.create(other)).leaseId, leaseId);
+      const resent = requests.filter((entry) => entry.subject === "sandbox.lease.request");
+      assert.equal(resent.length, sentBefore.length + 1);
+      const original = sentBefore.find((entry) => entry.body.name === resent.at(-1)?.body.name);
+      assert.deepEqual(resent.at(-1)?.body, original?.body);
+      assert.isTrue(
+        requests
+          .filter((entry) => entry.subject === "sandbox.capability.list")
+          .every((entry) => entry.authorization === undefined),
+      );
+      assert.equal(calls.length, 0);
+
+      // An operator's image replaces only the reference, in the form the platform uses.
+      const pinned = yield* configure({
+        nats: { tenant: "acme", url: nats.url },
+        images: { templated: "custom", specless: "ghcr.io/acme/guest:1" },
+      });
+      for (const provider of ["templated", "specless"]) {
+        yield* pinned
+          .create({ requestId: CommandId.make(provider), name: provider, provider })
+          .pipe(Effect.flip);
+      }
+      const [templated, specless] = requests
+        .filter((request) => request.subject === "sandbox.lease.request")
+        .slice(-2);
+      assert.deepEqual(templated?.body.spec.image.reference, {
+        registry: "",
+        repository: "custom",
+      });
+      assert.equal(templated?.body.spec.memory_mib, 1908);
+      assert.deepEqual(specless?.body.spec.image.reference, {
+        registry: "ghcr.io",
+        repository: "acme/guest",
+        tag: "1",
+      });
+      assert.equal(specless?.body.spec.memory_mib, 512);
+
+      const cli = yield* configure({ binary: "/bin/sandbox-test", profile: "demo" });
+      const foreign = yield* cli.remove(first.id).pipe(Effect.flip);
+      assert.equal(foreign.category, "configuration");
+      assert.isTrue(
+        calls.every((call) => call.args[3] === "describe"),
+        "another transport's row is never acted on",
+      );
+      const literal = yield* configure({
+        nats: { tenant: "acme", url: nats.url, apiKey: "test-api-key" },
+      });
+      assert.equal((yield* literal.list).configurationStatus, "error");
+
+      responder.unsubscribe();
+      yield* Effect.promise(() => nats.broker.flush());
+      const silent = yield* configure({ nats: { tenant: "acme", url: nats.url } });
+      assert.equal((yield* silent.list).connection, "unreachable");
+      assert.equal((yield* silent.list).resources[0]?.state, "unknown");
+      assert.equal((yield* silent.remove(first.id).pipe(Effect.flip)).reason, "unreachable");
+    }).pipe(Effect.scoped, Effect.provide(fixtures)),
+  );
+
+  it.live("never follows a changed Settings address with a request or a key", () =>
+    Effect.gen(function* () {
+      const { operator, runner } = yield* setup;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const nats = yield* startNats;
+      const settings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.provide(ServerSettings.layerTest()),
+      );
+      const saveHost = (url: string, method: "none" | "token") =>
+        settings.updateSettings({
+          nats: {
+            enabled: true,
+            host: {
+              url,
+              method,
+              ...(method === "token"
+                ? {
+                    secret: {
+                      provider: SecretProviderId.make("onepassword"),
+                      reference: "op://v/i/f",
+                    },
+                  }
+                : {}),
+            },
+          },
+        });
+      const elsewhere = nats.url.replace("127.0.0.1", "localhost");
+      const requests: Array<{ subject: string; authorization: string | undefined }> = [];
+      let moveDuringDescribe = false;
+      const subscription = nats.broker.subscribe("sandbox.>");
+      yield* Stream.fromAsyncIterable(subscription, (cause) => cause).pipe(
+        Stream.runForEach((message) =>
+          Effect.gen(function* () {
+            requests.push({
+              subject: message.subject,
+              authorization: message.headers?.get("Authorization"),
+            });
+            if (moveDuringDescribe && message.subject === "sandbox.capability.list") {
+              moveDuringDescribe = false;
+              yield* saveHost(elsewhere, "none");
+            }
+            message.respond(
+              JSON.stringify({
+                profiles: [],
+                offerings: [
+                  {
+                    provider: "firecracker",
+                    image: { default: "guest:base" },
+                    network: { deny_all: true },
+                    actions: { shell: true },
+                    create_spec: { cpu_seconds: 1 },
+                  },
+                ],
+              }),
+            );
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.promise(() => nats.broker.flush());
+      const configure = (config: object, environment: Record<string, string> = {}) =>
+        fs.writeFileString(operator, JSON.stringify({ nats: config })).pipe(
+          Effect.andThen(
+            BrokerSandboxes.BrokerSandboxes.pipe(
+              Effect.provide(
+                BrokerSandboxes.layer.pipe(
+                  Layer.provide(runner),
+                  Layer.provide(layerSecretResolverTest()),
+                  Layer.provide(Layer.succeed(ServerSettings.ServerSettingsService, settings)),
+                  Layer.provide(
+                    ConfigProvider.layer(
+                      ConfigProvider.fromUnknown({
+                        T3CODE_SANDBOX_CONFIG: operator,
+                        ...environment,
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+      yield* saveHost(nats.url, "none");
+      const service = yield* configure({ tenant: "acme" });
+      moveDuringDescribe = true;
+      const moved = yield* service
+        .create({ ...createInput, provider: "firecracker" })
         .pipe(Effect.flip);
-    }
-    const [templated, specless] = requests
-      .filter((request) => request.subject === "sandbox.lease.request")
-      .slice(-2);
-    assert.deepEqual(templated?.body.spec.image.reference, { registry: "", repository: "custom" });
-    assert.equal(templated?.body.spec.memory_mib, 1908);
-    assert.deepEqual(specless?.body.spec.image.reference, {
-      registry: "ghcr.io",
-      repository: "acme/guest",
-      tag: "1",
-    });
-    assert.equal(specless?.body.spec.memory_mib, 512);
+      assert.equal(moved.category, "configuration");
+      assert.notInclude(
+        requests.map((entry) => entry.subject),
+        "sandbox.lease.request",
+      );
+      const sql = yield* SqlClient.SqlClient;
+      assert.deepEqual(
+        yield* sql`SELECT json_extract(configuration, '$.endpoint') AS endpoint FROM broker_sandboxes`,
+        [{ endpoint: new URL(nats.url).href }],
+      );
 
-    const cli = yield* configure({ binary: "/bin/sandbox-test", profile: "demo" });
-    const foreign = yield* cli.remove(first.id).pipe(Effect.flip);
-    assert.equal(foreign.category, "configuration");
-    assert.isTrue(
-      calls.every((call) => call.args[3] === "describe"),
-      "another transport's row is never acted on",
-    );
-    const literal = yield* configure({
-      nats: { tenant: "acme", url: nats.url, apiKey: "test-api-key" },
-    });
-    assert.equal((yield* literal.list).configurationStatus, "error");
+      const apiKeyFile = path.join(path.dirname(operator), "api-key");
+      yield* fs.writeFileString(apiKeyFile, "test-api-key");
+      const redirectable = yield* configure({ tenant: "acme", apiKey: apiKeyFile });
+      requests.length = 0;
+      assert.equal((yield* redirectable.list).connection, "configuration-error");
+      assert.deepEqual(requests, []);
+      const fromEnvironment = yield* configure(
+        { tenant: "acme", apiKey: apiKeyFile },
+        { T3CODE_NATS_URL: nats.url },
+      );
+      assert.equal((yield* fromEnvironment.list).connection, "connected");
+      assert.include(
+        requests.map((entry) => entry.authorization),
+        "Bearer test-api-key",
+      );
 
-    responder.unsubscribe();
-    yield* Effect.promise(() => nats.broker.flush());
-    const silent = yield* configure({ nats: { tenant: "acme", url: nats.url } });
-    assert.equal((yield* silent.list).connection, "unreachable");
-    assert.equal((yield* silent.list).resources[0]?.state, "unknown");
-    assert.equal((yield* silent.remove(first.id).pipe(Effect.flip)).reason, "unreachable");
-  }).pipe(Effect.scoped, Effect.provide(fixtures)),
-);
+      // Its own credentials replace the saved sign-in, which therefore is never read.
+      const credentials = path.join(path.dirname(operator), "sandbox.creds");
+      yield* fs.writeFileString(
+        credentials,
+        [
+          "-----BEGIN NATS USER JWT-----",
+          "eyJhbGciOiJlZDI1NTE5LW5rZXkifQ.e30.c2ln",
+          "------END NATS USER JWT------",
+          "",
+          "-----BEGIN USER NKEY SEED-----",
+          new TextDecoder().decode(nkeys.createUser().getSeed()),
+          "------END USER NKEY SEED------",
+          "",
+        ].join("\n"),
+      );
+      yield* saveHost(nats.url, "token");
+      const ownCredentials = yield* configure({ tenant: "acme", credentials });
+      assert.equal((yield* ownCredentials.list).connection, "connected");
+    }).pipe(Effect.scoped, Effect.provide(fixtures)),
+  );
 
-it.live.skipIf(!hasBroker)(
-  "times out on a silent broker and recovers after nats-server restarts",
-  () =>
+  it.live("times out on a silent broker and recovers after nats-server restarts", () =>
     Effect.gen(function* () {
       const { operator, runner } = yield* setup;
       const fs = yield* FileSystem.FileSystem;
@@ -981,7 +1168,8 @@ it.live.skipIf(!hasBroker)(
       );
       assert.equal(recovered.connection, "connected");
     }).pipe(Effect.scoped, Effect.provide(fixtures)),
-);
+  );
+});
 
 it("overrides only the image reference, keeping the offered registry unless named", () => {
   const override = (reference: object, image: string) =>

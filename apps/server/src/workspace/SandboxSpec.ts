@@ -1,11 +1,10 @@
+import * as Predicate from "effect/Predicate";
+
 /**
  * The `create_spec` of an offering: the provider-specific part of a sandbox spec.
  * The platform owns its contents, so it is carried as opaque JSON.
  */
 export type SandboxSpec = Readonly<Record<string, unknown>>;
-
-const isObject = (value: unknown): value is SandboxSpec =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Parses an image the way `sandbox create --image` does. */
 function ociReference(image: string, defaultRegistry: string) {
@@ -35,8 +34,8 @@ export function resolveSandboxSpec(
   override: string | undefined,
 ): SandboxSpec | undefined {
   if (override === undefined) return offered;
-  const image = isObject(offered?.image) ? offered.image : { kind: "registry" };
-  const offeredReference = isObject(image.reference) ? image.reference : {};
+  const image = Predicate.isObject(offered?.image) ? offered.image : { kind: "registry" };
+  const offeredReference = Predicate.isObject(image.reference) ? image.reference : {};
   const { registry, tag, digest } = offeredReference;
   // A provider template is a bare name, passed on unchanged.
   const reference =

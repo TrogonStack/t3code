@@ -30,13 +30,17 @@ export interface SandboxTransportStatus {
   readonly providers: ReadonlyArray<{ readonly kind: string; readonly live_workers: number }>;
 }
 
-/** How the sandbox platform is reached. It holds no rows and applies no policy. */
+/**
+ * How the sandbox platform is reached. It holds no rows and applies no policy.
+ * Operations take the identity the caller recorded or checked, and send nothing to any other.
+ */
 export interface SandboxTransport {
   readonly identity: Effect.Effect<SandboxIdentity, BrokerSandboxError>;
   readonly describe: Effect.Effect<SandboxDescription>;
   readonly status: Effect.Effect<SandboxTransportStatus>;
   /** Blocks all network access. `name` makes a retry return the same sandbox. */
   readonly create: (input: {
+    readonly identity: SandboxIdentity;
     readonly name: string;
     readonly provider: string;
     readonly image: string;
@@ -45,14 +49,19 @@ export interface SandboxTransport {
     readonly timeoutMs: number;
   }) => Effect.Effect<SandboxLease, BrokerSandboxError>;
   readonly find: (
+    identity: SandboxIdentity,
     name: string,
   ) => Effect.Effect<
     (SandboxLease & { readonly name?: string; readonly status: string }) | undefined,
     BrokerSandboxError
   >;
   readonly exec: (
+    identity: SandboxIdentity,
     leaseId: string,
     command: string,
   ) => Effect.Effect<BrokerSandboxExecResult, BrokerSandboxError>;
-  readonly remove: (leaseId: string) => Effect.Effect<string, BrokerSandboxError>;
+  readonly remove: (
+    identity: SandboxIdentity,
+    leaseId: string,
+  ) => Effect.Effect<string, BrokerSandboxError>;
 }

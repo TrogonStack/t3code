@@ -40,6 +40,17 @@ export function keyedSandboxProfiles(profiles: ReadonlyArray<SandboxProfilePrese
   });
 }
 
+/** The longest lifetime a create form offers, in minutes. */
+export const sandboxMaxLifetimeMinutes = (offering: BrokerSandboxOffering | undefined) =>
+  Math.min(60, Math.floor((offering?.maxLifetimeSeconds ?? 3600) / 60));
+
+/** Undefined for a server that predates offerings, which takes a request without a provider. */
+export const creatableSandboxOfferings = (list: BrokerSandboxList | null | undefined) =>
+  list?.offerings?.filter((offering) => offering.unavailableReason === undefined);
+
+export const canCreateSandbox = (list: BrokerSandboxList | null | undefined) =>
+  list?.configured === true && creatableSandboxOfferings(list)?.length !== 0;
+
 export function sandboxUnavailableReason(
   reason: NonNullable<BrokerSandboxOffering["unavailableReason"]>,
   resolve: M = mSource,

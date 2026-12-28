@@ -1,7 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { sandboxUnavailableReason } from "@t3tools/client-runtime/sandbox-service";
+import {
+  canCreateSandbox,
+  creatableSandboxOfferings,
+  sandboxMaxLifetimeMinutes,
+  sandboxUnavailableReason,
+} from "@t3tools/client-runtime/sandbox-service";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -148,8 +153,8 @@ function EnvironmentBrokerSandboxes({ environment }: { environment: EnvironmentP
   const data = query.error === null ? query.data : null;
   // Servers that predate offerings take a create request without a provider.
   const offerings = data?.offerings;
-  const creatable = offerings?.filter((offering) => offering.unavailableReason === undefined);
-  const canCreateNow = canCreate && data?.configured === true && creatable?.length !== 0;
+  const creatable = creatableSandboxOfferings(data);
+  const canCreateNow = canCreate && canCreateSandbox(data);
   return (
     <>
       <SettingsSection
@@ -418,9 +423,6 @@ function BrokerSandboxRow({
   );
 }
 
-const maxLifetimeMinutes = (offering: BrokerSandboxOffering | undefined) =>
-  Math.min(60, Math.floor((offering?.maxLifetimeSeconds ?? 3600) / 60));
-
 function CreateSandboxDialog({
   environmentId,
   environmentLabel,
@@ -437,17 +439,25 @@ function CreateSandboxDialog({
   const create = useAtomCommand(sandboxEnvironment.create, { reportFailure: false });
   const [name, setName] = useState("");
   const [minutes, setMinutes] = useState(() =>
-    String(Math.min(15, maxLifetimeMinutes(offerings?.[0]))),
+    String(Math.min(15, sandboxMaxLifetimeMinutes(offerings?.[0]))),
   );
   const [provider, setProvider] = useState(() => offerings?.[0]?.provider);
-  const maxMinutes = maxLifetimeMinutes(
-    offerings?.find((offering) => offering.provider === provider),
-  );
+  const selected = offerings?.find((offering) => offering.provider === provider);
+  const maxMinutes = sandboxMaxLifetimeMinutes(selected);
   const [requestId, setRequestId] = useState(() => CommandId.make(randomUUID()));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lifetime = Number(minutes);
+  const choose = (next: BrokerSandboxOffering) => {
+    setProvider(next.provider);
+    if (lifetime > sandboxMaxLifetimeMinutes(next))
+      setMinutes(String(sandboxMaxLifetimeMinutes(next)));
+    setRequestId(CommandId.make(randomUUID()));
+  };
+  // A refresh can withdraw the chosen provider while the dialog is open.
+  if (selected === undefined && offerings?.[0] !== undefined) choose(offerings[0]);
   const valid =
+    offerings?.length !== 0 &&
     name.trim().length > 0 &&
     name.trim().length <= 128 &&
     Number.isInteger(lifetime) &&
@@ -528,11 +538,7 @@ function CreateSandboxDialog({
                   disabled={busy}
                   onValueChange={(value) => {
                     const next = offerings.find((offering) => offering.provider === value);
-                    if (next === undefined) return;
-                    setProvider(next.provider);
-                    if (lifetime > maxLifetimeMinutes(next))
-                      setMinutes(String(maxLifetimeMinutes(next)));
-                    setRequestId(CommandId.make(randomUUID()));
+                    if (next !== undefined) choose(next);
                   }}
                 >
                   <SelectTrigger id="broker-sandbox-provider">

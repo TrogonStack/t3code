@@ -1515,7 +1515,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/services",
     searchTerms: [
       msg(
-        "trogon scheduler task clock sandbox sandboxes darwin managed workspaces pools slots gateway heartbeat profiles connectivity broker connection configuration endpoint authentication timers sync",
+        "trogon scheduler task clock sandbox sandboxes e2b darwin managed workspaces pools slots gateway heartbeat profiles connectivity broker connection configuration endpoint authentication timers sync",
       ),
     ],
   },
@@ -1969,7 +1969,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Sandboxes"),
     to: "/settings/sandboxes",
     searchTerms: [
-      msg("sandbox resource workspace pool guest darwin lease isolation repository command"),
+      msg("sandbox e2b resource workspace pool guest darwin lease isolation repository command"),
     ],
   },
   {

@@ -46,7 +46,10 @@ const make = Effect.gen(function* () {
   ) {
     const target = targets[0]!;
     const { connection, providers } = yield* (
-      target.nats ?? cliStatus(runner, target.binary, target.profile)
+      target.nats ??
+      cliStatus(target.binary, target.profile).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, runner),
+      )
     );
     const checkedAt = DateTime.formatIso(DateTime.makeUnsafe(yield* Clock.currentTimeMillis));
     const names =

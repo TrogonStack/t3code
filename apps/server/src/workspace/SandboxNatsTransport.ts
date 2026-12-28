@@ -1,11 +1,11 @@
 import { errors, headers, type NatsConnection } from "@nats-io/transport-node";
 import { BrokerSandboxError } from "@t3tools/contracts/brokerSandbox";
 import { SecretReference } from "@t3tools/contracts/secretReference";
-import type * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { isNatsServerUrl, NATS_SERVER_PROTOCOLS, type NatsAuth } from "@t3tools/shared/natsRoute";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import type * as FileSystem from "effect/FileSystem";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -13,11 +13,12 @@ import * as Semaphore from "effect/Semaphore";
 import { openConnection } from "../nats/NatsBridge.ts";
 import * as NatsConfig from "../nats/NatsConfig.ts";
 import { requireSettingsSecret } from "../secrets/settingsSecretValue.ts";
-import type * as ServerSettings from "../serverSettings.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { parseProviders, ProviderName } from "./SandboxDescribe.ts";
 import {
   Deadline,
   LeaseId,
+  type SandboxIdentity,
   type SandboxTransport,
   type SandboxTransportStatus,
 } from "./SandboxTransport.ts";
@@ -123,13 +124,12 @@ const failedConnection = (error: BrokerSandboxError): SandboxTransportStatus["co
 };
 
 /** Talks to the sandbox broker over NATS. Its subjects ignore T3 Code's subject prefix. */
-export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(function* (input: {
-  readonly config: SandboxNatsConfiguration;
-  readonly fs: FileSystem.FileSystem;
-  readonly resolver: SecretResolver.SecretResolver["Service"];
-  readonly settings: ServerSettings.ServerSettingsService["Service"];
-}) {
-  const { config, fs, resolver, settings } = input;
+export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(function* (
+  config: SandboxNatsConfiguration,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const resolver = yield* SecretResolver.SecretResolver;
+  const settings = yield* ServerSettings.ServerSettingsService;
   const environment = yield* NatsConfig.readEnvironment;
   const misconfigured = (cause?: unknown) =>
     new BrokerSandboxError({
@@ -147,25 +147,44 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
     return value.trim();
   }, Effect.mapError(misconfigured));
 
-  const inherited = Effect.gen(function* () {
+  const configured = Effect.gen(function* () {
+    const { url } = config;
+    if (url === undefined) return undefined;
+    if (!isNatsServerUrl(url, NATS_SERVER_PROTOCOLS)) return yield* misconfigured();
+    return new URL(url);
+  });
+  // Whoever can edit the saved address must not be able to send the API key somewhere else.
+  const keyWouldFollowSettings =
+    config.apiKey !== undefined && config.url === undefined && !environment.configured;
+  const inheritedUrl = Effect.gen(function* () {
+    if (keyWouldFollowSettings) return yield* misconfigured();
+    if (environment.configured) return yield* environment.url;
+    const { nats } = yield* settings.getSettings;
+    const url = Option.getOrUndefined(yield* NatsConfig.savedUrl(nats));
+    return url === undefined ? yield* misconfigured() : url;
+  }).pipe(Effect.mapError(misconfigured));
+  const endpoint = Effect.gen(function* () {
+    return (yield* configured) ?? (yield* inheritedUrl);
+  });
+  const inheritedHost = Effect.gen(function* () {
+    if (keyWouldFollowSettings) return yield* misconfigured();
     if (environment.configured) return yield* environment.host;
     const { nats } = yield* settings.getSettings;
-    return Option.getOrUndefined(yield* NatsConfig.savedHost(resolver, nats));
+    const host = Option.getOrUndefined(yield* NatsConfig.savedHost(resolver, nats));
+    return host === undefined ? yield* misconfigured() : host;
   }).pipe(Effect.mapError(misconfigured));
 
+  /** Where and how one request connects, read once. */
   const target = Effect.gen(function* () {
-    const credentials =
-      config.credentials === undefined
-        ? undefined
-        : ({ type: "creds", creds: yield* secret(config.credentials) } satisfies NatsAuth);
-    // A configured URL never receives the server's own sign-in.
-    if (config.url !== undefined) {
-      if (!isNatsServerUrl(config.url, NATS_SERVER_PROTOCOLS)) return yield* misconfigured();
-      return { url: new URL(config.url), auth: credentials ?? ({ type: "none" } as const) };
+    if (config.credentials !== undefined) {
+      const creds = yield* secret(config.credentials);
+      return { url: yield* endpoint, auth: { type: "creds", creds } satisfies NatsAuth };
     }
-    const host = yield* inherited;
-    if (host === undefined) return yield* misconfigured();
-    return { url: host.url, auth: credentials ?? host.auth };
+    // A configured URL never receives the server's own sign-in.
+    const url = yield* configured;
+    if (url !== undefined) return { url, auth: { type: "none" } satisfies NatsAuth };
+    const host = yield* inheritedHost;
+    return { url: host.url, auth: host.auth as NatsAuth };
   });
 
   const lock = yield* Semaphore.make(1);
@@ -178,8 +197,7 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
       : Effect.promise(() => current.connection.close().catch(() => {}));
   });
   yield* Effect.addFinalizer(() => close);
-  const connection = Effect.gen(function* () {
-    const next = yield* target;
+  const connect = Effect.fnUntraced(function* (next: Effect.Success<typeof target>) {
     const key = encodeJson([next.url.href, next.auth]);
     if (open !== undefined && open.key === key && !open.connection.isClosed())
       return open.connection;
@@ -189,15 +207,30 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
     );
     open = { key, connection: opened };
     return opened;
-  }).pipe(lock.withPermits(1));
+  }, lock.withPermits(1));
 
   const request = Effect.fn("SandboxNatsTransport.request")(function* (
     subject: string,
     payload: unknown,
     timeoutMs: number,
+    options: { readonly identity?: SandboxIdentity; readonly anonymous?: boolean } = {},
   ) {
-    const nc = yield* connection;
-    const apiKey = config.apiKey === undefined ? undefined : yield* secret(config.apiKey);
+    const next = yield* target;
+    const { identity } = options;
+    if (
+      identity !== undefined &&
+      !(
+        "tenant" in identity &&
+        identity.tenant === config.tenant &&
+        identity.endpoint === next.url.href
+      )
+    )
+      return yield* misconfigured();
+    const nc = yield* connect(next);
+    const apiKey =
+      options.anonymous === true || config.apiKey === undefined
+        ? undefined
+        : yield* secret(config.apiKey);
     const bearer = headers();
     if (apiKey !== undefined) {
       if (!/^[\x21-\x7e]+$/.test(apiKey)) return yield* misconfigured();
@@ -212,7 +245,9 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
     });
   });
 
-  const offered = request("sandbox.capability.list", {}, 5_000).pipe(
+  const offered = request("sandbox.capability.list", {}, 5_000, {
+    anonymous: true,
+  }).pipe(
     Effect.flatMap(decodeCapabilities),
     Effect.map(({ offerings }) => ({
       // A broker without offerings predates them.
@@ -244,7 +279,7 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
   );
 
   return {
-    identity: target.pipe(Effect.map(({ url }) => ({ tenant, endpoint: url.href }))),
+    identity: endpoint.pipe(Effect.map((url) => ({ tenant, endpoint: url.href }))),
     describe: capabilities.pipe(
       Effect.map(({ connection, offerings }) => ({
         connection,
@@ -266,6 +301,7 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
       })),
     ),
     create: Effect.fn("SandboxNatsTransport.create")(function* ({
+      identity,
       name,
       provider,
       spec,
@@ -292,6 +328,7 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
           "sandbox.lease.request",
           lease,
           Math.max(1, giveUpAt - (yield* Clock.currentTimeMillis)),
+          { identity },
         ).pipe(Effect.flatMap(decodeGrant));
         if (reply.outcome === "granted") {
           return {
@@ -306,10 +343,10 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
         yield* Effect.sleep(wait);
       }
     }),
-    find: Effect.fn("SandboxNatsTransport.find")(function* (name) {
-      const reply = yield* request("sandbox.lease.get_by_name", { tenant, name }, 10_000).pipe(
-        Effect.flatMap(decodeLookup),
-      );
+    find: Effect.fn("SandboxNatsTransport.find")(function* (identity, name) {
+      const reply = yield* request("sandbox.lease.get_by_name", { tenant, name }, 10_000, {
+        identity,
+      }).pipe(Effect.flatMap(decodeLookup));
       if (reply.outcome === "not_found") return undefined;
       if (reply.outcome === "denied") return yield* denied(reply);
       const { row } = reply;
@@ -323,7 +360,7 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
         deadlineMs: row.deadline.secs_since_epoch * 1000,
       };
     }),
-    exec: Effect.fn("SandboxNatsTransport.exec")(function* (leaseId, command) {
+    exec: Effect.fn("SandboxNatsTransport.exec")(function* (identity, leaseId, command) {
       const limit = 16 * 1024;
       const reply = yield* request(
         `sandbox.lease.run_command.${leaseId}`,
@@ -336,6 +373,7 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
           launch_key: `t3-${leaseId}-${yield* Clock.currentTimeNanos}`,
         },
         45_000,
+        { identity },
       ).pipe(Effect.flatMap(decodeRun));
       if (reply.outcome === "denied") return yield* denied(reply);
       const text = (bytes: ReadonlyArray<number>) =>
@@ -348,11 +386,12 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
           reply.truncated === true || reply.stdout.length > limit || reply.stderr.length > limit,
       };
     }),
-    remove: Effect.fn("SandboxNatsTransport.remove")(function* (leaseId) {
+    remove: Effect.fn("SandboxNatsTransport.remove")(function* (identity, leaseId) {
       const reply = yield* request(
         `sandbox.lease.delete.${leaseId}`,
         { tenant, lease_id: leaseId },
         60_000,
+        { identity },
       ).pipe(Effect.flatMap(decodeDelete));
       if (reply.outcome === "denied") return yield* denied(reply);
       return reply.confirmed_lease_id ?? leaseId;
