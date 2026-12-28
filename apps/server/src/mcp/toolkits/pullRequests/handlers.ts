@@ -335,6 +335,38 @@ function listThreadPullRequests(
   };
 }
 
+function linkedPullRequestTarget(
+  thread: OrchestrationV2ThreadShell,
+  project: OrchestrationProjectShell,
+  input: ThreadPullRequestInput,
+): { readonly url: string; readonly repository: string; readonly number: number } | undefined {
+  if (input.url !== undefined || input.host !== undefined || input.number === undefined) {
+    return undefined;
+  }
+  const identity = project.repositoryIdentity;
+  const projectHost =
+    identity == null
+      ? null
+      : sourceControlDefinitions.changeRequestHost(identity, identity.provider)?.toLowerCase();
+  const targetRepository =
+    input.repository ??
+    (identity == null
+      ? undefined
+      : (sourceControlDefinitions.repositorySelector(identity) ?? undefined));
+  // A number names a PR on the project's own host when it has one; links only fill a missing host.
+  const matched = visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
+    (link) =>
+      link.number === input.number &&
+      (projectHost == null || link.host.toLowerCase() === projectHost) &&
+      (targetRepository === undefined ||
+        link.repository.toLowerCase() === targetRepository.toLowerCase()),
+  );
+  const known = matched.length === 1 ? matched[0] : undefined;
+  return known === undefined
+    ? undefined
+    : { url: known.url, repository: known.repository, number: known.number };
+}
+
 function projectForPullRequest(
   projects: ReadonlyArray<OrchestrationProjectShell>,
   target: { readonly host: string; readonly repository: string },
@@ -836,47 +868,9 @@ const make = Effect.gen(function* () {
     if (project === undefined) {
       return yield* new PullRequestProjectNotFoundError({ repository: input.repository ?? "" });
     }
-    const branchRepository =
-      project.repositoryIdentity == null
-        ? undefined
-        : (sourceControlDefinitions.repositorySelector(project.repositoryIdentity) ?? undefined);
-    const targetRepository = input.repository ?? branchRepository;
-    const projectHost =
-      project.repositoryIdentity == null
-        ? null
-        : sourceControlDefinitions
-            .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
-            ?.toLowerCase();
-    const hasExplicitTarget =
-      input.url !== undefined || input.host !== undefined || input.number !== undefined;
-    // A number names a PR on the project's own host when it has one; links only fill a missing host.
-    const matchedLinks =
-      input.url === undefined && input.host === undefined && input.number !== undefined
-        ? visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
-            (link) =>
-              link.number === input.number &&
-              (projectHost == null || link.host.toLowerCase() === projectHost) &&
-              (targetRepository === undefined ||
-                link.repository.toLowerCase() === targetRepository.toLowerCase()),
-          )
-        : [];
-    // A known PR's own URL names its host, which a project without a recognised remote cannot.
-    const known = matchedLinks.length === 1 ? matchedLinks[0] : undefined;
-    const named =
-      known !== undefined
-        ? { url: known.url, repository: known.repository, number: known.number }
-        : {
-            url: input.url,
-            host: input.host,
-            number: input.number,
-            repository:
-              input.url !== undefined || input.host !== undefined
-                ? input.repository
-                : targetRepository,
-          };
-    const target = !hasExplicitTarget
+    const target = !namesPullRequest(input)
       ? yield* branchTarget(thread, project)
-      : yield* resolveTarget(named, project);
+      : yield* resolveTarget(linkedPullRequestTarget(thread, project, input) ?? input, project);
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,

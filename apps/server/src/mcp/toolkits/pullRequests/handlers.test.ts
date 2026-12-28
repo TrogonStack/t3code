@@ -1235,6 +1235,11 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           { host: "github.com", repository: "acme/service", number: 77 },
           { host: "github.com", repository: "acme/service", number: 78 },
         ]);
+        expect(
+          yield* harness
+            .call("pull_request_read", { repository: "acme/service" })
+            .pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PullRequestTargetIncompleteError" });
       }),
     );
 
