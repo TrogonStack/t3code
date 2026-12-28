@@ -64,6 +64,8 @@ export interface ExcerptCommenting {
   }) => void;
   readonly onRemove: (commentId: string) => void;
   readonly onAskAgent: ((comment: ReviewCommentContext, request: string) => void) | null;
+  /** Submits line comments to the agent rather than the review, for a panel beside a thread. */
+  readonly agentIsDefault: boolean;
 }
 
 interface ExcerptAnnotation {
@@ -364,6 +366,8 @@ export function GuideCommentDraft({
 }) {
   const gt = useGT();
   const onAskAgent = commenting.onAskAgent;
+  const submitsToAgent =
+    onAskAgent !== null && (commenting.agentIsDefault || !commenting.canComment);
   const askAgent = (request: string) => {
     if (onAskAgent === null) return;
     const comment = buildDiffReviewComment({
@@ -379,6 +383,16 @@ export function GuideCommentDraft({
     onClose();
     if (comment !== null) onAskAgent(comment, request);
   };
+  const addToReview = (body: string) => {
+    commenting.onComment({
+      path,
+      oldPath: previousPathOf(file, path),
+      position: draft.position,
+      startPosition: draft.startPosition,
+      body,
+    });
+    onClose();
+  };
   return (
     <DiffCommentAnnotation
       kind="draft"
@@ -388,30 +402,16 @@ export function GuideCommentDraft({
       placeholder={
         commenting.canComment ? gt`Add a comment…` : gt`Ask the agent about these lines…`
       }
-      submitLabel={commenting.canComment ? gt`Add to review` : gt`Ask agent`}
+      submitLabel={submitsToAgent ? gt`Ask agent` : gt`Add to review`}
       {...(commenting.canComment && onAskAgent !== null
         ? {
-            secondaryAction: {
-              label: gt`Ask agent`,
-              onAction: (text: string) => askAgent(text),
-            },
+            secondaryAction: submitsToAgent
+              ? { label: gt`Add to review`, onAction: addToReview }
+              : { label: gt`Ask agent`, onAction: askAgent },
           }
         : {})}
       onCancel={onClose}
-      onComment={(body) => {
-        if (!commenting.canComment) {
-          askAgent(body);
-          return;
-        }
-        commenting.onComment({
-          path,
-          oldPath: previousPathOf(file, path),
-          position: draft.position,
-          startPosition: draft.startPosition,
-          body,
-        });
-        onClose();
-      }}
+      onComment={submitsToAgent ? askAgent : addToReview}
     />
   );
 }
