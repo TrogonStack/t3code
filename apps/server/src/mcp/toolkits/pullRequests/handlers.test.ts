@@ -1200,6 +1200,49 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       }),
     );
 
+    it.effect("reads an unlinked PR by url or host when the project has no remote", () =>
+      Effect.gen(function* () {
+        const asked: Array<PullRequestRef> = [];
+        const harness = yield* makeHarness({
+          project: { ...makeProject(), repositoryIdentity: null },
+          thread: makeThread([]),
+          pullRequests: {
+            detail: (ref) => Effect.sync(() => asked.push(ref)).pipe(Effect.as(detail)),
+            activity: () => Effect.succeed(activity),
+          },
+        });
+        const byUrl = yield* harness.call("pull_request_read", {
+          url: "https://github.com/acme/service/pull/77",
+        });
+        expect(byUrl).toMatchObject({
+          host: "github.com",
+          repository: "acme/service",
+          number: 77,
+          url: "https://github.com/acme/service/pull/77",
+        });
+        const byHost = yield* harness.call("pull_request_read", {
+          host: "github.com",
+          repository: "acme/service",
+          number: 78,
+        });
+        expect(byHost).toMatchObject({
+          host: "github.com",
+          repository: "acme/service",
+          number: 78,
+          url: "https://github.com/acme/service/pull/78",
+        });
+        expect(asked).toMatchObject([
+          { host: "github.com", repository: "acme/service", number: 77 },
+          { host: "github.com", repository: "acme/service", number: 78 },
+        ]);
+        expect(
+          yield* harness
+            .call("pull_request_read", { repository: "acme/service" })
+            .pipe(Effect.flip),
+        ).toMatchObject({ _tag: "PullRequestTargetIncompleteError" });
+      }),
+    );
+
     it.effect("pages a long conversation and the PR list through the cursors they return", () =>
       Effect.gen(function* () {
         const comment = (body: string): PullRequestThreadComment => ({
