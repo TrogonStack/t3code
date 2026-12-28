@@ -9,6 +9,8 @@
   task and a hung one no longer look the same.
 - Let a parent agent hear about a task that has gone quiet, once and with backoff, without
   polling. Nothing is cancelled automatically.
+- The same goes for a provider's own subagents. A parent that is only waiting on them hears about it
+  inside its current turn where the provider can take a message, because that turn may never end.
 - Set how long a task may stay quiet in server settings, or turn the alert off.
 
 ## Why

@@ -1301,6 +1301,14 @@ export interface ProjectionStoreV2Shape {
     Pick<ProjectionProviderControlContext, "run" | "providerThread" | "providerTurn">,
     ProjectionStoreV2Error
   >;
+  /** The run's own latest item and open tools, leaving out the subagents it is waiting on. */
+  readonly getRunOwnActivity: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<
+    { readonly lastItemAt: DateTime.Utc | undefined; readonly toolOpen: boolean },
+    ProjectionStoreV2Error
+  >;
   readonly getThreadProviderContext: (
     threadId: ThreadId,
     targetInstanceId?: ProviderInstanceId,
@@ -9682,6 +9690,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
+    const getRunOwnActivity: ProjectionStoreV2Shape["getRunOwnActivity"] = (threadId, runId) =>
+      sql<{ readonly last_item_at: string | null; readonly tool_open: number | null }>`
+        SELECT MAX(updated_at) AS last_item_at,
+          MAX(type NOT IN ('assistant_message', 'reasoning')
+            AND status IN ('pending', 'running', 'waiting')) AS tool_open
+        FROM orchestration_v2_projection_turn_items
+          INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+        WHERE thread_id = ${threadId} AND run_id = ${runId} AND type <> 'subagent'
+      `.pipe(
+        Effect.map(([row]) => ({
+          lastItemAt: row?.last_item_at == null ? undefined : DateTime.makeUnsafe(row.last_item_at),
+          toolOpen: row?.tool_open === 1,
+        })),
+        Effect.mapError(controlReadError(threadId)),
+      );
+
     const getThreadProviderContext: ProjectionStoreV2Shape["getThreadProviderContext"] = (
       threadId,
       targetInstanceId,
@@ -15470,6 +15494,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getInheritedBackgroundTurnItems: readOnReader(getInheritedBackgroundTurnItems),
       getRuntimeRecoveryProjection: readOnReader(getRuntimeRecoveryProjection),
       getRunningTurnContext: readOnReader(getRunningTurnContext),
+      getRunOwnActivity: readOnReader(getRunOwnActivity),
       getThreadProviderContext: readOnReader(getThreadProviderContext),
       getRuntimeResponseContext: readOnReader(getRuntimeResponseContext),
       getCheckpointContext: readOnReader(getCheckpointContext),

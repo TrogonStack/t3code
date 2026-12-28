@@ -28,6 +28,7 @@ const T0 = Date.parse("2026-12-10T12:00:00.000Z");
 const threshold = 15 * MIN;
 const parentId = ThreadId.make("thread:parent");
 const childRunId = RunId.make("run:child");
+const parentRunId = RunId.make("run:parent");
 const task = {
   id: NodeId.make("node:task"),
   threadId: parentId,
@@ -45,6 +46,11 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
     const cancelled = yield* Deferred.make<void>();
     const messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
     let row = initial;
+    // The parent turn is idle unless a test opens one.
+    let parentTurn:
+      | { ownItemAtMs: number; toolOpen: boolean; steering?: boolean; refusesSteer?: boolean }
+      | undefined;
+    let parentThread = {};
     let evaluation: DelegatedTaskActivity.DelegatedTaskEvaluation = {
       state: "quiet",
       evidence: { kind: "command_record" },
@@ -68,13 +74,47 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
             activeRunId: childRunId,
             activityRunStatus: "running",
           } as never),
-        findThread: () => Effect.succeed({ archivedAt: null, deletedAt: null } as never),
+        findThread: () =>
+          Effect.succeed({
+            archivedAt: null,
+            deletedAt: null,
+            creationSource: "web",
+            lineage: { relationshipToParent: null },
+            ...parentThread,
+          } as never),
+        getRunningTurnContext: () =>
+          Effect.succeed(
+            (parentTurn === undefined
+              ? {}
+              : {
+                  run: { id: parentRunId, userMessageId: "message:prompt" },
+                  providerThread: { providerSessionId: "session" },
+                  providerTurn: {},
+                }) as never,
+          ),
+        getRunOwnActivity: () =>
+          Effect.sync(() => ({
+            lastItemAt: DateTime.makeUnsafe(parentTurn!.ownItemAtMs),
+            toolOpen: parentTurn!.toolOpen,
+          })),
         getMessagesById: (_thread, ids) =>
           Effect.succeed(
             new Map(ids.flatMap((id) => (messages.has(id) ? [[id, messages.get(id)!]] : []))),
           ),
         getThreadRecords: () =>
           Effect.succeed({
+            runtimeRequests: [],
+            providerSessions: [
+              {
+                id: "session",
+                capabilities: {
+                  turns: {
+                    supportsActiveSteering: parentTurn?.steering !== false,
+                    activeSteeringInterruptsTools: true,
+                  },
+                },
+              },
+            ],
             runs: [
               {
                 id: RunId.make("run:queued"),
@@ -89,6 +129,17 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
         dispatch: (command) =>
           Effect.gen(function* () {
             commands.push(command);
+            if (
+              parentTurn?.refusesSteer === true &&
+              command.type === "message.dispatch" &&
+              command.dispatchMode.type === "steer_active"
+            ) {
+              return yield* new Orchestrator.OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: "the turn just ended",
+              });
+            }
             if (command.type === "queued-run.cancel") yield* Deferred.succeed(cancelled, undefined);
             if (command.type === "message.dispatch") {
               const now = yield* DateTime.now;
@@ -98,6 +149,7 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
           }),
       }),
       ServerSettings.layerTest(),
+      Layer.mock(CommandOutputHub.CommandOutputHub)({ latestOutput: () => Effect.undefined }),
       Layer.succeed(DelegatedTaskActivity.DelegatedTaskActivity, {
         evaluate: () => Effect.sync(() => evaluation),
       }),
@@ -120,6 +172,12 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
       },
       setRow: (next: OrchestrationV2Subagent) => {
         row = next;
+      },
+      setParentTurn: (next: typeof parentTurn) => {
+        parentTurn = next;
+      },
+      setParentThread: (next: object) => {
+        parentThread = next;
       },
     };
   });
@@ -187,6 +245,64 @@ it.effect("wakes once per episode with backoff, caps at three, and cancels on re
   }),
 );
 
+it.effect("wakes a parent blocked on its own quiet provider-native subagent", () =>
+  Effect.gen(function* () {
+    const native = {
+      ...task,
+      origin: "provider_native",
+      startedAt: DateTime.makeUnsafe(T0),
+    } as OrchestrationV2Subagent;
+    const modes = (h: { wakes: () => ReadonlyArray<OrchestrationV2ServerCommand> }) =>
+      h
+        .wakes()
+        .map((command) => (command.type === "message.dispatch" ? command.dispatchMode : undefined));
+    const queued = { type: "queue_after_active" } as const;
+    const steered = { type: "steer_active", targetRunId: parentRunId } as const;
+    const wakeWith = Effect.fnUntraced(function* (
+      turn: Parameters<Effect.Success<ReturnType<typeof makeHarness>>["setParentTurn"]>[0],
+      parentThread: object = {},
+    ) {
+      const h = yield* makeHarness(native);
+      // A native child never has a run of its own.
+      h.setEvaluation({ childRunId: null });
+      h.setParentTurn(turn);
+      h.setParentThread(parentThread);
+      yield* h.at(20);
+      yield* h.sweep;
+      return h;
+    });
+
+    const blocked = yield* wakeWith({ ownItemAtMs: T0, toolOpen: false });
+    assert.deepEqual(modes(blocked), [steered]);
+    const wake = blocked.wakes()[0];
+    assert.include(wake?.type === "message.dispatch" ? wake.text : "", "do not work on it");
+    yield* blocked.sweep;
+    assert.equal(blocked.wakes().length, 1);
+
+    // Nothing the parent is doing itself is cut short.
+    assert.deepEqual(modes(yield* wakeWith({ ownItemAtMs: T0 + 19 * MIN, toolOpen: false })), [
+      queued,
+    ]);
+    assert.deepEqual(modes(yield* wakeWith({ ownItemAtMs: T0, toolOpen: true })), [queued]);
+    assert.deepEqual(
+      modes(yield* wakeWith({ ownItemAtMs: T0, toolOpen: false, steering: false })),
+      [queued],
+    );
+    assert.deepEqual(modes(yield* wakeWith(undefined)), [queued]);
+    // A steer the turn refuses still reaches the parent.
+    assert.deepEqual(
+      modes(yield* wakeWith({ ownItemAtMs: T0, toolOpen: false, refusesSteer: true })),
+      [steered, queued],
+    );
+    // A native subagent cannot receive messages, so its own children wake nobody.
+    const nested = yield* wakeWith(undefined, {
+      creationSource: "provider",
+      lineage: { relationshipToParent: "subagent" },
+    });
+    assert.deepEqual(modes(nested), []);
+  }),
+);
+
 it.effect("cancels a queued wake when the task settles", () =>
   Effect.gen(function* () {
     const h = yield* makeHarness(task);
@@ -237,103 +353,103 @@ it.effect("a live process is evidence of a command, not of forward progress", ()
   }),
 );
 
-it.effect(
-  "samples regular and runless native threads once without waking either or sharing arguments",
-  () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(T0 + 30 * MIN);
-      const startedAt = DateTime.makeUnsafe(T0);
-      const regular = {
-        id: parentId,
-        activeRunId: RunId.make("regular"),
-        activityRunStatus: "running",
-        activityRunStartedAt: startedAt,
-        updatedAt: startedAt,
-        pendingRuntimeRequest: null,
-        creationSource: "user",
-        lineage: { relationshipToParent: null },
-      } as unknown as OrchestrationV2ThreadShell;
-      const native = {
-        ...regular,
-        id: task.childThreadId!,
-        activeRunId: null,
-        creationSource: "provider",
-        lineage: { relationshipToParent: "subagent", parentThreadId: parentId },
-      } as OrchestrationV2ThreadShell;
-      const item = {
-        id: TurnItemId.make("native-command"),
-        type: "command_execution",
-        status: "running",
-        startedAt,
-        updatedAt: startedAt,
-        input: "build --private",
-        runId: null,
-      };
-      const commands: Array<OrchestrationV2ServerCommand> = [];
-      const observed: string[] = [];
-      const services = Layer.mergeAll(
-        ServerSettings.layerTest(),
-        Layer.mock(CommandOutputHub.CommandOutputHub)({ latestOutput: () => Effect.undefined }),
-        Layer.mock(DelegatedTaskProcessEvidence.DelegatedTaskProcessEvidence)({
-          observe: (id, atMs) =>
-            Effect.sync(() => {
-              observed.push(id);
-              return id === regular.id
-                ? {
-                    atMs,
-                    progressAtMs: undefined,
-                    command: { label: "run --private", sinceMs: T0 },
-                  }
-                : undefined;
-            }),
-        }),
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          listOpenDelegatedTasks: () =>
-            Effect.succeed([{ ...task, origin: "provider_native" as const }]),
-          getShellSnapshot: () =>
-            Effect.succeed({
-              threads: [
-                regular,
-                native,
-                { ...regular, id: ThreadId.make("queued"), activityRunStatus: null },
-              ],
-              archivedThreads: [],
-            } as never),
-          getThreadRecords: (id) =>
-            Effect.succeed({ subagents: [], turnItems: id === native.id ? [item] : [] } as never),
-        }),
-        Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.never,
-          dispatch: (command) =>
-            Effect.sync(() => {
-              commands.push(command);
-              return { sequence: 0 } as never;
-            }),
-        }),
-      );
-      yield* Effect.gen(function* () {
-        const sweep = yield* DelegatedTaskStallWorker.makeSweep;
-        yield* sweep();
-      }).pipe(
-        Effect.scoped,
-        Effect.provide(DelegatedTaskActivity.layer.pipe(Layer.provideMerge(services))),
-      );
-      assert.sameMembers(observed, [regular.id, native.id]);
-      const records = commands.filter((command) => command.type === "thread.activity.record");
-      assert.equal(records.length, 2);
-      const parent = records.find((record) => record.threadId === parentId)?.workActivity;
-      assert.equal(parent?.state, "quiet");
-      assert.equal(parent?.evidence.kind, "command_process");
-      assert.equal(parent?.lastProgressAt, DateTime.formatIso(startedAt));
-      const child = records.find((record) => record.threadId === native.id)?.workActivity;
-      assert.equal(child?.runId, null);
-      assert.equal(child?.evidence.kind, "command_record");
-      assert.equal(
-        commands.find((command) => command.type === "subagent.activity.record")?.activity.evidence
-          ?.kind,
-        "command_record",
-      );
-      assert.notInclude(JSON.stringify(commands), "--private");
-      assert.isFalse(commands.some((command) => command.type === "message.dispatch"));
-    }),
+it.effect("samples regular and runless native threads once without sharing arguments", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(T0 + 30 * MIN);
+    const startedAt = DateTime.makeUnsafe(T0);
+    const regular = {
+      id: parentId,
+      activeRunId: RunId.make("regular"),
+      activityRunStatus: "running",
+      activityRunStartedAt: startedAt,
+      updatedAt: startedAt,
+      pendingRuntimeRequest: null,
+      creationSource: "user",
+      lineage: { relationshipToParent: null },
+    } as unknown as OrchestrationV2ThreadShell;
+    const native = {
+      ...regular,
+      id: task.childThreadId!,
+      activeRunId: null,
+      creationSource: "provider",
+      lineage: { relationshipToParent: "subagent", parentThreadId: parentId },
+    } as OrchestrationV2ThreadShell;
+    const item = {
+      id: TurnItemId.make("native-command"),
+      type: "command_execution",
+      status: "running",
+      startedAt,
+      updatedAt: startedAt,
+      input: "build --private",
+      runId: null,
+    };
+    const commands: Array<OrchestrationV2ServerCommand> = [];
+    const observed: string[] = [];
+    const services = Layer.mergeAll(
+      ServerSettings.layerTest(),
+      Layer.mock(CommandOutputHub.CommandOutputHub)({ latestOutput: () => Effect.undefined }),
+      Layer.mock(DelegatedTaskProcessEvidence.DelegatedTaskProcessEvidence)({
+        observe: (id, atMs) =>
+          Effect.sync(() => {
+            observed.push(id);
+            return id === regular.id
+              ? {
+                  atMs,
+                  progressAtMs: undefined,
+                  command: { label: "run --private", sinceMs: T0 },
+                }
+              : undefined;
+          }),
+      }),
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({
+        listOpenDelegatedTasks: () =>
+          Effect.succeed([{ ...task, origin: "provider_native" as const }]),
+        getShellSnapshot: () =>
+          Effect.succeed({
+            threads: [
+              regular,
+              native,
+              { ...regular, id: ThreadId.make("queued"), activityRunStatus: null },
+            ],
+            archivedThreads: [],
+          } as never),
+        // The parent is gone, so this sweep only records.
+        findThread: () => Effect.succeed(null),
+        getThreadRecords: (id) =>
+          Effect.succeed({ subagents: [], turnItems: id === native.id ? [item] : [] } as never),
+      }),
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        streamDomainEvents: Stream.never,
+        dispatch: (command) =>
+          Effect.sync(() => {
+            commands.push(command);
+            return { sequence: 0 } as never;
+          }),
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const sweep = yield* DelegatedTaskStallWorker.makeSweep;
+      yield* sweep();
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(DelegatedTaskActivity.layer.pipe(Layer.provideMerge(services))),
+    );
+    assert.sameMembers(observed, [regular.id, native.id]);
+    const records = commands.filter((command) => command.type === "thread.activity.record");
+    assert.equal(records.length, 2);
+    const parent = records.find((record) => record.threadId === parentId)?.workActivity;
+    assert.equal(parent?.state, "quiet");
+    assert.equal(parent?.evidence.kind, "command_process");
+    assert.equal(parent?.lastProgressAt, DateTime.formatIso(startedAt));
+    const child = records.find((record) => record.threadId === native.id)?.workActivity;
+    assert.equal(child?.runId, null);
+    assert.equal(child?.evidence.kind, "command_record");
+    assert.equal(
+      commands.find((command) => command.type === "subagent.activity.record")?.activity.evidence
+        ?.kind,
+      "command_record",
+    );
+    assert.notInclude(JSON.stringify(commands), "--private");
+    assert.isFalse(commands.some((command) => command.type === "message.dispatch"));
+  }),
 );

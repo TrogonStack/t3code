@@ -1,5 +1,6 @@
 import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
@@ -15,21 +16,32 @@ import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as CommandOutputHub from "./CommandOutputHub.ts";
+import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as DelegatedTaskActivity from "./DelegatedTaskActivity.ts";
 import * as DelegatedTaskProcessEvidence from "./DelegatedTaskProcessEvidence.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
-/** Wakes per child run; later ones back off to 2x then 4x the threshold after the previous. */
+/** Wakes per child run, or per start of a provider-native child; later ones back off to 2x then 4x the threshold after the previous. */
 const MAX_STALL_WAKES = 3;
 // The row records activity on a transition, and progress at most this often while active.
 const ACTIVITY_REFRESH_MS = 60_000;
 
-const wakeKey = (task: OrchestrationV2Subagent, childRunId: string, episode: number) =>
-  `${task.id}:${childRunId}:${episode}`;
-const stallWakeMessageId = (task: OrchestrationV2Subagent, childRunId: string, n: number) =>
-  MessageId.make(`message:delegated-task-stall:${wakeKey(task, childRunId, n)}`);
+const wakeKey = (task: OrchestrationV2Subagent, scope: string, episode: number) =>
+  `${task.id}:${scope}:${episode}`;
+const stallWakeMessageId = (task: OrchestrationV2Subagent, scope: string, n: number) =>
+  MessageId.make(`message:delegated-task-stall:${wakeKey(task, scope, n)}`);
 const stallWakePrefix = (taskId: string) => `message:delegated-task-stall:${taskId}:`;
+
+// A provider-native child has no run of its own, so each start is its own set of wakes.
+const wakeScope = (
+  task: OrchestrationV2Subagent,
+  evaluation: DelegatedTaskActivity.DelegatedTaskEvaluation,
+) =>
+  task.origin === "app_owned"
+    ? evaluation.childRunId
+    : `native-${task.startedAt === null ? 0 : DateTime.toEpochMillis(task.startedAt)}`;
 
 const minutes = (ms: number) => Math.max(1, Math.round(ms / 60_000));
 
@@ -75,7 +87,9 @@ function stallWakeText(
       break;
   }
   lines.push(
-    "Nothing was cancelled or interrupted, and the task may still finish on its own. Inspect it with task_status or t3_thread_read, message the child with t3_thread_send, cancel it with task_cancel only if inspection shows it is stuck, or ask the user how to proceed. Elapsed time alone is not a reason to cancel.",
+    task.origin === "provider_native"
+      ? "Nothing was cancelled or interrupted, and the subagent may still finish on its own. It is your provider's own subagent, so task_status, task_cancel and t3_thread_send do not work on it. Read it with t3_thread_read. If it is stuck, stop it with your own subagent tools if they allow it, continue its work yourself, or tell the user it is stuck. Elapsed time alone is not a reason to stop it."
+      : "Nothing was cancelled or interrupted, and the task may still finish on its own. Inspect it with task_status or t3_thread_read, message the child with t3_thread_send, cancel it with task_cancel only if inspection shows it is stuck, or ask the user how to proceed. Elapsed time alone is not a reason to cancel.",
   );
   return lines.join("\n");
 }
@@ -101,6 +115,7 @@ export const makeSweep = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const activity = yield* DelegatedTaskActivity.DelegatedTaskActivity;
+  const outputs = yield* CommandOutputHub.CommandOutputHub;
   const due = DueHint.make();
 
   const cancelQueuedWakes = Effect.fnUntraced(function* (parentThreadId: ThreadId, taskId: string) {
@@ -138,7 +153,6 @@ export const makeSweep = Effect.gen(function* () {
           return due.invalidate;
         return Effect.void;
       }
-      if (event.payload.origin !== "app_owned") return due.invalidate;
       const task = event.payload;
       // A settled task cannot be nudged, so a wake still queued for it is stale.
       const settled = ["completed", "failed", "cancelled", "interrupted"].includes(task.status);
@@ -157,6 +171,46 @@ export const makeSweep = Effect.gen(function* () {
     }),
   );
   yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
+
+  /**
+   * The parent run to steer a wake into, or undefined to queue it. A parent blocked on its own
+   * subagents never ends its turn, so a queued wake would wait for the very work that is stuck.
+   */
+  const steerTarget = Effect.fnUntraced(function* (
+    parentThreadId: ThreadId,
+    threshold: number,
+    nowMs: number,
+  ) {
+    const { run, providerThread, providerTurn } =
+      yield* projections.getRunningTurnContext(parentThreadId);
+    if (run === undefined || providerTurn === undefined || !providerThread?.providerSessionId) {
+      return undefined;
+    }
+    const { providerSessions, runtimeRequests } = yield* projections.getThreadRecords(
+      parentThreadId,
+      ["providerSessions", "runtimeRequests"],
+      { runtimeRequestStatuses: ["pending"] },
+    );
+    const turns = providerSessions.find(
+      (session) => session.id === providerThread.providerSessionId,
+    )?.capabilities.turns;
+    if (turns?.supportsActiveSteering !== true || runtimeRequests.length > 0) return undefined;
+    const shell = yield* projections.getThreadShell(parentThreadId);
+    if (shell === null || shell.latestRunStopRequested) return undefined;
+    const prompt = (yield* projections.getMessagesById(parentThreadId, [run.userMessageId])).get(
+      run.userMessageId,
+    );
+    if (prompt !== undefined && isNativeMaintenanceCommand(prompt)) return undefined;
+    const own = yield* projections.getRunOwnActivity(parentThreadId, run.id);
+    // Steering would cut short a tool the parent itself is running.
+    if (own.toolOpen && turns.activeSteeringInterruptsTools === true) return undefined;
+    const output = yield* outputs.latestOutput(parentThreadId, 0);
+    const lastOwnMs = Math.max(
+      DateTime.toEpochMillis(own.lastItemAt ?? run.startedAt ?? run.requestedAt),
+      output?.atMs ?? 0,
+    );
+    return nowMs - lastOwnMs >= threshold ? run.id : undefined;
+  });
 
   const recordThread = Effect.fnUntraced(function* (
     thread: OrchestrationV2ThreadShell,
@@ -240,9 +294,6 @@ export const makeSweep = Effect.gen(function* () {
       });
     }
 
-    // Provider-native agents are controlled by their provider, never by a T3 wake.
-    if (task.origin !== "app_owned") return { acted, dueAtMs: nextBoundary };
-
     if (task.activity?.state === "quiet" && evaluation.state !== "quiet") {
       acted = true;
       yield* cancelQueuedWakes(task.threadId, task.id);
@@ -252,15 +303,21 @@ export const makeSweep = Effect.gen(function* () {
     if (threshold === null) return { acted, dueAtMs: Infinity };
     // The next possible change is the quiet boundary; quiet tasks wait for their next wake.
     let dueAtMs = nextBoundary;
-    if (evaluation.state !== "quiet" || !evaluation.open || evaluation.childRunId === null) {
+    const scope = wakeScope(task, evaluation);
+    if (evaluation.state !== "quiet" || !evaluation.open || scope === null) {
       return { acted, dueAtMs };
     }
     const parent = yield* projections.findThread(task.threadId);
-    if (parent === null || parent.archivedAt !== null || parent.deletedAt !== null) {
+    if (
+      parent === null ||
+      parent.archivedAt !== null ||
+      parent.deletedAt !== null ||
+      isProviderNativeSubagentThread(parent)
+    ) {
       return { acted, dueAtMs: Infinity };
     }
     const ids = Array.from({ length: MAX_STALL_WAKES }, (_, index) =>
-      stallWakeMessageId(task, evaluation.childRunId!, index + 1),
+      stallWakeMessageId(task, scope, index + 1),
     );
     const existing = yield* projections.getMessagesById(task.threadId, ids);
     const delivered = ids.filter((id) => existing.has(id)).length;
@@ -277,11 +334,10 @@ export const makeSweep = Effect.gen(function* () {
     if (dueAtMs > nowMs) return { acted, dueAtMs };
 
     const label = reportLabel(task.title?.trim() || task.prompt);
-    yield* orchestrator.dispatch({
+    const commandId = `server:delegated-task-stall:${wakeKey(task, scope, episode)}`;
+    const wake = {
       type: "message.dispatch",
-      commandId: CommandId.make(
-        `server:delegated-task-stall:${wakeKey(task, evaluation.childRunId, episode)}`,
-      ),
+      commandId: CommandId.make(commandId),
       threadId: task.threadId,
       messageId: ids[episode - 1]!,
       text: stallWakeText(task, evaluation, nowMs),
@@ -298,7 +354,30 @@ export const makeSweep = Effect.gen(function* () {
       dispatchMode: { type: "queue_after_active" },
       createdBy: "agent",
       creationSource: "server",
-    });
+    } as const;
+    const targetRunId = yield* steerTarget(task.threadId, threshold, nowMs);
+    if (targetRunId === undefined) {
+      yield* orchestrator.dispatch(wake);
+      return { acted: true, dueAtMs: Infinity };
+    }
+    const steered = yield* orchestrator
+      .dispatch({
+        ...wake,
+        commandId: CommandId.make(`${commandId}:steer`),
+        dispatchMode: { type: "steer_active", targetRunId },
+      })
+      .pipe(
+        Effect.as(true),
+        Effect.catch((cause) =>
+          Effect.logWarning("steering a stall wake failed, queueing it", {
+            taskId: task.id,
+            cause,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+    // The steered wake replaces any earlier one still waiting for the turn to end.
+    if (steered) yield* cancelQueuedWakes(task.threadId, task.id);
+    else yield* orchestrator.dispatch(wake);
     return { acted: true, dueAtMs: Infinity };
   });
 
