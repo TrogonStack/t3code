@@ -4,6 +4,7 @@ import { presentScheduledTaskService } from "@t3tools/client-runtime/scheduled-t
 import {
   keyedSandboxProfiles,
   presentSandboxService,
+  type SandboxServiceSection,
 } from "@t3tools/client-runtime/sandbox-service";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { type ScheduledTaskClockStatus } from "@t3tools/contracts/scheduledTask";
@@ -18,6 +19,7 @@ import {
   CircleAlertIcon,
   ServerIcon,
 } from "lucide-react";
+import type { ReactNode } from "react";
 
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentQuery } from "../../state/query";
@@ -148,7 +150,6 @@ function ClockServiceStatus({ environment }: { readonly environment: Environment
 function SandboxServiceStatus({ environment }: { readonly environment: EnvironmentPresentation }) {
   const gt = useGT();
   const messages = useMessages();
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const capabilities = environment.serverConfig?.environment.capabilities;
   const serviceSupported = capabilities?.sandboxServiceStatus === true;
   const inventorySupported = capabilities?.sandboxInventory === true;
@@ -169,23 +170,19 @@ function SandboxServiceStatus({ environment }: { readonly environment: Environme
   const unavailable = query.error !== null;
   const search = { machine: environment.environmentId, project: undefined, checkout: undefined };
   return (
-    <div className="flex flex-col gap-5 p-3 sm:p-4">
-      <div className="flex flex-col items-start gap-3 sm:flex-row sm:flex-wrap sm:justify-between">
-        <div className="flex w-full min-w-0 items-start gap-3 sm:w-auto sm:flex-1">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-            <BoxIcon className="size-4.5" aria-hidden />
-          </div>
-          <div className="flex min-w-0 flex-col gap-1">
-            <h3 className="text-sm font-medium">{view.name}</h3>
-            <p className="text-xs text-muted-foreground">{view.description}</p>
-          </div>
-        </div>
-        <Badge variant={unavailable || view.tone === "warning" ? "warning" : "secondary"}>
-          {unavailable ? gt`Details unavailable` : loading ? gt`Checking…` : view.statusLabel}
-        </Badge>
-      </div>
-      <div className="flex flex-col gap-2 rounded-lg bg-muted/50 p-3" role="status">
-        <p className="text-xs">{view.summary}</p>
+    <>
+      <SandboxServiceSectionView
+        section={view.sandboxes}
+        {...(unavailable
+          ? { status: gt`Details unavailable` }
+          : loading
+            ? { status: gt`Checking…` }
+            : {})}
+        warning={unavailable}
+      >
+        {view.sandboxes.setupHint !== null ? (
+          <p className="text-xs text-muted-foreground">{view.sandboxes.setupHint}</p>
+        ) : null}
         {!serviceSupported ? (
           <p className="text-xs text-muted-foreground">
             <T>
@@ -194,27 +191,105 @@ function SandboxServiceStatus({ environment }: { readonly environment: Environme
             </T>
           </p>
         ) : null}
-        {view.issues.length > 0 ? (
-          <ul className="flex list-disc flex-col gap-1 ps-4 text-xs text-warning-foreground">
-            {view.issues.map((issue) => (
-              <li key={issue}>{issue}</li>
-            ))}
-          </ul>
+        {query.error !== null ? (
+          <p className="text-xs text-warning-foreground" role="status">
+            {serviceSupported
+              ? gt`Could not check sandbox service connections.`
+              : gt`Could not load managed workspace inventory.`}
+          </p>
         ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {view.sandboxes.setupHint !== null ? (
+            <Button
+              variant="outline"
+              size="sm"
+              render={
+                <a
+                  href="https://github.com/TrogonStack/t3code/blob/main/docs/operations/00_development.md#trogon-sandboxes-fork"
+                  target="_blank"
+                  rel="noreferrer noopener"
+                />
+              }
+            >
+              <T>Setup guide</T>
+              <ArrowUpRightIcon aria-hidden />
+            </Button>
+          ) : (
+            <>
+              {serviceSupported || inventorySupported ? (
+                <Button variant="outline" size="sm" disabled={loading} onClick={query.refresh}>
+                  {serviceSupported ? gt`Check connections` : gt`Refresh inventory`}
+                </Button>
+              ) : null}
+              <Button
+                variant="outline"
+                size="sm"
+                render={<Link to="/settings/sandboxes" search={search} />}
+              >
+                <T>Manage sandboxes</T>
+                <ArrowUpRightIcon aria-hidden />
+              </Button>
+            </>
+          )}
+        </div>
+      </SandboxServiceSectionView>
+      {view.workspaces !== null ? (
+        <SandboxServiceSectionView section={view.workspaces}>
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              render={<Link to="/settings/sandboxes" search={search} />}
+            >
+              <T>Manage workspaces</T>
+              <ArrowUpRightIcon aria-hidden />
+            </Button>
+          </div>
+        </SandboxServiceSectionView>
+      ) : null}
+    </>
+  );
+}
+
+function SandboxServiceSectionView({
+  section,
+  status,
+  warning = false,
+  children,
+}: {
+  readonly section: SandboxServiceSection;
+  readonly status?: string;
+  readonly warning?: boolean;
+  readonly children: ReactNode;
+}) {
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  return (
+    <div className="flex flex-col gap-5 p-3 sm:p-4">
+      <div className="flex flex-col items-start gap-3 sm:flex-row sm:flex-wrap sm:justify-between">
+        <div className="flex w-full min-w-0 items-start gap-3 sm:w-auto sm:flex-1">
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+            <BoxIcon className="size-4.5" aria-hidden />
+          </div>
+          <div className="flex min-w-0 flex-col gap-1">
+            <h3 className="text-sm font-medium">{section.name}</h3>
+            <p className="text-xs text-muted-foreground">{section.description}</p>
+          </div>
+        </div>
+        <Badge variant={warning || section.tone === "warning" ? "warning" : "secondary"}>
+          {status ?? section.statusLabel}
+        </Badge>
       </div>
-      {query.error !== null ? (
-        <p className="text-xs text-warning-foreground" role="status">
-          {serviceSupported
-            ? gt`Could not check sandbox service connections.`
-            : gt`Could not load managed workspace inventory.`}
-        </p>
+      {section.issues.length > 0 ? (
+        <ul
+          className="flex list-disc flex-col gap-1 ps-4 text-xs text-warning-foreground"
+          role="status"
+        >
+          {section.issues.map((issue) => (
+            <li key={issue}>{issue}</li>
+          ))}
+        </ul>
       ) : null}
-      {!serviceSupported && !inventorySupported ? (
-        <p className="text-xs text-muted-foreground">
-          <T>Workspace pool inventory is not reported by this server.</T>
-        </p>
-      ) : null}
-      {keyedSandboxProfiles(view.profiles).map(({ key, profile }) => (
+      {keyedSandboxProfiles(section.profiles).map(({ key, profile }) => (
         <div key={key} className="flex flex-col gap-3 rounded-lg border p-3">
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <h4 className="text-sm font-medium">{profile.providerLabel}</h4>
@@ -253,9 +328,9 @@ function SandboxServiceStatus({ environment }: { readonly environment: Environme
           ) : null}
         </div>
       ))}
-      {view.details.length > 0 ? (
+      {section.details.length > 0 ? (
         <dl className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
-          {view.details.map(({ label, value }) => (
+          {section.details.map(({ label, value }) => (
             <div key={label} className="flex min-w-0 flex-col gap-1">
               <dt className="text-xs text-muted-foreground">{label}</dt>
               <dd className="break-all text-sm">{value}</dd>
@@ -263,21 +338,7 @@ function SandboxServiceStatus({ environment }: { readonly environment: Environme
           ))}
         </dl>
       ) : null}
-      <div className="flex flex-wrap items-center gap-2">
-        {serviceSupported || inventorySupported ? (
-          <Button variant="outline" size="sm" disabled={loading} onClick={query.refresh}>
-            {serviceSupported ? gt`Check connections` : gt`Refresh inventory`}
-          </Button>
-        ) : null}
-        <Button
-          variant="outline"
-          size="sm"
-          render={<Link to="/settings/sandboxes" search={search} />}
-        >
-          <T>Manage sandboxes</T>
-          <ArrowUpRightIcon aria-hidden />
-        </Button>
-      </div>
+      {children}
     </div>
   );
 }
