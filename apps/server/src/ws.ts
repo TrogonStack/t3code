@@ -4611,8 +4611,14 @@ const layerWsRpc = (
           [WS_METHODS.sandboxesStartConversation]: (input) => sandboxConversations.start(input),
           [WS_METHODS.sandboxesListConversations]: (input) =>
             brokerSandboxes.listConversations(input),
-          [WS_METHODS.sandboxesList]: () => brokerSandboxes.list,
-          [WS_METHODS.sandboxesServiceStatus]: () => sandboxService.status,
+          [WS_METHODS.sandboxesList]: ({ allProviders }) =>
+            allProviders
+              ? brokerSandboxes.list
+              : brokerSandboxes.list.pipe(Effect.map(BrokerSandboxes.legacyList)),
+          [WS_METHODS.sandboxesServiceStatus]: ({ allProviders }) =>
+            allProviders
+              ? sandboxService.status
+              : sandboxService.status.pipe(Effect.map(SandboxService.legacyStatus)),
           [WS_METHODS.sandboxesCreate]: (input) => brokerSandboxes.create(input),
           [WS_METHODS.sandboxesDelete]: (input) => brokerSandboxes.remove(input.id),
           [WS_METHODS.sandboxesExec]: (input) => brokerSandboxes.exec(input),

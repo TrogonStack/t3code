@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { Link } from "@tanstack/react-router";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { sandboxUnavailableReason } from "@t3tools/client-runtime/sandbox-service";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -8,6 +9,7 @@ import {
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { CommandId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  type BrokerSandboxOffering,
   type BrokerSandboxResource,
   type BrokerSandboxExecResult,
 } from "@t3tools/contracts/brokerSandbox";
@@ -57,6 +59,7 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
@@ -102,8 +105,8 @@ export function EnvironmentBrokerSandboxSummary({
         className="underline underline-offset-2 hover:text-foreground"
       >
         {query.error !== null
-          ? gt`E2B status unavailable`
-          : gt`${plural({ count }, { one: part`${{ count }} E2B sandbox`, other: part`${{ count }} E2B sandboxes` })}`}
+          ? gt`Sandbox status unavailable`
+          : gt`${plural({ count }, { one: part`${{ count }} sandbox`, other: part`${{ count }} sandboxes` })}`}
       </Link>
       {data !== null ? (
         <>
@@ -143,11 +146,15 @@ function EnvironmentBrokerSandboxes({ environment }: { environment: EnvironmentP
   );
   const [creating, setCreating] = useState(false);
   const data = query.error === null ? query.data : null;
+  // Servers that predate offerings take a create request without a provider.
+  const offerings = data?.offerings;
+  const creatable = offerings?.filter((offering) => offering.unavailableReason === undefined);
+  const canCreateNow = canCreate && data?.configured === true && creatable?.length !== 0;
   return (
     <>
       <SettingsSection
         id={`broker-sandboxes-${environment.environmentId}`}
-        title={gt`E2B sandboxes managed by ${{ environment: environment.label }}`}
+        title={gt`Sandboxes managed by ${{ environment: environment.label }}`}
         icon={<BoxIcon className="size-4" aria-hidden />}
         headerAction={
           connected && canRead ? (
@@ -165,7 +172,7 @@ function EnvironmentBrokerSandboxes({ environment }: { environment: EnvironmentP
                 )}
                 <T>Refresh</T>
               </Button>
-              {canCreate && data?.configured === true ? (
+              {canCreateNow ? (
                 <Button size="xs" onClick={() => setCreating(true)}>
                   <PlusIcon className="size-3" aria-hidden />
                   <T>Create sandbox</T>
@@ -195,15 +202,41 @@ function EnvironmentBrokerSandboxes({ environment }: { environment: EnvironmentP
           <>
             {!data.configured ? (
               <SettingsRow
-                title={gt`E2B is not configured on this environment`}
+                title={gt`Sandboxes are not configured on this environment`}
                 description={gt`Configure a sandbox connection on the managing environment to create resources.`}
               />
             ) : null}
+            {data.configured && offerings?.length === 0 ? (
+              <SettingsRow
+                title={gt`No sandbox provider is available`}
+                description={
+                  data.connection === "connected"
+                    ? gt`The sandbox platform reports no provider that this environment allows.`
+                    : data.connection === "configuration-error" &&
+                        data.configuration?.transport === "nats"
+                      ? gt`The sandbox broker credentials were refused or could not be read. Check the API key and NATS permissions.`
+                      : data.connection === "unsupported"
+                        ? data.configuration?.transport === "nats"
+                          ? gt`Update the sandbox broker to list sandbox providers.`
+                          : gt`Update the Trogon CLI on this server to list sandbox providers.`
+                        : gt`The sandbox platform could not be reached. Check the connection and refresh.`
+                }
+              />
+            ) : null}
+            {offerings?.map((offering) =>
+              offering.unavailableReason === undefined ? null : (
+                <SettingsRow
+                  key={offering.provider}
+                  title={offering.displayName}
+                  description={sandboxUnavailableReason(offering.unavailableReason, messages)}
+                />
+              ),
+            )}
             {data.resources.length === 0 ? (
               <SettingsRow
-                title={gt`No E2B sandboxes yet`}
+                title={gt`No sandboxes yet`}
                 description={
-                  canCreate && data.configured
+                  canCreateNow
                     ? gt`Create a sandbox to run commands in an isolated workspace.`
                     : gt`Sandbox resources created through this environment appear here.`
                 }
@@ -236,6 +269,7 @@ function EnvironmentBrokerSandboxes({ environment }: { environment: EnvironmentP
       </SettingsSection>
       {creating && canCreate ? (
         <CreateSandboxDialog
+          offerings={creatable}
           environmentId={environment.environmentId}
           environmentLabel={environment.label}
           onClose={() => setCreating(false)}
@@ -286,6 +320,7 @@ function BrokerSandboxRow({
         title={resource.name}
         description={
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>{resource.providerName ?? resource.provider}</span>
             <span>
               <T>Execution host: Not reported</T>
             </span>
@@ -327,7 +362,7 @@ function BrokerSandboxRow({
                 expired={expired}
               />
             ) : null}
-            {canExec ? (
+            {canExec && resource.shell !== false ? (
               <Button
                 size="xs"
                 variant="outline"
@@ -372,7 +407,7 @@ function BrokerSandboxRow({
           onClose={() => setDialog(null)}
         />
       ) : null}
-      {dialog === "exec" && canExec ? (
+      {dialog === "exec" && canExec && resource.shell !== false ? (
         <SandboxCommandDialog
           environmentId={environmentId}
           resource={resource}
@@ -383,20 +418,31 @@ function BrokerSandboxRow({
   );
 }
 
+const maxLifetimeMinutes = (offering: BrokerSandboxOffering | undefined) =>
+  Math.min(60, Math.floor((offering?.maxLifetimeSeconds ?? 3600) / 60));
+
 function CreateSandboxDialog({
   environmentId,
   environmentLabel,
+  offerings,
   onClose,
 }: {
   environmentId: EnvironmentId;
   environmentLabel: string;
+  offerings: ReadonlyArray<BrokerSandboxOffering> | undefined;
   onClose: () => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
   const create = useAtomCommand(sandboxEnvironment.create, { reportFailure: false });
   const [name, setName] = useState("");
-  const [minutes, setMinutes] = useState("15");
+  const [minutes, setMinutes] = useState(() =>
+    String(Math.min(15, maxLifetimeMinutes(offerings?.[0]))),
+  );
+  const [provider, setProvider] = useState(() => offerings?.[0]?.provider);
+  const maxMinutes = maxLifetimeMinutes(
+    offerings?.find((offering) => offering.provider === provider),
+  );
   const [requestId, setRequestId] = useState(() => CommandId.make(randomUUID()));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -406,14 +452,19 @@ function CreateSandboxDialog({
     name.trim().length <= 128 &&
     Number.isInteger(lifetime) &&
     lifetime >= 1 &&
-    lifetime <= 60;
+    lifetime <= maxMinutes;
   const submit = async () => {
     if (busy || !valid) return;
     setBusy(true);
     setError(null);
     const result = await create({
       environmentId,
-      input: { requestId, name: name.trim(), timeoutMs: lifetime * 60_000 },
+      input: {
+        requestId,
+        name: name.trim(),
+        timeoutMs: lifetime * 60_000,
+        ...(provider === undefined ? {} : { provider }),
+      },
     });
     setBusy(false);
     if (result._tag === "Success") onClose();
@@ -433,7 +484,7 @@ function CreateSandboxDialog({
       <DialogPopup className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            <T>Create E2B sandbox</T>
+            <T>Create sandbox</T>
           </DialogTitle>
           <DialogDescription>
             <T>
@@ -467,6 +518,38 @@ function CreateSandboxDialog({
                 }}
               />
             </div>
+            {offerings !== undefined && offerings.length > 1 ? (
+              <div className="grid gap-1.5">
+                <Label htmlFor="broker-sandbox-provider">
+                  <T>Provider</T>
+                </Label>
+                <Select
+                  value={provider ?? ""}
+                  disabled={busy}
+                  onValueChange={(value) => {
+                    const next = offerings.find((offering) => offering.provider === value);
+                    if (next === undefined) return;
+                    setProvider(next.provider);
+                    if (lifetime > maxLifetimeMinutes(next))
+                      setMinutes(String(maxLifetimeMinutes(next)));
+                    setRequestId(CommandId.make(randomUUID()));
+                  }}
+                >
+                  <SelectTrigger id="broker-sandbox-provider">
+                    <SelectValue>
+                      {offerings.find((offering) => offering.provider === provider)?.displayName}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {offerings.map((offering) => (
+                      <SelectItem key={offering.provider} value={offering.provider}>
+                        {offering.displayName}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            ) : null}
             <div className="grid gap-1.5">
               <Label htmlFor="broker-sandbox-lifetime">
                 <T>Lifetime (minutes)</T>
@@ -475,7 +558,7 @@ function CreateSandboxDialog({
                 id="broker-sandbox-lifetime"
                 type="number"
                 min={1}
-                max={60}
+                max={maxMinutes}
                 step={1}
                 value={minutes}
                 disabled={busy}

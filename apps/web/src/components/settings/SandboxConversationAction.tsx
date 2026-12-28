@@ -87,7 +87,7 @@ export function SandboxConversationAction({
               {gt`Conversations (${{ count: resource.conversationCount }})`}
             </Button>
           ) : null}
-          {configured && canStart ? (
+          {configured && canStart && resource.shell !== false ? (
             <Button size="xs" disabled={busy || !usable} onClick={() => void start()}>
               {busy ? <Spinner size="sm" /> : <PlusIcon className="size-3" aria-hidden />}
               <T>New conversation</T>

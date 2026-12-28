@@ -372,9 +372,9 @@ describe("Broker sandbox controls", () => {
   it("creates a resource, runs a bounded command and waits for deletion confirmation", async () => {
     setup();
     await using screen = await render(<BrokerSandboxesSettings environment={environment} />);
-    await expect.element(screen.getByText("No E2B sandboxes yet")).toBeVisible();
+    await expect.element(screen.getByText("No sandboxes yet")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Create sandbox" }));
-    const create = page.getByRole("dialog", { name: "Create E2B sandbox" });
+    const create = page.getByRole("dialog", { name: "Create sandbox" });
     await userEvent.fill(
       create.getByRole("textbox", { name: "Name", exact: true }),
       "review-sandbox",

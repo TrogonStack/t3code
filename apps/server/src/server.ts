@@ -729,7 +729,11 @@ const layerTaskFolders = TaskFolders.layer.pipe(
   Layer.provide(layerGitWorkflow),
 );
 
-const layerBrokerSandboxes = BrokerSandboxes.layer.pipe(Layer.provide(ManagedWorkspaceSlots.layer));
+const layerBrokerSandboxes = BrokerSandboxes.layer.pipe(
+  Layer.provide(ManagedWorkspaceSlots.layer),
+  Layer.provide(SecretResolver.layer),
+  Layer.provide(layerServerSettings),
+);
 
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerBrokerSandboxes),

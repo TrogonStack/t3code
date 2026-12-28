@@ -2,12 +2,14 @@ import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   BrokerSandboxError,
   BrokerSandboxResourceId,
+  SandboxProviderId,
   type BrokerSandboxCreateInput,
   type BrokerSandboxExecInput,
   type BrokerSandboxExecResult,
   type BrokerSandboxList,
   type BrokerSandboxListConversationsInput,
   type BrokerSandboxListConversationsResult,
+  type BrokerSandboxOffering,
   type BrokerSandboxResource,
 } from "@t3tools/contracts/brokerSandbox";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -28,56 +30,49 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProcessRunner from "../processRunner.ts";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedWorkspaceSlots from "./ManagedWorkspaceSlots.ts";
+import { makeSandboxCliTransport } from "./SandboxCliTransport.ts";
+import {
+  ProviderName,
+  SandboxImage,
+  type DescribedProvider,
+  type SandboxDescription,
+} from "./SandboxDescribe.ts";
+import { makeSandboxNatsTransport, SandboxNatsConfiguration } from "./SandboxNatsTransport.ts";
+import { resolveSandboxSpec } from "./SandboxSpec.ts";
 import type { SandboxStatusTarget } from "./SandboxStatusTarget.ts";
+import type { SandboxIdentity, SandboxTransport } from "./SandboxTransport.ts";
 
 const configurationPath = Config.option(Config.String("T3CODE_SANDBOX_CONFIG"));
+const Profile = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/));
+/** Stored with each row; the row stays usable while the same transport identity is configured. */
 const BrokerConfiguration = Schema.Struct({
-  binary: Schema.String,
-  profile: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/)),
-  provider: Schema.Literal("e2b"),
-  image: Schema.String.check(Schema.isPattern(/^[^\s\0]+$/)),
+  binary: Schema.optionalKey(Schema.String),
+  profile: Schema.optionalKey(Profile),
+  tenant: Schema.optionalKey(Schema.String),
+  endpoint: Schema.optionalKey(Schema.String),
+  provider: ProviderName,
+  image: SandboxImage,
 });
 const Configuration = Schema.fromJsonString(
   Schema.Struct({
-    ...BrokerConfiguration.fields,
+    binary: Schema.optionalKey(Schema.String),
+    profile: Schema.optionalKey(Profile),
+    nats: Schema.optionalKey(SandboxNatsConfiguration),
+    provider: Schema.optionalKey(ProviderName),
+    image: Schema.optionalKey(SandboxImage),
+    images: Schema.optionalKey(Schema.Record(ProviderName, SandboxImage)),
     conversation: Schema.optionalKey(
       Schema.Struct({ projectId: ProjectId, modelSelection: ModelSelection }),
     ),
   }),
 );
 type Configuration = typeof Configuration.Type;
-const LeaseId = Schema.String.check(Schema.isPattern(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/));
-const Deadline = Schema.Struct({
-  secs_since_epoch: Schema.Number.check(
-    Schema.isInt(),
-    Schema.isBetween({ minimum: 1, maximum: Math.floor(Number.MAX_SAFE_INTEGER / 1000) }),
-  ),
-});
-const Grant = Schema.fromJsonString(
-  Schema.Struct({ lease_id: LeaseId, provider: Schema.Literal("e2b"), deadline: Deadline }),
-);
-const Lookup = Schema.fromJsonString(
-  Schema.Struct({
-    lease_id: LeaseId,
-    provider: Schema.Literal("e2b"),
-    name: Schema.optional(Schema.String),
-    status: Schema.String,
-    deadline: Deadline,
-  }),
-);
-const Removed = Schema.fromJsonString(
-  Schema.Struct({ lease_id: LeaseId, outcome: Schema.Literal("deleted") }),
-);
-const ExitReceipt = Schema.fromJsonString(
-  Schema.Struct({ exit_code: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 255 })) }),
-);
 const encodeConfiguration = Schema.encodeEffect(Schema.fromJsonString(BrokerConfiguration));
 const decodeConfiguration = Schema.decodeEffect(Configuration);
-const decodeLookup = Schema.decodeEffect(Lookup);
-const decodeGrant = Schema.decodeEffect(Grant);
-const decodeRemoved = Schema.decodeEffect(Removed);
-const decodeExitReceipt = Schema.decodeEffect(ExitReceipt);
+const isProfile = Schema.is(Profile);
 
 export interface ConversationBinding {
   readonly threadId: ThreadId;
@@ -88,17 +83,107 @@ export interface ConversationBinding {
   readonly controlRoot: string;
 }
 
-interface RecordRow extends Omit<BrokerSandboxResource, "conversationCount"> {
+const sameIdentity = (row: RecordRow, identity: SandboxIdentity) =>
+  "tenant" in identity
+    ? row.tenant === identity.tenant && row.endpoint === identity.endpoint
+    : row.binary === identity.binary && row.profile === identity.profile;
+
+// An explicit image belongs to the provider it was written for.
+const pinnedImage = (config: Configuration, provider: string) =>
+  config.images !== undefined && Object.hasOwn(config.images, provider)
+    ? config.images[provider]
+    : config.provider === provider
+      ? config.image
+      : undefined;
+
+type Offering = DescribedProvider & Pick<BrokerSandboxOffering, "unavailableReason">;
+
+function offeringsFor(
+  config: Configuration,
+  description: SandboxDescription,
+): ReadonlyArray<Offering> {
+  // A CLI or gateway too old for `describe` still serves a fully configured E2B setup.
+  const providers: ReadonlyArray<DescribedProvider> =
+    description.connection === "unsupported" &&
+    config.provider === "e2b" &&
+    config.image !== undefined
+      ? [
+          {
+            provider: "e2b",
+            displayName: "E2B",
+            image: config.image,
+            denyAll: true,
+            shell: true,
+          },
+        ]
+      : description.providers;
+  return providers
+    .filter((entry) => config.provider === undefined || entry.provider === config.provider)
+    .map((entry) => {
+      const image = pinnedImage(config, entry.provider) ?? entry.image;
+      return {
+        ...entry,
+        image,
+        ...(!entry.denyAll
+          ? { unavailableReason: "network-policy" as const }
+          : image === null
+            ? { unavailableReason: "no-image" as const }
+            : entry.maxLifetimeSeconds !== undefined && entry.maxLifetimeSeconds < 60
+              ? { unavailableReason: "lifetime-too-short" as const }
+              : {}),
+      };
+    });
+}
+
+const providerName = (provider: string, offering: Offering | undefined) =>
+  offering?.displayName ?? (provider === "e2b" ? "E2B" : provider);
+
+/** The list as released clients can decode it: E2B only. */
+export function legacyList(list: BrokerSandboxList): BrokerSandboxList {
+  const { configuration, offerings, connection: _, resources, ...rest } = list;
+  const e2b =
+    configuration?.provider === "e2b" ||
+    offerings?.some((entry) => entry.provider === "e2b" && !entry.unavailableReason) === true;
+  return {
+    ...rest,
+    configured: rest.configured && e2b,
+    ...(configuration !== undefined && e2b
+      ? {
+          configuration: {
+            provider: SandboxProviderId.make("e2b"),
+            profile: configuration.profile,
+          },
+        }
+      : {}),
+    resources: resources.filter((entry) => entry.provider === "e2b"),
+  };
+}
+
+interface RecordRow extends Omit<
+  BrokerSandboxResource,
+  "conversationCount" | "providerName" | "shell"
+> {
+  readonly binary: string | null;
+  readonly profile: string | null;
+  readonly tenant: string | null;
+  readonly endpoint: string | null;
+  readonly image: string;
   readonly requestId: string;
   readonly brokerName: string;
   readonly configuration: string;
   readonly timeoutMs: number;
 }
-const resource = (row: RecordRow, conversationCount: number): BrokerSandboxResource => ({
+const resource = (
+  row: RecordRow,
+  conversationCount: number,
+  offering: Offering | undefined,
+): BrokerSandboxResource => ({
   conversationCount,
   id: row.id,
   name: row.name,
-  provider: "e2b",
+  provider: row.provider,
+  providerName: providerName(row.provider, offering),
+  shell: offering?.shell ?? true,
   leaseId: row.leaseId,
   state: row.state,
   deadlineMs: row.deadlineMs,
@@ -117,6 +202,7 @@ export class BrokerSandboxes extends Context.Service<
       },
       BrokerSandboxError
     >;
+    readonly providerNames: Effect.Effect<ReadonlyMap<string, string>>;
     readonly listConversations: (
       input: BrokerSandboxListConversationsInput,
     ) => Effect.Effect<BrokerSandboxListConversationsResult, BrokerSandboxError>;
@@ -163,34 +249,68 @@ const make = Effect.gen(function* () {
   const invalidateGuestWorkspaceRoots =
     managedWorkspaceSlots?.invalidateGuestWorkspaceRoots ?? Effect.void;
   const lock = yield* Semaphore.make(1);
+  const resolver = yield* SecretResolver.SecretResolver;
+  const settings = yield* ServerSettings.ServerSettingsService;
   const operatorFile = yield* configurationPath;
-  const configuration = yield* Effect.gen(function* () {
+  const parsed = yield* Effect.gen(function* () {
     if (Option.isNone(operatorFile) || !path.isAbsolute(operatorFile.value)) return undefined;
     const decoded = yield* fs
       .readFileString(operatorFile.value)
       .pipe(Effect.flatMap(decodeConfiguration));
-    return path.isAbsolute(decoded.binary) ? decoded : undefined;
+    // An image with no provider would pin nothing.
+    const ignoredImage = decoded.image !== undefined && decoded.provider === undefined;
+    if (ignoredImage) return undefined;
+    const { binary, profile, nats } = decoded;
+    if (nats !== undefined && binary === undefined && profile === undefined)
+      return { decoded, nats };
+    return nats === undefined &&
+      binary !== undefined &&
+      profile !== undefined &&
+      path.isAbsolute(binary)
+      ? { decoded, cli: { binary, profile } }
+      : undefined;
   }).pipe(Effect.orElseSucceed(() => undefined));
+  const configuration = parsed?.decoded;
+  const transport: SandboxTransport | undefined =
+    parsed === undefined
+      ? undefined
+      : "nats" in parsed
+        ? yield* makeSandboxNatsTransport({ config: parsed.nats, fs, resolver, settings })
+        : makeSandboxCliTransport({ ...parsed.cli, runner, fs, path });
+  // Released clients require a profile, so NATS shows its tenant where that is a valid one.
+  const connectionLabel =
+    parsed === undefined
+      ? undefined
+      : "cli" in parsed
+        ? { profile: parsed.cli.profile }
+        : {
+            profile: isProfile(parsed.nats.tenant) ? parsed.nats.tenant : "nats",
+            transport: "nats" as const,
+          };
   const configurationStatus = Option.isNone(operatorFile)
     ? "not-configured"
     : configuration === undefined
       ? "error"
       : "ready";
-  const encodedConfiguration =
-    configuration === undefined
-      ? undefined
-      : yield* encodeConfiguration(configuration).pipe(
-          Effect.mapError((cause) => new BrokerSandboxError({ category: "configuration", cause })),
-        );
   const columns = sql`
     id, request_id AS "requestId", name, broker_name AS "brokerName", configuration,
     timeout_ms AS "timeoutMs", lease_id AS "leaseId", state, deadline_ms AS "deadlineMs",
-    created_at_ms AS "createdAtMs", observed_at_ms AS "observedAtMs", 'e2b' AS provider
+    created_at_ms AS "createdAtMs", observed_at_ms AS "observedAtMs",
+    json_extract(configuration, '$.binary') AS "binary",
+    json_extract(configuration, '$.profile') AS "profile",
+    json_extract(configuration, '$.tenant') AS "tenant",
+    json_extract(configuration, '$.endpoint') AS "endpoint",
+    json_extract(configuration, '$.provider') AS "provider",
+    json_extract(configuration, '$.image') AS "image"
   `;
-  const requireConfiguration = (row?: RecordRow) =>
-    configuration === undefined || (row !== undefined && row.configuration !== encodedConfiguration)
-      ? Effect.fail(new BrokerSandboxError({ category: "configuration" }))
-      : Effect.succeed(configuration);
+  const requireConfiguration = Effect.fnUntraced(function* (row?: RecordRow) {
+    if (configuration === undefined || transport === undefined)
+      return yield* new BrokerSandboxError({ category: "configuration" });
+    const identity = yield* transport.identity;
+    if (row !== undefined && !sameIdentity(row, identity))
+      return yield* new BrokerSandboxError({ category: "configuration" });
+    return { config: configuration, transport, identity };
+  });
   const read = Effect.fnUntraced(function* (id: BrokerSandboxResourceId) {
     const rows =
       yield* sql<RecordRow>`SELECT ${columns} FROM broker_sandboxes WHERE id = ${id}`.pipe(
@@ -199,34 +319,31 @@ const make = Effect.gen(function* () {
     if (rows[0] === undefined) return yield* new BrokerSandboxError({ category: "not-found" });
     return rows[0];
   });
-  const run = (config: Configuration, args: readonly string[], creating = false) =>
-    runner
-      .run({
-        command: config.binary,
-        args: ["--profile", config.profile, "--json", ...args],
-        timeout: creating ? "120 seconds" : "30 seconds",
-        maxOutputBytes: 16 * 1024,
-        outputMode: "truncate",
-        stdin: "",
-      })
-      .pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
+  const describe = Effect.fn("BrokerSandboxes.describe")(function* () {
+    if (configuration === undefined || transport === undefined) return undefined;
+    const description = yield* transport.describe;
+    return {
+      connection: description.connection,
+      offerings: offeringsFor(configuration, description),
+      createSpecs: new Map(
+        description.providers.map((entry) => [entry.provider, entry.createSpec]),
+      ),
+    };
+  });
+  const offeringFor = Effect.fnUntraced(function* (provider: string) {
+    return (yield* describe())?.offerings.find((entry) => entry.provider === provider);
+  });
+  const requireShell = Effect.fnUntraced(function* (row: RecordRow) {
+    if ((yield* offeringFor(row.provider))?.shell === false)
+      return yield* new BrokerSandboxError({ category: "unsupported-mode", reason: "no-shell" });
+  });
   const find = Effect.fn("BrokerSandboxes.find")(function* (row: RecordRow) {
-    const config = yield* requireConfiguration(row);
-    const result = yield* run(config, ["get", row.brokerName]);
-    if (result.code !== 0) {
-      if (
-        result.code === 1 &&
-        result.stderr.includes(`sandbox with name "${row.brokerName}" not found`)
-      ) {
-        return undefined;
-      }
-      return yield* new BrokerSandboxError({ category: "unavailable" });
-    }
-    const receipt = yield* decodeLookup(result.stdout).pipe(
-      Effect.mapError((cause) => new BrokerSandboxError({ category: "invalid-receipt", cause })),
-    );
+    const current = yield* requireConfiguration(row);
+    const receipt = yield* current.transport.find(row.brokerName);
+    if (receipt === undefined) return undefined;
     if (
-      (row.leaseId !== null && row.leaseId !== receipt.lease_id) ||
+      receipt.provider !== row.provider ||
+      (row.leaseId !== null && row.leaseId !== receipt.leaseId) ||
       (receipt.name !== undefined && receipt.name !== row.brokerName)
     ) {
       return yield* new BrokerSandboxError({ category: "invalid-receipt" });
@@ -241,14 +358,14 @@ const make = Effect.gen(function* () {
     const state =
       receipt.status === "running" || receipt.status === "paused" ? receipt.status : "unknown";
     const observedAtMs = yield* Clock.currentTimeMillis;
-    const deadlineMs = receipt.deadline.secs_since_epoch * 1000;
+    const deadlineMs = receipt.deadlineMs;
     yield* sql`
-      UPDATE broker_sandboxes SET lease_id = ${receipt.lease_id}, state = ${state},
+      UPDATE broker_sandboxes SET lease_id = ${receipt.leaseId}, state = ${state},
         deadline_ms = ${deadlineMs}, observed_at_ms = ${observedAtMs} WHERE id = ${row.id}
     `.pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
     return {
       ...row,
-      leaseId: receipt.lease_id,
+      leaseId: receipt.leaseId,
       state,
       deadlineMs,
       observedAtMs,
@@ -270,8 +387,8 @@ const make = Effect.gen(function* () {
     );
     return rows[0]?.count ?? 0;
   });
-  const toResource = Effect.fnUntraced(function* (row: RecordRow) {
-    return resource(row, yield* conversationCount(row.id));
+  const toResource = Effect.fnUntraced(function* (row: RecordRow, offering?: Offering) {
+    return resource(row, yield* conversationCount(row.id), offering);
   });
   const listConversations = Effect.fn("BrokerSandboxes.listConversations")(function* (
     input: BrokerSandboxListConversationsInput,
@@ -317,10 +434,13 @@ const make = Effect.gen(function* () {
       yield* sql<RecordRow>`SELECT ${columns} FROM broker_sandboxes ORDER BY created_at_ms DESC`.pipe(
         Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
       );
+    const described = yield* describe();
+    const offered = (provider: string) =>
+      described?.offerings.find((entry) => entry.provider === provider);
     const resources = yield* Effect.forEach(rows, (row) =>
       observe(row).pipe(
         Effect.orElseSucceed(() => ({ ...row, state: "unknown" }) satisfies RecordRow),
-        Effect.flatMap(toResource),
+        Effect.flatMap((observed) => toResource(observed, offered(observed.provider))),
       ),
     );
     return {
@@ -329,7 +449,36 @@ const make = Effect.gen(function* () {
       configurationStatus,
       ...(configuration === undefined
         ? {}
-        : { configuration: { provider: configuration.provider, profile: configuration.profile } }),
+        : {
+            configuration: {
+              ...(configuration.provider === undefined
+                ? {}
+                : {
+                    provider: configuration.provider,
+                    providerName: providerName(
+                      configuration.provider,
+                      offered(configuration.provider),
+                    ),
+                  }),
+              ...connectionLabel!,
+            },
+          }),
+      ...(described === undefined
+        ? {}
+        : {
+            connection: described.connection,
+            offerings: described.offerings.map((entry) => ({
+              provider: entry.provider,
+              displayName: entry.displayName,
+              shell: entry.shell,
+              ...(entry.maxLifetimeSeconds === undefined
+                ? {}
+                : { maxLifetimeSeconds: entry.maxLifetimeSeconds }),
+              ...(entry.unavailableReason === undefined
+                ? {}
+                : { unavailableReason: entry.unavailableReason }),
+            })),
+          }),
       resources,
     } satisfies BrokerSandboxList;
   });
@@ -347,26 +496,44 @@ const make = Effect.gen(function* () {
         ...(configuration === undefined
           ? {}
           : {
-              configuration: { provider: configuration.provider, profile: configuration.profile },
+              configuration: {
+                ...(configuration.provider === undefined
+                  ? {}
+                  : {
+                      provider: configuration.provider,
+                      providerName: providerName(configuration.provider, undefined),
+                    }),
+                ...connectionLabel!,
+              },
             }),
         recordedResourceCount: row?.count ?? 0,
       } satisfies SandboxBrokerSummary,
       targets:
-        configuration === undefined
+        configuration === undefined || parsed === undefined || transport === undefined
           ? []
           : ([
               {
-                binary: configuration.binary,
-                profile: configuration.profile,
-                provider: configuration.provider,
+                ...("cli" in parsed
+                  ? parsed.cli
+                  : {
+                      binary: `nats:${parsed.nats.tenant}`,
+                      profile: connectionLabel!.profile,
+                      nats: transport.status,
+                    }),
+                ...(configuration.provider === undefined
+                  ? {}
+                  : { provider: configuration.provider }),
               },
             ] satisfies ReadonlyArray<SandboxStatusTarget>),
     };
   });
   const create = Effect.fn("BrokerSandboxes.create")(function* (input: BrokerSandboxCreateInput) {
-    const config = yield* requireConfiguration();
-    const timeoutMs = input.timeoutMs ?? 900_000;
+    const current = yield* requireConfiguration();
+    const { config, identity } = current;
+    const defaultTimeoutMs = 900_000;
     const name = input.name.trim();
+    // Clients that predate providers only know E2B.
+    const provider: string = input.provider ?? "e2b";
     const existing =
       yield* sql<RecordRow>`SELECT ${columns} FROM broker_sandboxes WHERE request_id = ${input.requestId}`.pipe(
         Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
@@ -374,49 +541,61 @@ const make = Effect.gen(function* () {
     if (existing[0] !== undefined) {
       if (
         existing[0].name !== name ||
-        existing[0].timeoutMs !== timeoutMs ||
-        existing[0].configuration !== encodedConfiguration
+        // An omitted lifetime may have been shortened to the provider's limit.
+        existing[0].timeoutMs !==
+          (input.timeoutMs ?? Math.min(existing[0].timeoutMs, defaultTimeoutMs)) ||
+        !sameIdentity(existing[0], identity) ||
+        existing[0].provider !== provider ||
+        (pinnedImage(config, provider) ?? existing[0].image) !== existing[0].image
       ) {
         return yield* new BrokerSandboxError({ category: "conflict" });
       }
-      return yield* toResource(yield* observe(existing[0]));
+      const replayed = yield* observe(existing[0]);
+      return yield* toResource(replayed, yield* offeringFor(provider));
     }
+    const described = yield* describe();
+    const offering = described?.offerings.find((entry) => entry.provider === provider);
+    if (offering === undefined || offering.unavailableReason !== undefined)
+      return yield* new BrokerSandboxError({
+        category: "configuration",
+        reason: offering?.unavailableReason ?? "not-offered",
+      });
+    const image = offering.image!;
+    const maxTimeoutMs = (offering.maxLifetimeSeconds ?? Number.POSITIVE_INFINITY) * 1000;
+    const timeoutMs = input.timeoutMs ?? Math.min(defaultTimeoutMs, maxTimeoutMs);
+    if (timeoutMs > maxTimeoutMs)
+      return yield* new BrokerSandboxError({
+        category: "configuration",
+        reason: "lifetime-exceeded",
+      });
     const id = BrokerSandboxResourceId.make(yield* random.uuidV4());
     const brokerName = `t3-${id}`;
     const createdAtMs = yield* Clock.currentTimeMillis;
-    const storedConfiguration = yield* encodeConfiguration(config).pipe(
+    const storedConfiguration = yield* encodeConfiguration({
+      ...identity,
+      provider,
+      image,
+    }).pipe(
       Effect.mapError((cause) => new BrokerSandboxError({ category: "configuration", cause })),
     );
     yield* sql`
       INSERT INTO broker_sandboxes (id, request_id, name, broker_name, configuration, timeout_ms, state, created_at_ms)
       VALUES (${id}, ${input.requestId}, ${name}, ${brokerName}, ${storedConfiguration}, ${timeoutMs}, 'creating', ${createdAtMs})
     `.pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
-    const result = yield* run(
-      config,
-      [
-        "create",
-        "--provider",
-        config.provider,
-        "--image",
-        config.image,
-        "--name",
-        brokerName,
-        "--timeout",
-        String(timeoutMs),
-        "--network-policy",
-        "deny-all",
-      ],
-      true,
-    );
-    if (result.code !== 0) return yield* new BrokerSandboxError({ category: "unavailable" });
-    const receipt = yield* decodeGrant(result.stdout).pipe(
-      Effect.mapError((cause) => new BrokerSandboxError({ category: "invalid-receipt", cause })),
-    );
+    const receipt = yield* current.transport.create({
+      name: brokerName,
+      provider,
+      image,
+      spec: resolveSandboxSpec(described?.createSpecs.get(provider), pinnedImage(config, provider)),
+      timeoutMs,
+    });
+    if (receipt.provider !== provider)
+      return yield* new BrokerSandboxError({ category: "invalid-receipt" });
     yield* sql`
-      UPDATE broker_sandboxes SET lease_id = ${receipt.lease_id}, deadline_ms = ${receipt.deadline.secs_since_epoch * 1000}
+      UPDATE broker_sandboxes SET lease_id = ${receipt.leaseId}, deadline_ms = ${receipt.deadlineMs}
       WHERE id = ${id}
     `.pipe(Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })));
-    return yield* toResource(yield* observe(yield* read(id)));
+    return yield* toResource(yield* observe(yield* read(id)), offering);
   }, lock.withPermits(1));
   const remove = Effect.fn("BrokerSandboxes.remove")(function* (id: BrokerSandboxResourceId) {
     const row = yield* read(id);
@@ -429,19 +608,14 @@ const make = Effect.gen(function* () {
       Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
     );
     if ((active[0]?.count ?? 0) > 0) return yield* new BrokerSandboxError({ category: "in-use" });
-    const config = yield* requireConfiguration(row);
+    const current = yield* requireConfiguration(row);
     const receipt = yield* find(row);
-    const leaseId = receipt?.lease_id ?? row.leaseId;
+    const leaseId = receipt?.leaseId ?? row.leaseId;
     if (leaseId === null) return yield* new BrokerSandboxError({ category: "not-running" });
     yield* sql`UPDATE broker_sandboxes SET state = 'stopping' WHERE id = ${id}`.pipe(
       Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
     );
-    const result = yield* run(config, ["remove", leaseId]);
-    if (result.code !== 0) return yield* new BrokerSandboxError({ category: "unavailable" });
-    const removed = yield* decodeRemoved(result.stdout).pipe(
-      Effect.mapError((cause) => new BrokerSandboxError({ category: "invalid-receipt", cause })),
-    );
-    if (removed.lease_id !== leaseId)
+    if ((yield* current.transport.remove(leaseId)) !== leaseId)
       return yield* new BrokerSandboxError({ category: "invalid-receipt" });
     const observedAtMs = yield* Clock.currentTimeMillis;
     yield* sql`UPDATE broker_sandboxes SET state = 'stopped', lease_id = ${leaseId}, observed_at_ms = ${observedAtMs} WHERE id = ${id}`.pipe(
@@ -451,49 +625,14 @@ const make = Effect.gen(function* () {
   }, lock.withPermits(1));
   const exec = Effect.fn("BrokerSandboxes.exec")(function* (input: BrokerSandboxExecInput) {
     const row = yield* read(input.id);
-    const config = yield* requireConfiguration(row);
+    const current = yield* requireConfiguration(row);
     if (row.state === "stopped" || row.state === "stopping")
       return yield* new BrokerSandboxError({ category: "not-running" });
     const live = yield* find(row);
-    if (
-      live?.status !== "running" ||
-      live.deadline.secs_since_epoch * 1000 <= (yield* Clock.currentTimeMillis)
-    )
+    if (live?.status !== "running" || live.deadlineMs <= (yield* Clock.currentTimeMillis))
       return yield* new BrokerSandboxError({ category: "not-running" });
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const tmp = yield* fs
-          .makeTempDirectoryScoped({ prefix: "t3-sandbox-exec-" })
-          .pipe(
-            Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
-          );
-        const receiptPath = path.join(tmp, "exit.json");
-        const result = yield* run(config, [
-          "exec",
-          live.lease_id,
-          "--exit-receipt",
-          receiptPath,
-          "--timeout",
-          "20",
-          "--",
-          "/bin/sh",
-          "-c",
-          input.command,
-        ]);
-        const receipt = yield* fs.readFileString(receiptPath).pipe(
-          Effect.flatMap(decodeExitReceipt),
-          Effect.mapError((cause) => new BrokerSandboxError({ category: "unavailable", cause })),
-        );
-        if (result.code !== receipt.exit_code)
-          return yield* new BrokerSandboxError({ category: "invalid-receipt" });
-        return {
-          stdout: result.stdout,
-          stderr: result.stderr,
-          exitCode: receipt.exit_code,
-          truncated: result.stdoutTruncated || result.stderrTruncated,
-        };
-      }),
-    );
+    yield* requireShell(row);
+    return yield* current.transport.exec(live.leaseId, input.command);
   });
   const prepareConversation = Effect.fn("BrokerSandboxes.prepareConversation")(function* (input: {
     readonly id: BrokerSandboxResourceId;
@@ -529,11 +668,9 @@ const make = Effect.gen(function* () {
     if (row.state === "stopped" || row.state === "stopping")
       return yield* new BrokerSandboxError({ category: "not-running" });
     const live = yield* find(row);
-    if (
-      live?.status !== "running" ||
-      live.deadline.secs_since_epoch * 1000 <= (yield* Clock.currentTimeMillis)
-    )
+    if (live?.status !== "running" || live.deadlineMs <= (yield* Clock.currentTimeMillis))
       return yield* new BrokerSandboxError({ category: "not-running" });
+    yield* requireShell(row);
     const entries = yield* fs
       .readDirectory(controlRoot)
       .pipe(
@@ -586,10 +723,7 @@ const make = Effect.gen(function* () {
       if (row.state === "stopped" || row.state === "stopping")
         return yield* new BrokerSandboxError({ category: "not-running" });
       const live = yield* find(row);
-      if (
-        live?.status !== "running" ||
-        live.deadline.secs_since_epoch * 1000 <= (yield* Clock.currentTimeMillis)
-      )
+      if (live?.status !== "running" || live.deadlineMs <= (yield* Clock.currentTimeMillis))
         return yield* new BrokerSandboxError({ category: "not-running" });
       return true;
     },
@@ -625,6 +759,12 @@ const make = Effect.gen(function* () {
   return BrokerSandboxes.of({
     list: lock.withPermits(1)(list),
     statusSnapshot: readStatusSnapshot(),
+    providerNames: describe().pipe(
+      Effect.map(
+        (described) =>
+          new Map(described?.offerings.map((entry) => [entry.provider, entry.displayName])),
+      ),
+    ),
     listConversations,
     create,
     remove,
