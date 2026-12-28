@@ -7,10 +7,28 @@ export const BrokerSandboxResourceId = TrimmedNonEmptyString.pipe(
 );
 export type BrokerSandboxResourceId = typeof BrokerSandboxResourceId.Type;
 
+export const SandboxProviderId = TrimmedNonEmptyString.check(
+  Schema.isPattern(/^[a-z][a-z0-9_-]{0,63}$/),
+);
+export type SandboxProviderId = typeof SandboxProviderId.Type;
+
+export const BrokerSandboxOffering = Schema.Struct({
+  provider: SandboxProviderId,
+  displayName: TrimmedNonEmptyString,
+  shell: Schema.Boolean,
+  maxLifetimeSeconds: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  unavailableReason: Schema.optionalKey(
+    Schema.Literals(["network-policy", "no-image", "lifetime-too-short"]),
+  ),
+});
+export type BrokerSandboxOffering = typeof BrokerSandboxOffering.Type;
+
 export const BrokerSandboxResource = Schema.Struct({
   id: BrokerSandboxResourceId,
   name: TrimmedNonEmptyString,
-  provider: Schema.Literal("e2b"),
+  provider: SandboxProviderId,
+  providerName: Schema.optionalKey(TrimmedNonEmptyString),
+  shell: Schema.optionalKey(Schema.Boolean),
   leaseId: Schema.NullOr(TrimmedNonEmptyString),
   state: Schema.Literals(["creating", "running", "paused", "stopping", "stopped", "unknown"]),
   deadlineMs: Schema.NullOr(NonNegativeInt),
@@ -26,13 +44,26 @@ export const BrokerSandboxList = Schema.Struct({
   configurationStatus: Schema.optionalKey(Schema.Literals(["not-configured", "ready", "error"])),
   configuration: Schema.optionalKey(
     Schema.Struct({
-      provider: Schema.Literal("e2b"),
+      provider: Schema.optionalKey(SandboxProviderId),
+      providerName: Schema.optionalKey(TrimmedNonEmptyString),
       profile: TrimmedNonEmptyString.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/)),
+      // Absent for the CLI. With NATS, `profile` is not a CLI profile.
+      transport: Schema.optionalKey(Schema.Literal("nats")),
     }),
   ),
+  connection: Schema.optionalKey(
+    Schema.Literals(["connected", "configuration-error", "unreachable", "unsupported"]),
+  ),
+  offerings: Schema.optionalKey(Schema.Array(BrokerSandboxOffering)),
   resources: Schema.Array(BrokerSandboxResource),
 });
 export type BrokerSandboxList = typeof BrokerSandboxList.Type;
+
+// Released clients only decode "e2b", so other providers are sent only on request.
+export const BrokerSandboxListInput = Schema.Struct({
+  allProviders: Schema.optionalKey(Schema.Boolean),
+});
+export type BrokerSandboxListInput = typeof BrokerSandboxListInput.Type;
 
 export const BrokerSandboxListConversationsInput = Schema.Struct({
   id: BrokerSandboxResourceId,
@@ -56,6 +87,7 @@ export type BrokerSandboxListConversationsResult = typeof BrokerSandboxListConve
 export const BrokerSandboxCreateInput = Schema.Struct({
   requestId: CommandId,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  provider: Schema.optional(SandboxProviderId),
   timeoutMs: Schema.optional(
     Schema.Int.check(Schema.isBetween({ minimum: 60_000, maximum: 3_600_000 })),
   ),
@@ -100,10 +132,40 @@ export class BrokerSandboxError extends Schema.TaggedError<BrokerSandboxError>()
       "unavailable",
       "invalid-receipt",
     ]),
+    reason: Schema.optionalKey(
+      Schema.Literals([
+        "not-offered",
+        "network-policy",
+        "no-image",
+        "lifetime-too-short",
+        "lifetime-exceeded",
+        "no-shell",
+        "unreachable",
+        "denied",
+      ]),
+    ),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
   override get message(): string {
+    switch (this.reason) {
+      case "not-offered":
+        return "The sandbox platform does not currently offer that provider.";
+      case "network-policy":
+        return "That provider cannot block all network access, which T3 Code requires for every sandbox.";
+      case "no-image":
+        return "That provider has no sandbox image. Configure one on the managing environment.";
+      case "lifetime-too-short":
+        return "That provider's maximum lifetime is under one minute, the shortest sandbox T3 Code creates.";
+      case "lifetime-exceeded":
+        return "The requested lifetime is longer than that provider allows. Choose a shorter one.";
+      case "unreachable":
+        return "The sandbox broker did not answer. Refresh to check the sandbox state.";
+      case "denied":
+        return "The sandbox broker refused this request. Check the server's NATS permissions and API key.";
+      case "no-shell":
+        return "That sandbox provider does not support running commands.";
+    }
     switch (this.category) {
       case "in-use":
         return "Stop active conversation work before deleting this sandbox. Conversation history will be kept.";

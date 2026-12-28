@@ -1,4 +1,4 @@
-import type { BrokerSandboxList } from "@t3tools/contracts/brokerSandbox";
+import type { BrokerSandboxList, BrokerSandboxOffering } from "@t3tools/contracts/brokerSandbox";
 import type {
   SandboxBrokerSummary,
   SandboxInventorySummary,
@@ -40,7 +40,37 @@ export function keyedSandboxProfiles(profiles: ReadonlyArray<SandboxProfilePrese
   });
 }
 
-function summarizeBroker({ resources, ...configuration }: BrokerSandboxList): SandboxBrokerSummary {
+/** The longest lifetime a create form offers, in minutes. */
+export const sandboxMaxLifetimeMinutes = (offering: BrokerSandboxOffering | undefined) =>
+  Math.min(60, Math.floor((offering?.maxLifetimeSeconds ?? 3600) / 60));
+
+/** Undefined for a server that predates offerings, which takes a request without a provider. */
+export const creatableSandboxOfferings = (list: BrokerSandboxList | null | undefined) =>
+  list?.offerings?.filter((offering) => offering.unavailableReason === undefined);
+
+export const canCreateSandbox = (list: BrokerSandboxList | null | undefined) =>
+  list?.configured === true && creatableSandboxOfferings(list)?.length !== 0;
+
+export function sandboxUnavailableReason(
+  reason: NonNullable<BrokerSandboxOffering["unavailableReason"]>,
+  resolve: M = mSource,
+): string {
+  switch (reason) {
+    case "network-policy":
+      return resolve(msg("Cannot block all network access, which every sandbox requires."));
+    case "no-image":
+      return resolve(msg("No sandbox image. Configure one on the managing environment."));
+    case "lifetime-too-short":
+      return resolve(msg("Maximum lifetime is under one minute, the shortest sandbox allowed."));
+  }
+}
+
+function summarizeBroker({
+  resources,
+  offerings: _offerings,
+  connection: _connection,
+  ...configuration
+}: BrokerSandboxList): SandboxBrokerSummary {
   return { ...configuration, recordedResourceCount: resources.length };
 }
 
@@ -75,15 +105,34 @@ function summarizeInventory(inventory: ServerSandboxInventory): SandboxInventory
 
 function presentProfile(profile: SandboxProfileStatus, resolve: M): SandboxProfilePresentation {
   const { connection } = profile;
+  const nats = profile.transport === "nats";
   const heartbeat = connection === "connected" ? profile.workerHeartbeat : "unknown";
   const issues: string[] = [];
   if (connection === "configuration-error") {
-    issues.push(resolve(msg("Check this profile's sandbox connection configuration.")));
+    issues.push(
+      resolve(
+        nats
+          ? msg(
+              "The sandbox broker credentials were refused or could not be read. Check the API key and NATS permissions.",
+            )
+          : msg("Check this profile's sandbox connection configuration."),
+      ),
+    );
   } else if (connection === "unreachable") {
-    issues.push(resolve(msg("The gateway could not be reached or authenticated.")));
+    issues.push(
+      resolve(
+        nats
+          ? msg("The sandbox broker did not answer.")
+          : msg("The gateway could not be reached or authenticated."),
+      ),
+    );
   } else if (connection === "unsupported") {
     issues.push(
-      resolve(msg("Update the Trogon CLI on this server to enable sandbox connection checks.")),
+      resolve(
+        nats
+          ? msg("Update the sandbox broker to enable sandbox connection checks.")
+          : msg("Update the Trogon CLI on this server to enable sandbox connection checks."),
+      ),
     );
   } else if (heartbeat === "missing") {
     issues.push(resolve(msg("The gateway answered, but no recent worker heartbeat was reported.")));
@@ -91,15 +140,18 @@ function presentProfile(profile: SandboxProfileStatus, resolve: M): SandboxProfi
     issues.push(resolve(msg("The gateway answered without worker heartbeat information.")));
   }
   return {
-    profile: profile.profile,
-    providerLabel: profile.provider === "e2b" ? "E2B" : resolve(msg("macOS VM")),
+    profile: nats ? "NATS" : profile.profile,
+    providerLabel:
+      profile.provider === "darwin_vm"
+        ? resolve(msg("macOS VM"))
+        : (profile.providerName ?? profile.provider ?? resolve(msg("Sandbox connection"))),
     connectionLabel:
       connection === "connected"
         ? resolve(msg("Authenticated"))
         : connection === "configuration-error"
           ? resolve(msg("Configuration issue"))
           : connection === "unsupported"
-            ? resolve(msg("CLI update required"))
+            ? resolve(nats ? msg("Broker update required") : msg("CLI update required"))
             : resolve(msg("Unreachable")),
     heartbeatLabel:
       heartbeat === "seen"
@@ -187,9 +239,13 @@ export function presentSandboxService(
       },
     );
     if (broker.configuration !== undefined) {
+      const { provider, providerName = provider, profile, transport } = broker.configuration;
+      if (providerName !== undefined)
+        details.push({ label: resolve(msg("Broker provider")), value: providerName });
       details.push(
-        { label: resolve(msg("Broker provider")), value: "E2B" },
-        { label: resolve(msg("Broker profile")), value: broker.configuration.profile },
+        transport === "nats"
+          ? { label: resolve(msg("Broker connection")), value: "NATS" }
+          : { label: resolve(msg("Broker profile")), value: profile },
       );
     }
   }

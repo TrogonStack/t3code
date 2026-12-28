@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Effect from "effect/Effect";
 import type * as Atom from "effect/reactivity/Atom";
@@ -8,10 +9,19 @@ import { createEnvironmentRpcCommand, createEnvironmentRpcQueryAtomFamily } from
 export function createSandboxEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>,
 ) {
-  const resources = createEnvironmentRpcQueryAtomFamily(runtime, {
+  const resourceQueries = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:sandboxes:resources",
     tag: WS_METHODS.sandboxesList,
     staleTimeMs: 5_000,
+  });
+  // Servers send providers other than E2B only when asked.
+  const resources = ({ environmentId }: { environmentId: EnvironmentId; input: {} }) =>
+    resourceQueries({ environmentId, input: { allProviders: true } });
+  const serviceStatusQueries = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:sandboxes:service-status",
+    tag: WS_METHODS.sandboxesServiceStatus,
+    staleTimeMs: Infinity,
+    idleTtlMs: 60_000,
   });
   const conversations = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:sandboxes:conversations",
@@ -19,12 +29,8 @@ export function createSandboxEnvironmentAtoms<R, E>(
     staleTimeMs: 5_000,
   });
   return {
-    serviceStatus: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:sandboxes:service-status",
-      tag: WS_METHODS.sandboxesServiceStatus,
-      staleTimeMs: Infinity,
-      idleTtlMs: 60_000,
-    }),
+    serviceStatus: ({ environmentId }: { environmentId: EnvironmentId; input: {} }) =>
+      serviceStatusQueries({ environmentId, input: { allProviders: true } }),
     resources,
     conversations,
     startConversation: createEnvironmentRpcCommand(runtime, {

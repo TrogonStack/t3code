@@ -74,7 +74,7 @@ interface HostConnection {
   readonly encryption: boolean;
 }
 
-const openConnection = ({ url, auth }: HostConnection) => {
+export const openConnection = ({ url, auth }: HostConnection) => {
   const authenticator = natsAuthenticator(auth);
   const options: NodeConnectionOptions = {
     name: "t3code",

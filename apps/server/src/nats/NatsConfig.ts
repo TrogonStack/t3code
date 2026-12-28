@@ -131,6 +131,13 @@ const hostConnection = Effect.fnUntraced(function* (
   return { url: new URL(url), auth, encryption, ...(yield* prefixField(subjectPrefix)) };
 });
 
+const hostUrl = (url: string) =>
+  hostConnection(url, "", { type: "none" }, false).pipe(Effect.map((host) => host.url));
+
+/** The saved host address alone; none while NATS is off. */
+export const savedUrl = (nats: NatsSettings) =>
+  nats.enabled ? Effect.asSome(hostUrl(nats.host.url)) : Effect.succeedNone;
+
 /** The host a device is paired with: nobody without the matching secret key can answer for it. */
 export type HostIdentity = Required<Pick<NatsRoute, "environmentId" | "hostKey">>;
 
@@ -224,6 +231,8 @@ export const readEnvironment = Effect.gen(function* () {
   );
   return {
     configured: Option.isSome(url),
+    /** The host's address alone, so an unreadable sign-in does not matter. */
+    url: hostUrl(Option.getOrElse(url, () => "")),
     host: Effect.gen(function* () {
       return yield* hostConnection(
         Option.getOrElse(url, () => ""),

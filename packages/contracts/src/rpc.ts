@@ -16,6 +16,7 @@ import {
   BrokerSandboxExecInput,
   BrokerSandboxExecResult,
   BrokerSandboxList,
+  BrokerSandboxListInput,
   BrokerSandboxListConversationsInput,
   BrokerSandboxListConversationsResult,
   BrokerSandboxResource,
@@ -1395,7 +1396,7 @@ const WsSandboxesListConversationsRpc = Rpc.make(WS_METHODS.sandboxesListConvers
 });
 
 const WsSandboxesListRpc = Rpc.make(WS_METHODS.sandboxesList, {
-  payload: Schema.Struct({}),
+  payload: BrokerSandboxListInput,
   success: BrokerSandboxList,
   error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
 });
@@ -1405,7 +1406,7 @@ const WsSandboxesCreateRpc = Rpc.make(WS_METHODS.sandboxesCreate, {
   error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
 });
 const WsSandboxesServiceStatusRpc = Rpc.make(WS_METHODS.sandboxesServiceStatus, {
-  payload: Schema.Struct({}),
+  payload: BrokerSandboxListInput,
   success: SandboxServiceStatus,
   error: EnvironmentAuthorizationError,
 });
