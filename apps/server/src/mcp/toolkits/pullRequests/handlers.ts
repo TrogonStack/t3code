@@ -847,24 +847,36 @@ const make = Effect.gen(function* () {
         : sourceControlDefinitions
             .changeRequestHost(project.repositoryIdentity, project.repositoryIdentity.provider)
             ?.toLowerCase();
+    const hasExplicitTarget =
+      input.url !== undefined || input.host !== undefined || input.number !== undefined;
     // A number names a PR on the project's own host when it has one; links only fill a missing host.
-    const matchedLinks = visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
-      (link) =>
-        link.number === input.number &&
-        (projectHost == null || link.host.toLowerCase() === projectHost) &&
-        (targetRepository === undefined ||
-          link.repository.toLowerCase() === targetRepository.toLowerCase()),
-    );
+    const matchedLinks =
+      input.url === undefined && input.host === undefined && input.number !== undefined
+        ? visibleThreadPullRequests(threadPullRequestsOf(thread)).filter(
+            (link) =>
+              link.number === input.number &&
+              (projectHost == null || link.host.toLowerCase() === projectHost) &&
+              (targetRepository === undefined ||
+                link.repository.toLowerCase() === targetRepository.toLowerCase()),
+          )
+        : [];
     // A known PR's own URL names its host, which a project without a recognised remote cannot.
     const known = matchedLinks.length === 1 ? matchedLinks[0] : undefined;
     const named =
       known !== undefined
         ? { url: known.url, repository: known.repository, number: known.number }
-        : { number: input.number, repository: targetRepository };
-    const target =
-      input.number === undefined
-        ? yield* branchTarget(thread, project)
-        : yield* resolveTarget(named, project);
+        : {
+            url: input.url,
+            host: input.host,
+            number: input.number,
+            repository:
+              input.url !== undefined || input.host !== undefined
+                ? input.repository
+                : targetRepository,
+          };
+    const target = !hasExplicitTarget
+      ? yield* branchTarget(thread, project)
+      : yield* resolveTarget(named, project);
     const ref: PullRequestRef = {
       projectId: project.id,
       host: target.host,
