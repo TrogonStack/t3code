@@ -410,6 +410,18 @@ it.effect("resends a lease request only while the broker confirms it never took 
     yield* TestClock.adjust("15 minutes");
     assert.equal((yield* service.create(late).pipe(Effect.flip)).category, "not-running");
     assert.equal(creates(), 3);
+
+    // A delete whose confirmation was lost still counts, even without a recorded lease.
+    const dropped = { requestId: CommandId.make("dropped"), name: "dropped" };
+    yield* service.create(dropped).pipe(Effect.flip);
+    state.deletionId = otherLeaseId;
+    const sql = yield* SqlClient.SqlClient;
+    const [row] = yield* sql<{
+      id: string;
+    }>`SELECT id FROM broker_sandboxes WHERE name = 'dropped' AND lease_id IS NULL`;
+    yield* service.remove(BrokerSandboxResourceId.make(row!.id)).pipe(Effect.flip);
+    assert.equal((yield* service.create(dropped).pipe(Effect.flip)).category, "not-running");
+    assert.equal(creates(), 4);
   }).pipe(Effect.provide(fixtures)),
 );
 
@@ -760,6 +772,7 @@ describe.skipIf(!hasBroker)("sandboxes over NATS", () => {
         launching: 1,
         createReply: undefined as unknown,
         keyRefused: false,
+        tag: "base",
         run: { exit_code: 7, timed_out: false },
       };
       let name = "";
@@ -774,7 +787,7 @@ describe.skipIf(!hasBroker)("sandboxes over NATS", () => {
         live_workers: 1,
         display_name: provider.toUpperCase(),
         isolation_tier: "microvm",
-        image: { kinds: ["container"], default: "guest:base" },
+        image: { kinds: ["container"], default: `guest:${script.tag}` },
         network: { deny_all: true, enforcement: "host" },
         limits: {},
         actions: { shell: true },
@@ -792,7 +805,7 @@ describe.skipIf(!hasBroker)("sandboxes over NATS", () => {
             profiles: [],
             offerings: [
               offering("firecracker", {
-                ...spec({ registry: "docker.io", repository: "guest", tag: "base" }),
+                ...spec({ registry: "docker.io", repository: "guest", tag: script.tag }),
                 // None of these may reach the broker.
                 network_policy: "allow_all",
                 env: { SECRET: "1" },
@@ -878,6 +891,9 @@ describe.skipIf(!hasBroker)("sandboxes over NATS", () => {
       assert.equal((yield* target.nats!).connection, "configuration-error");
       assert.deepEqual(requests.at(-1)?.authorization, "Bearer test-api-key");
       script.keyRefused = false;
+      yield* fs.remove(apiKeyFile);
+      assert.equal((yield* service.list).connection, "configuration-error");
+      yield* fs.writeFileString(apiKeyFile, "test-api-key\n");
 
       const input = { ...createInput, provider: "firecracker" };
       const first = yield* service.create(input);
@@ -923,8 +939,10 @@ describe.skipIf(!hasBroker)("sandboxes over NATS", () => {
           .pipe(Effect.flip)).category,
         "invalid-receipt",
       );
-      // Nothing was allocated for `other`, so its replay asks again under the same name.
+      // Nothing was allocated for `other`, so its replay asks again under the same name, and
+      // for the same image even though the provider's default has changed.
       script.createReply = undefined;
+      script.tag = "next";
       const sentBefore = requests.filter((entry) => entry.subject === "sandbox.lease.request");
       assert.equal((yield* service.create(other)).leaseId, leaseId);
       const resent = requests.filter((entry) => entry.subject === "sandbox.lease.request");

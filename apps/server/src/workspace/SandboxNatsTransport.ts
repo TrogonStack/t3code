@@ -268,7 +268,10 @@ export const makeSandboxNatsTransport = Effect.fn("SandboxNatsTransport.make")(f
     Effect.map((reply) =>
       Option.exists(decodeDenialReply(reply), ({ kind }) => kind === "unauthorized"),
     ),
-    Effect.catch((error) => Effect.succeed(error.reason === "denied")),
+    // An unreadable API key only shows here, because the list is asked for without it.
+    Effect.catch((error) =>
+      Effect.succeed(error.reason === "denied" || error.category === "configuration"),
+    ),
   );
   const capabilities = Effect.all([offered, refused], { concurrency: 2 }).pipe(
     Effect.map(([result, rejected]) =>

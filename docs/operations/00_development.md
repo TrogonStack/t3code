@@ -137,11 +137,11 @@ To reach the sandbox broker over NATS instead, without the CLI or gateway, repla
 
 `credentials` (a NATS `.creds` file) and `apiKey` are each an absolute file path or a reference to a configured secret provider, never the secret itself. Omit `url` to use the server's own NATS connection from Settings or `T3CODE_NATS_URL`, including its sign-in unless `credentials` replaces it. A `url` here gets no sign-in but `credentials`. With `credentials`, only the address is taken from the server's connection.
 
-`apiKey` needs `url` or `T3CODE_NATS_URL`: an address saved in Settings can be changed by whoever edits Settings, so the key is never sent there. The NATS subject prefix does not apply to sandbox subjects.
+`apiKey` needs `url` or `T3CODE_NATS_URL`: an address saved in Settings can be changed by whoever edits Settings, so the key is never sent there. Without a key, whoever edits that address also chooses where new sandboxes run; set `url` to prevent it. The NATS subject prefix does not apply to sandbox subjects.
 
 The NATS user needs to publish `sandbox.capability.list`, `sandbox.operation.capabilities`, `sandbox.lease.request`, `sandbox.lease.get_by_name`, `sandbox.lease.run_command.*` and `sandbox.lease.delete.*`, and to subscribe to `_INBOX.>`. Give each tenant its own user: the broker does not limit subjects to a tenant.
 
-Sandboxes belong to the tenant and URL, or CLI and profile, that created them. After changing either, the old ones are listed but cannot be changed.
+Sandboxes belong to the tenant and URL, or CLI and profile, that created them. After changing either, the old ones are listed but cannot be changed. An older T3 Code cannot manage sandboxes created over NATS, so delete them before downgrading, or let them expire.
 
 A CLI or broker without `describe` only works with `provider` set to `e2b` and an `image`. Apps that predate provider selection show E2B sandboxes only. Restart the T3 server after editing the file.
 

@@ -571,9 +571,12 @@ const make = Effect.gen(function* () {
       const replayed = yield* observe(existing[0]);
       if (replayed.leaseId !== null)
         return yield* toResource(replayed, yield* offeringFor(provider));
-      // The broker has no such sandbox, so the first request never took effect. Past its
-      // lifetime a new one would outlive what was asked for.
-      if (replayed.createdAtMs + replayed.timeoutMs <= (yield* Clock.currentTimeMillis))
+      // The broker has no such sandbox. One that was asked to be deleted stays gone, and past
+      // its lifetime a new one would outlive what was asked for.
+      if (
+        existing[0].state === "stopping" ||
+        replayed.createdAtMs + replayed.timeoutMs <= (yield* Clock.currentTimeMillis)
+      )
         return yield* new BrokerSandboxError({ category: "not-running" });
       const again = yield* availableOffering(provider);
       yield* allocate(current.transport, replayed.id, {
@@ -581,7 +584,12 @@ const make = Effect.gen(function* () {
         name: replayed.brokerName,
         provider,
         image: replayed.image,
-        spec: resolveSandboxSpec(again.createSpec, pinnedImage(config, provider)),
+        // The provider's default image may have changed since the first request.
+        spec: resolveSandboxSpec(
+          again.createSpec,
+          pinnedImage(config, provider) ??
+            (again.offering.image === replayed.image ? undefined : replayed.image),
+        ),
         timeoutMs: replayed.timeoutMs,
       });
       return yield* toResource(yield* observe(yield* read(replayed.id)), again.offering);
