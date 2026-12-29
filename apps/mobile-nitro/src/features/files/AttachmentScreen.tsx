@@ -1,3 +1,4 @@
+import type { VideoPlayerView as NativeVideoPlayerView } from "app-t3uikit";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -192,6 +193,7 @@ function AttachmentContent(props: {
   readonly attachment: AttachmentParams["attachment"];
   readonly localAudioUrl?: string | null | undefined;
 }) {
+  const [player, setPlayer] = useState<NativeVideoPlayerView | null>(null);
   const theme = useTheme();
   const m = useMessages();
   const locale = useFormattingLocale();
@@ -256,10 +258,15 @@ function AttachmentContent(props: {
             }}
             menu={{
               title: m(msg("File actions")),
-              items: urlMenuItems(url, m, {
-                name: attachment.name,
-                mimeType: attachment.mimeType,
-              }),
+              items: urlMenuItems(
+                url,
+                m,
+                {
+                  name: attachment.name,
+                  mimeType: attachment.mimeType,
+                },
+                player,
+              ),
             }}
           />
           {viewer === "zip" ? (
@@ -270,6 +277,7 @@ function AttachmentContent(props: {
             <PdfFilePreview url={url} />
           ) : viewer === "video" ? (
             <VideoFilePreview
+              playerRef={setPlayer}
               url={url}
               media={{ name: attachment.name, mimeType: attachment.mimeType }}
             />

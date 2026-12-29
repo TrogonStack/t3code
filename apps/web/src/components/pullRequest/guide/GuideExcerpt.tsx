@@ -403,6 +403,7 @@ export function GuideCommentDraft({
         commenting.canComment ? gt`Add a comment…` : gt`Ask the agent about these lines…`
       }
       submitLabel={submitsToAgent ? gt`Ask agent` : gt`Add to review`}
+      submitTarget={submitsToAgent ? "draft" : "review"}
       {...(commenting.canComment && onAskAgent !== null
         ? {
             secondaryAction: submitsToAgent

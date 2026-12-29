@@ -52,7 +52,8 @@ const GitPushStepStatus = Schema.Literals([
 const GitBranchStepStatus = Schema.Literals(["created", "skipped_not_requested"]);
 const GitPrStepStatus = Schema.Literals(["created", "opened_existing", "skipped_not_requested"]);
 const VcsStatusChangeRequestState = Schema.Literals(["open", "closed", "merged"]);
-const GitPullRequestReference = TrimmedNonEmptyStringSchema;
+/** A number, URL or head branch, whose name may end in Unicode whitespace. */
+const GitPullRequestReference = GitRefName;
 const GitPullRequestState = Schema.Literals(["open", "closed", "merged"]);
 const GitPreparePullRequestThreadMode = Schema.Literals(["local", "worktree"]);
 export const GitRunStackedActionToastRunAction = Schema.Struct({
@@ -424,6 +425,8 @@ export class GitCommandError extends Schema.TaggedError<GitCommandError>()("GitC
   reason: ForwardCompatibleOptional(GitCommandFailureReason),
   // Set when the git process was killed by a signal, such as SIGABRT.
   signal: Schema.optional(Schema.String),
+  /** A temporary network failure: the same command can succeed later with nothing changed. */
+  retryable: Schema.optional(Schema.Boolean),
   detail: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {

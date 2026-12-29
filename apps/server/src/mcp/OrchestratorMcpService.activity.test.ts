@@ -20,11 +20,11 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import {
-  OrchestratorMcpThreadReadPage,
   OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadReadPage,
 } from "@t3tools/contracts/orchestratorMcp";
-import { ProviderInstanceId, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import { SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { SECRET_FILE_NOTE, SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import {
   expandAssistantCitationsForProvider,
@@ -1364,7 +1364,7 @@ it.layer(layerBase)("OrchestratorMcpService activity", (it) => {
             value: "482916",
             clientRequestId: "pin-1",
           });
-          expect(pasted.status).toBe("saved");
+          expect(pasted).toMatchObject({ status: "saved", note: SECRET_FILE_NOTE });
           expect("file" in pasted && typeof pasted.file === "string").toBe(true);
           expect(JSON.stringify(pasted)).not.toContain("482916");
           if ("file" in pasted && pasted.file !== undefined) {
