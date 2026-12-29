@@ -688,6 +688,15 @@ export const OrchestrationV2ThreadWorkActivity = Schema.Struct({
   progressSource: Schema.optional(OrchestrationV2DelegatedTaskProgressSource),
   since: IsoDateTime,
   lastProgressAt: IsoDateTime,
+  /** A subagent still quiet after this thread's agent was told and did nothing, so the user must look. */
+  stuckSubagent: Schema.optional(
+    Schema.Struct({
+      subagentId: NodeId,
+      childThreadId: ThreadId,
+      title: TrimmedNonEmptyString,
+      since: IsoDateTime,
+    }),
+  ),
 });
 export type OrchestrationV2ThreadWorkActivity = typeof OrchestrationV2ThreadWorkActivity.Type;
 
@@ -3038,7 +3047,10 @@ export type OrchestrationV2ThreadShell = typeof OrchestrationV2ThreadShell.Type;
 
 // A provider-native child may have no run ID. Its root turn's start still scopes the sample.
 export function matchesActivityRun(
-  shell: OrchestrationV2ThreadShell,
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    "activeRunId" | "activityRunStartedAt" | "activityRunStatus"
+  >,
   activity: OrchestrationV2ThreadWorkActivity,
 ) {
   return (

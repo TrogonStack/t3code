@@ -46,6 +46,13 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
     const messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
     let row = initial;
     let cancelFails = false;
+    let parentWorkedAtMs: number | undefined;
+    const parentShell = {
+      id: parentId,
+      activeRunId: RunId.make("run:parent"),
+      activityRunStatus: "running",
+      activityRunStartedAt: null,
+    };
     let parentThread: object = { creationSource: "web", lineage: { relationshipToParent: null } };
     let evaluation: DelegatedTaskActivity.DelegatedTaskEvaluation = {
       state: "quiet",
@@ -63,7 +70,24 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
     const layer = Layer.mergeAll(
       Layer.mock(ProjectionStore.ProjectionStoreV2)({
         listOpenDelegatedTasks: () => Effect.succeed([row]),
-        getShellSnapshot: () => Effect.succeed({ threads: [], archivedThreads: [] } as never),
+        getShellSnapshot: () =>
+          Effect.sync(
+            () =>
+              ({
+                threads: parentWorkedAtMs === undefined ? [] : [parentShell],
+                archivedThreads: [],
+              }) as never,
+          ),
+        getRunningTurnContext: () =>
+          Effect.sync(
+            () => (parentWorkedAtMs === undefined ? {} : { run: { id: "run:parent" } }) as never,
+          ),
+        getRunOwnActivity: () =>
+          Effect.sync(() => ({
+            lastItemAt: undefined,
+            lastWorkAt: DateTime.makeUnsafe(parentWorkedAtMs!),
+            toolOpen: false,
+          })),
         getThreadShell: () =>
           Effect.succeed({
             id: row.childThreadId,
@@ -108,6 +132,7 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
           }),
       }),
       ServerSettings.layerTest(),
+      Layer.mock(CommandOutputHub.CommandOutputHub)({ latestOutput: () => Effect.undefined }),
       Layer.succeed(DelegatedTaskActivity.DelegatedTaskActivity, {
         evaluate: () => Effect.sync(() => evaluation),
       }),
@@ -130,6 +155,9 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
       },
       setRow: (next: OrchestrationV2Subagent) => {
         row = next;
+      },
+      setParentWorkedAt: (minutes: number) => {
+        parentWorkedAtMs = T0 + minutes * MIN;
       },
       setCancelFails: (next: boolean) => {
         cancelFails = next;
@@ -244,6 +272,41 @@ it.effect("wakes the parent of a quiet provider-native subagent", () =>
   }),
 );
 
+it.effect("marks the parent for the user once it ignores a wake, until it works again", () =>
+  Effect.gen(function* () {
+    const h = yield* makeHarness(task);
+    const marks = () =>
+      h.commands.flatMap((command) =>
+        command.type === "thread.activity.record" && command.threadId === parentId
+          ? [command.workActivity.stuckSubagent?.since]
+          : [],
+      );
+    const at = (minutes: number) => DateTime.formatIso(DateTime.makeUnsafe(T0 + minutes * MIN));
+    h.setParentWorkedAt(0);
+    yield* h.at(15);
+    yield* h.sweep;
+    yield* h.at(29);
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 1);
+    assert.isTrue(marks().every((since) => since === undefined));
+
+    yield* h.at(30);
+    yield* h.sweep;
+    assert.equal(marks().at(-1), at(30));
+
+    h.setParentWorkedAt(31);
+    yield* h.at(32);
+    yield* h.sweep;
+    assert.isUndefined(marks().at(-1));
+
+    // Still marked after the last wake, so a parent that stalls again asks again.
+    yield* h.at(200);
+    yield* h.sweep;
+    yield* h.sweep;
+    assert.equal(marks().at(-1), at(46));
+  }),
+);
+
 it.effect("cancels a queued wake when the task settles", () =>
   Effect.gen(function* () {
     const h = yield* makeHarness(task);
@@ -326,6 +389,7 @@ it.effect("samples regular and runless native threads once without sharing argum
     };
     const commands: Array<OrchestrationV2ServerCommand> = [];
     const observed: string[] = [];
+    const parentReads: string[] = [];
     const services = Layer.mergeAll(
       ServerSettings.layerTest(),
       Layer.mock(CommandOutputHub.CommandOutputHub)({ latestOutput: () => Effect.undefined }),
@@ -344,7 +408,7 @@ it.effect("samples regular and runless native threads once without sharing argum
       }),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({
         listOpenDelegatedTasks: () =>
-          Effect.succeed([{ ...task, origin: "provider_native" as const }]),
+          Effect.succeed([{ ...task, origin: "provider_native" as const, startedAt }]),
         getShellSnapshot: () =>
           Effect.succeed({
             threads: [
@@ -355,7 +419,11 @@ it.effect("samples regular and runless native threads once without sharing argum
             archivedThreads: [],
           } as never),
         // The parent is gone, so this sweep only records.
-        findThread: () => Effect.succeed(null),
+        findThread: (id) =>
+          Effect.sync(() => {
+            parentReads.push(id);
+            return null;
+          }),
         getThreadRecords: (id) =>
           Effect.succeed({ subagents: [], turnItems: id === native.id ? [item] : [] } as never),
       }),
@@ -376,6 +444,7 @@ it.effect("samples regular and runless native threads once without sharing argum
       Effect.provide(DelegatedTaskActivity.layer.pipe(Layer.provideMerge(services))),
     );
     assert.sameMembers(observed, [regular.id, native.id]);
+    assert.deepEqual(parentReads, [parentId]);
     const records = commands.filter((command) => command.type === "thread.activity.record");
     assert.equal(records.length, 2);
     const parent = records.find((record) => record.threadId === parentId)?.workActivity;

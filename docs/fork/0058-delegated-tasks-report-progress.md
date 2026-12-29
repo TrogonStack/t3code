@@ -13,6 +13,8 @@
 - Reach a parent that is blocked on its own subagents, whose turn may never end. Where a message can
   interrupt tools (Cursor, GitHub Copilot), the alert joins the turn only after the parent has been
   quiet for the same time with no tool or request open. Otherwise it is queued.
+- Get told yourself when the parent does nothing about a quiet subagent, through the same alerts,
+  badges, and push as any other request for input.
 - Set how long a task may stay quiet in server settings, or turn the alert off.
 
 ## Why
