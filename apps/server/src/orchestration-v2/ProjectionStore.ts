@@ -1301,12 +1301,15 @@ export interface ProjectionStoreV2Shape {
     Pick<ProjectionProviderControlContext, "run" | "providerThread" | "providerTurn">,
     ProjectionStoreV2Error
   >;
-  /** The run's own latest item and open tools, leaving out the subagents it is waiting on. */
+  /** The run's own latest item and open work, leaving out the subagents it waits on. */
   readonly getRunOwnActivity: (
     threadId: ThreadId,
     runId: RunId,
   ) => Effect.Effect<
-    { readonly lastItemAt: DateTime.Utc | undefined; readonly toolOpen: boolean },
+    {
+      readonly lastItemAt: DateTime.Utc | undefined;
+      readonly toolOpen: boolean;
+    },
     ProjectionStoreV2Error
   >;
   readonly getThreadProviderContext: (
@@ -9691,7 +9694,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         .pipe(Effect.mapError(controlReadError(threadId)));
 
     const getRunOwnActivity: ProjectionStoreV2Shape["getRunOwnActivity"] = (threadId, runId) =>
-      sql<{ readonly last_item_at: string | null; readonly tool_open: number | null }>`
+      sql<{
+        readonly last_item_at: string | null;
+        readonly tool_open: number | null;
+      }>`
         SELECT MAX(updated_at) AS last_item_at,
           MAX(type NOT IN ('assistant_message', 'reasoning')
             AND status IN ('pending', 'running', 'waiting')) AS tool_open

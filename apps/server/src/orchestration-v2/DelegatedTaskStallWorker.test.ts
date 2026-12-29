@@ -28,7 +28,6 @@ const T0 = Date.parse("2026-12-10T12:00:00.000Z");
 const threshold = 15 * MIN;
 const parentId = ThreadId.make("thread:parent");
 const childRunId = RunId.make("run:child");
-const parentRunId = RunId.make("run:parent");
 const task = {
   id: NodeId.make("node:task"),
   threadId: parentId,
@@ -46,11 +45,7 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
     const cancelled = yield* Deferred.make<void>();
     const messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
     let row = initial;
-    // The parent turn is idle unless a test opens one.
-    let parentTurn:
-      | { ownItemAtMs: number; toolOpen: boolean; steering?: boolean; refusesSteer?: boolean }
-      | undefined;
-    let parentThread = {};
+    let parentThread: object = { creationSource: "web", lineage: { relationshipToParent: null } };
     let evaluation: DelegatedTaskActivity.DelegatedTaskEvaluation = {
       state: "quiet",
       evidence: { kind: "command_record" },
@@ -75,46 +70,13 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
             activityRunStatus: "running",
           } as never),
         findThread: () =>
-          Effect.succeed({
-            archivedAt: null,
-            deletedAt: null,
-            creationSource: "web",
-            lineage: { relationshipToParent: null },
-            ...parentThread,
-          } as never),
-        getRunningTurnContext: () =>
-          Effect.succeed(
-            (parentTurn === undefined
-              ? {}
-              : {
-                  run: { id: parentRunId, userMessageId: "message:prompt" },
-                  providerThread: { providerSessionId: "session" },
-                  providerTurn: {},
-                }) as never,
-          ),
-        getRunOwnActivity: () =>
-          Effect.sync(() => ({
-            lastItemAt: DateTime.makeUnsafe(parentTurn!.ownItemAtMs),
-            toolOpen: parentTurn!.toolOpen,
-          })),
+          Effect.succeed({ archivedAt: null, deletedAt: null, ...parentThread } as never),
         getMessagesById: (_thread, ids) =>
           Effect.succeed(
             new Map(ids.flatMap((id) => (messages.has(id) ? [[id, messages.get(id)!]] : []))),
           ),
         getThreadRecords: () =>
           Effect.succeed({
-            runtimeRequests: [],
-            providerSessions: [
-              {
-                id: "session",
-                capabilities: {
-                  turns: {
-                    supportsActiveSteering: parentTurn?.steering !== false,
-                    activeSteeringInterruptsTools: true,
-                  },
-                },
-              },
-            ],
             runs: [
               {
                 id: RunId.make("run:queued"),
@@ -129,17 +91,6 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
         dispatch: (command) =>
           Effect.gen(function* () {
             commands.push(command);
-            if (
-              parentTurn?.refusesSteer === true &&
-              command.type === "message.dispatch" &&
-              command.dispatchMode.type === "steer_active"
-            ) {
-              return yield* new Orchestrator.OrchestratorDispatchError({
-                commandId: command.commandId,
-                commandType: command.type,
-                cause: "the turn just ended",
-              });
-            }
             if (command.type === "queued-run.cancel") yield* Deferred.succeed(cancelled, undefined);
             if (command.type === "message.dispatch") {
               const now = yield* DateTime.now;
@@ -149,7 +100,6 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
           }),
       }),
       ServerSettings.layerTest(),
-      Layer.mock(CommandOutputHub.CommandOutputHub)({ latestOutput: () => Effect.undefined }),
       Layer.succeed(DelegatedTaskActivity.DelegatedTaskActivity, {
         evaluate: () => Effect.sync(() => evaluation),
       }),
@@ -172,9 +122,6 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
       },
       setRow: (next: OrchestrationV2Subagent) => {
         row = next;
-      },
-      setParentTurn: (next: typeof parentTurn) => {
-        parentTurn = next;
       },
       setParentThread: (next: object) => {
         parentThread = next;
@@ -245,61 +192,39 @@ it.effect("wakes once per episode with backoff, caps at three, and cancels on re
   }),
 );
 
-it.effect("wakes a parent blocked on its own quiet provider-native subagent", () =>
+it.effect("wakes the parent of a quiet provider-native subagent", () =>
   Effect.gen(function* () {
     const native = {
       ...task,
       origin: "provider_native",
       startedAt: DateTime.makeUnsafe(T0),
     } as OrchestrationV2Subagent;
-    const modes = (h: { wakes: () => ReadonlyArray<OrchestrationV2ServerCommand> }) =>
-      h
-        .wakes()
-        .map((command) => (command.type === "message.dispatch" ? command.dispatchMode : undefined));
-    const queued = { type: "queue_after_active" } as const;
-    const steered = { type: "steer_active", targetRunId: parentRunId } as const;
-    const wakeWith = Effect.fnUntraced(function* (
-      turn: Parameters<Effect.Success<ReturnType<typeof makeHarness>>["setParentTurn"]>[0],
-      parentThread: object = {},
-    ) {
-      const h = yield* makeHarness(native);
-      // A native child never has a run of its own.
-      h.setEvaluation({ childRunId: null });
-      h.setParentTurn(turn);
-      h.setParentThread(parentThread);
-      yield* h.at(20);
-      yield* h.sweep;
-      return h;
-    });
-
-    const blocked = yield* wakeWith({ ownItemAtMs: T0, toolOpen: false });
-    assert.deepEqual(modes(blocked), [steered]);
-    const wake = blocked.wakes()[0];
+    const h = yield* makeHarness(native);
+    // A native child never has a run of its own.
+    h.setEvaluation({ childRunId: null });
+    yield* h.at(15);
+    yield* h.sweep;
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 1);
+    const wake = h.wakes()[0];
     assert.include(wake?.type === "message.dispatch" ? wake.text : "", "do not work on it");
-    yield* blocked.sweep;
-    assert.equal(blocked.wakes().length, 1);
 
-    // Nothing the parent is doing itself is cut short.
-    assert.deepEqual(modes(yield* wakeWith({ ownItemAtMs: T0 + 19 * MIN, toolOpen: false })), [
-      queued,
-    ]);
-    assert.deepEqual(modes(yield* wakeWith({ ownItemAtMs: T0, toolOpen: true })), [queued]);
-    assert.deepEqual(
-      modes(yield* wakeWith({ ownItemAtMs: T0, toolOpen: false, steering: false })),
-      [queued],
-    );
-    assert.deepEqual(modes(yield* wakeWith(undefined)), [queued]);
-    // A steer the turn refuses still reaches the parent.
-    assert.deepEqual(
-      modes(yield* wakeWith({ ownItemAtMs: T0, toolOpen: false, refusesSteer: true })),
-      [steered, queued],
-    );
+    // Replacing older wakes keeps the newest, which the harness lists as queued.
+    yield* h.at(45);
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 2);
+    assert.isFalse(h.commands.some((command) => command.type === "queued-run.cancel"));
+
     // A native subagent cannot receive messages, so its own children wake nobody.
-    const nested = yield* wakeWith(undefined, {
+    const nested = yield* makeHarness(native);
+    nested.setEvaluation({ childRunId: null });
+    nested.setParentThread({
       creationSource: "provider",
       lineage: { relationshipToParent: "subagent" },
     });
-    assert.deepEqual(modes(nested), []);
+    yield* nested.at(15);
+    yield* nested.sweep;
+    assert.equal(nested.wakes().length, 0);
   }),
 );
 

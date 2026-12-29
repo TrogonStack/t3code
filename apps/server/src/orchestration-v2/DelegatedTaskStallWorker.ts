@@ -16,8 +16,6 @@ import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as CommandOutputHub from "./CommandOutputHub.ts";
-import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import * as DelegatedTaskActivity from "./DelegatedTaskActivity.ts";
 import * as DelegatedTaskProcessEvidence from "./DelegatedTaskProcessEvidence.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -115,16 +113,20 @@ export const makeSweep = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const activity = yield* DelegatedTaskActivity.DelegatedTaskActivity;
-  const outputs = yield* CommandOutputHub.CommandOutputHub;
   const due = DueHint.make();
 
-  const cancelQueuedWakes = Effect.fnUntraced(function* (parentThreadId: ThreadId, taskId: string) {
+  const cancelQueuedWakes = Effect.fnUntraced(function* (
+    parentThreadId: ThreadId,
+    taskId: string,
+    keep?: MessageId,
+  ) {
     const { runs } = yield* projections.getThreadRecords(parentThreadId, ["runs"], {
       runStatuses: ["queued"],
     });
     const prefix = stallWakePrefix(taskId);
     for (const run of runs) {
       if (run.status !== "queued" || !run.userMessageId?.startsWith(prefix)) continue;
+      if (run.userMessageId === keep) continue;
       yield* orchestrator.dispatch({
         type: "queued-run.cancel",
         commandId: CommandId.make(`server:delegated-task-stall-cancel:${run.userMessageId}`),
@@ -171,46 +173,6 @@ export const makeSweep = Effect.gen(function* () {
     }),
   );
   yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));
-
-  /**
-   * The parent run to steer a wake into, or undefined to queue it. A parent blocked on its own
-   * subagents never ends its turn, so a queued wake would wait for the very work that is stuck.
-   */
-  const steerTarget = Effect.fnUntraced(function* (
-    parentThreadId: ThreadId,
-    threshold: number,
-    nowMs: number,
-  ) {
-    const { run, providerThread, providerTurn } =
-      yield* projections.getRunningTurnContext(parentThreadId);
-    if (run === undefined || providerTurn === undefined || !providerThread?.providerSessionId) {
-      return undefined;
-    }
-    const { providerSessions, runtimeRequests } = yield* projections.getThreadRecords(
-      parentThreadId,
-      ["providerSessions", "runtimeRequests"],
-      { runtimeRequestStatuses: ["pending"] },
-    );
-    const turns = providerSessions.find(
-      (session) => session.id === providerThread.providerSessionId,
-    )?.capabilities.turns;
-    if (turns?.supportsActiveSteering !== true || runtimeRequests.length > 0) return undefined;
-    const shell = yield* projections.getThreadShell(parentThreadId);
-    if (shell === null || shell.latestRunStopRequested) return undefined;
-    const prompt = (yield* projections.getMessagesById(parentThreadId, [run.userMessageId])).get(
-      run.userMessageId,
-    );
-    if (prompt !== undefined && isNativeMaintenanceCommand(prompt)) return undefined;
-    const own = yield* projections.getRunOwnActivity(parentThreadId, run.id);
-    // Steering would cut short a tool the parent itself is running.
-    if (own.toolOpen && turns.activeSteeringInterruptsTools === true) return undefined;
-    const output = yield* outputs.latestOutput(parentThreadId, 0);
-    const lastOwnMs = Math.max(
-      DateTime.toEpochMillis(own.lastItemAt ?? run.startedAt ?? run.requestedAt),
-      output?.atMs ?? 0,
-    );
-    return nowMs - lastOwnMs >= threshold ? run.id : undefined;
-  });
 
   const recordThread = Effect.fnUntraced(function* (
     thread: OrchestrationV2ThreadShell,
@@ -334,12 +296,12 @@ export const makeSweep = Effect.gen(function* () {
     if (dueAtMs > nowMs) return { acted, dueAtMs };
 
     const label = reportLabel(task.title?.trim() || task.prompt);
-    const commandId = `server:delegated-task-stall:${wakeKey(task, scope, episode)}`;
-    const wake = {
+    const messageId = ids[episode - 1]!;
+    yield* orchestrator.dispatch({
       type: "message.dispatch",
-      commandId: CommandId.make(commandId),
+      commandId: CommandId.make(`server:delegated-task-stall:${wakeKey(task, scope, episode)}`),
       threadId: task.threadId,
-      messageId: ids[episode - 1]!,
+      messageId,
       text: stallWakeText(task, evaluation, nowMs),
       notification: {
         source: {
@@ -354,30 +316,9 @@ export const makeSweep = Effect.gen(function* () {
       dispatchMode: { type: "queue_after_active" },
       createdBy: "agent",
       creationSource: "server",
-    } as const;
-    const targetRunId = yield* steerTarget(task.threadId, threshold, nowMs);
-    if (targetRunId === undefined) {
-      yield* orchestrator.dispatch(wake);
-      return { acted: true, dueAtMs: Infinity };
-    }
-    const steered = yield* orchestrator
-      .dispatch({
-        ...wake,
-        commandId: CommandId.make(`${commandId}:steer`),
-        dispatchMode: { type: "steer_active", targetRunId },
-      })
-      .pipe(
-        Effect.as(true),
-        Effect.catch((cause) =>
-          Effect.logWarning("steering a stall wake failed, queueing it", {
-            taskId: task.id,
-            cause,
-          }).pipe(Effect.as(false)),
-        ),
-      );
-    // The steered wake replaces any earlier one still waiting for the turn to end.
-    if (steered) yield* cancelQueuedWakes(task.threadId, task.id);
-    else yield* orchestrator.dispatch(wake);
+    });
+    // This wake replaces any earlier one still waiting for the parent's turn to end.
+    if (episode > 1) yield* cancelQueuedWakes(task.threadId, task.id, messageId);
     return { acted: true, dueAtMs: Infinity };
   });
 
