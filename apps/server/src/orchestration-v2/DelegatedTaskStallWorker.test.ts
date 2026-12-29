@@ -389,6 +389,7 @@ it.effect("samples regular and runless native threads once without sharing argum
     };
     const commands: Array<OrchestrationV2ServerCommand> = [];
     const observed: string[] = [];
+    const parentReads: string[] = [];
     const services = Layer.mergeAll(
       ServerSettings.layerTest(),
       Layer.mock(CommandOutputHub.CommandOutputHub)({ latestOutput: () => Effect.undefined }),
@@ -407,7 +408,7 @@ it.effect("samples regular and runless native threads once without sharing argum
       }),
       Layer.mock(ProjectionStore.ProjectionStoreV2)({
         listOpenDelegatedTasks: () =>
-          Effect.succeed([{ ...task, origin: "provider_native" as const }]),
+          Effect.succeed([{ ...task, origin: "provider_native" as const, startedAt }]),
         getShellSnapshot: () =>
           Effect.succeed({
             threads: [
@@ -418,7 +419,11 @@ it.effect("samples regular and runless native threads once without sharing argum
             archivedThreads: [],
           } as never),
         // The parent is gone, so this sweep only records.
-        findThread: () => Effect.succeed(null),
+        findThread: (id) =>
+          Effect.sync(() => {
+            parentReads.push(id);
+            return null;
+          }),
         getThreadRecords: (id) =>
           Effect.succeed({ subagents: [], turnItems: id === native.id ? [item] : [] } as never),
       }),
@@ -439,6 +444,7 @@ it.effect("samples regular and runless native threads once without sharing argum
       Effect.provide(DelegatedTaskActivity.layer.pipe(Layer.provideMerge(services))),
     );
     assert.sameMembers(observed, [regular.id, native.id]);
+    assert.deepEqual(parentReads, [parentId]);
     const records = commands.filter((command) => command.type === "thread.activity.record");
     assert.equal(records.length, 2);
     const parent = records.find((record) => record.threadId === parentId)?.workActivity;
