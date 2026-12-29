@@ -159,7 +159,7 @@ function EnvironmentBrokerSandboxes({ environment }: { environment: EnvironmentP
     <>
       <SettingsSection
         id={`broker-sandboxes-${environment.environmentId}`}
-        title={gt`Sandboxes managed by ${{ environment: environment.label }}`}
+        title={environment.label}
         icon={<BoxIcon className="size-4" aria-hidden />}
         headerAction={
           connected && canRead ? (
@@ -207,8 +207,8 @@ function EnvironmentBrokerSandboxes({ environment }: { environment: EnvironmentP
           <>
             {!data.configured ? (
               <SettingsRow
-                title={gt`Sandboxes are not configured on this environment`}
-                description={gt`Configure a sandbox connection on the managing environment to create resources.`}
+                title={gt`Sandboxes are not set up here`}
+                description={gt`Connect this environment to a sandbox service to create them.`}
               />
             ) : null}
             {data.configured && offerings?.length === 0 ? (
@@ -237,16 +237,7 @@ function EnvironmentBrokerSandboxes({ environment }: { environment: EnvironmentP
                 />
               ),
             )}
-            {data.resources.length === 0 ? (
-              <SettingsRow
-                title={gt`No sandboxes yet`}
-                description={
-                  canCreateNow
-                    ? gt`Create a sandbox to run commands in an isolated workspace.`
-                    : gt`Sandbox resources created through this environment appear here.`
-                }
-              />
-            ) : (
+            {data.resources.length > 0 ? (
               data.resources.map((resource) => (
                 <BrokerSandboxRow
                   key={resource.id}
@@ -255,20 +246,16 @@ function EnvironmentBrokerSandboxes({ environment }: { environment: EnvironmentP
                   conversationConfigured={data.conversationConfigured === true}
                 />
               ))
-            )}
-            <p className="px-4 py-3 text-xs text-muted-foreground">
-              {data.conversationConfigured === true ? (
-                <T>
-                  Conversations share this sandbox’s files and lifetime. State is checked on
-                  refresh; the execution host is not reported.
-                </T>
-              ) : (
-                <T>
-                  Creating a sandbox does not start a coding thread. State is checked on refresh;
-                  the execution host is not reported.
-                </T>
-              )}
-            </p>
+            ) : data.configured && offerings?.length !== 0 ? (
+              <SettingsRow
+                title={gt`No sandboxes yet`}
+                description={
+                  canCreateNow
+                    ? gt`Create a sandbox to run commands in an isolated workspace.`
+                    : gt`Sandbox resources created through this environment appear here.`
+                }
+              />
+            ) : null}
           </>
         )}
       </SettingsSection>
@@ -323,14 +310,7 @@ function BrokerSandboxRow({
     <>
       <SettingsRow
         title={resource.name}
-        description={
-          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>{resource.providerName ?? resource.provider}</span>
-            <span>
-              <T>Execution host: Not reported</T>
-            </span>
-          </span>
-        }
+        description={resource.providerName ?? resource.provider}
         status={
           <span className="flex flex-wrap items-center gap-3">
             <Badge variant={displayedState.variant}>

@@ -18,16 +18,23 @@ export interface SandboxProfilePresentation {
   readonly issues: ReadonlyArray<string>;
 }
 
-export interface SandboxServicePresentation {
+export interface SandboxServiceSection {
   readonly name: string;
   readonly description: string;
   readonly statusLabel: string;
   readonly tone: "neutral" | "warning";
-  readonly summary: string;
   readonly issues: ReadonlyArray<string>;
   readonly details: ReadonlyArray<{ readonly label: string; readonly value: string }>;
   readonly profiles: ReadonlyArray<SandboxProfilePresentation>;
-  readonly configurationAvailable: boolean;
+}
+
+export interface SandboxServicePresentation {
+  readonly sandboxes: SandboxServiceSection & {
+    /** Set only when the environment has no sandbox connection and nothing left to manage. */
+    readonly setupHint: string | null;
+  };
+  /** Null when the environment has no workspace pools or reservations. */
+  readonly workspaces: SandboxServiceSection | null;
 }
 
 export function keyedSandboxProfiles(profiles: ReadonlyArray<SandboxProfilePresentation>) {
@@ -185,14 +192,49 @@ export function presentSandboxService(
       : legacyInventory === null
         ? null
         : summarizeInventory(legacyInventory);
-  const brokerStatus = broker?.configurationStatus ?? (broker?.configured ? "ready" : "unknown");
-  const managedStatus = inventory?.configurationStatus ?? "unknown";
-  const statusLabel = (value: typeof brokerStatus | typeof managedStatus) => {
-    switch (value) {
+  const profiles = status?.profiles ?? [];
+  const usedByWorkspaces = ({ profile, transport }: SandboxProfileStatus) =>
+    transport !== "nats" &&
+    profile !== broker?.configuration?.profile &&
+    inventory?.profiles.includes(profile) === true;
+  return {
+    sandboxes: presentSandboxes(
+      broker,
+      profiles.filter((profile) => !usedByWorkspaces(profile)),
+      status ?? null,
+      resolve,
+    ),
+    workspaces: presentWorkspaces(
+      inventory,
+      profiles.filter(usedByWorkspaces),
+      status ?? null,
+      resolve,
+    ),
+  };
+}
+
+function presentSection(
+  {
+    configuration,
+    profiles: profileStatuses,
+    issues,
+    checked,
+    ...section
+  }: Pick<SandboxServiceSection, "name" | "description" | "issues" | "details"> & {
+    readonly configuration: "ready" | "not-configured" | "error" | "unsupported" | "unknown";
+    readonly profiles: ReadonlyArray<SandboxProfileStatus>;
+    readonly checked: boolean;
+  },
+  resolve: M,
+): SandboxServiceSection {
+  const profiles = profileStatuses.map((profile) => presentProfile(profile, resolve));
+  const warning = issues.length > 0 || profiles.some((profile) => profile.tone === "warning");
+  const configurationLabel = () => {
+    switch (configuration) {
       case "ready":
         return resolve(msg("Configured"));
       case "not-configured":
-        return resolve(msg("Not configured"));
+        return resolve(msg("Not set up"));
       case "error":
         return resolve(msg("Configuration issue"));
       case "unsupported":
@@ -201,90 +243,106 @@ export function presentSandboxService(
         return resolve(msg("Status unavailable"));
     }
   };
-  const details = [
-    { label: resolve(msg("Sandbox broker")), value: statusLabel(brokerStatus) },
-    { label: resolve(msg("Managed workspaces")), value: statusLabel(managedStatus) },
-  ];
+  return {
+    ...section,
+    issues,
+    profiles,
+    statusLabel: warning
+      ? resolve(checked ? msg("Needs attention") : msg("Configuration issue"))
+      : profiles.length > 0
+        ? resolve(msg("Checks passed"))
+        : configurationLabel(),
+    tone: warning ? "warning" : "neutral",
+  };
+}
+
+function presentSandboxes(
+  broker: SandboxBrokerSummary | null,
+  profiles: ReadonlyArray<SandboxProfileStatus>,
+  status: SandboxServiceStatus | null,
+  resolve: M,
+): SandboxServicePresentation["sandboxes"] {
+  const configuration = broker?.configurationStatus ?? (broker?.configured ? "ready" : "unknown");
   const issues: string[] = [];
-  if (brokerStatus === "error")
-    issues.push(resolve(msg("The sandbox broker configuration is invalid or unavailable.")));
-  if (managedStatus === "error")
-    issues.push(resolve(msg("The managed workspace configuration is invalid or unavailable.")));
-  for (const issue of status?.issues ?? []) {
-    if (issue === "broker-inventory")
-      issues.push(resolve(msg("The sandbox broker configuration could not be read.")));
-    else if (issue === "workspace-inventory")
-      issues.push(resolve(msg("The managed workspace configuration could not be read.")));
-    else
-      issues.push(
-        resolve(
-          msg(
-            "Some configured profiles were not checked. Reduce the number of profiles to check them all.",
-          ),
+  if (configuration === "error")
+    issues.push(resolve(msg("The sandbox configuration is invalid or unavailable.")));
+  if (status?.issues.includes("broker-inventory"))
+    issues.push(resolve(msg("The sandbox configuration could not be read.")));
+  if (status?.issues.includes("profile-limit"))
+    issues.push(
+      resolve(
+        msg(
+          "Some configured profiles were not checked. Reduce the number of profiles to check them all.",
         ),
-      );
-  }
+      ),
+    );
+  const details: Array<{ label: string; value: string }> = [];
   if (broker !== null && (broker.configured || broker.recordedResourceCount > 0)) {
     details.push(
-      {
-        label: resolve(msg("Recorded broker resources")),
-        value: String(broker.recordedResourceCount),
-      },
+      { label: resolve(msg("Sandboxes")), value: String(broker.recordedResourceCount) },
       {
         label: resolve(msg("Sandbox conversations")),
         value:
           broker.conversationConfigured === undefined
             ? resolve(msg("Not reported"))
-            : statusLabel(broker.conversationConfigured ? "ready" : "not-configured"),
+            : broker.conversationConfigured
+              ? resolve(msg("Configured"))
+              : resolve(msg("Not set up")),
       },
     );
-    if (broker.configuration !== undefined) {
-      const { provider, providerName = provider, profile, transport } = broker.configuration;
-      if (providerName !== undefined)
-        details.push({ label: resolve(msg("Broker provider")), value: providerName });
-      details.push(
-        transport === "nats"
-          ? { label: resolve(msg("Broker connection")), value: "NATS" }
-          : { label: resolve(msg("Broker profile")), value: profile },
-      );
-    }
   }
+  return {
+    ...presentSection(
+      {
+        name: resolve(msg("Sandboxes")),
+        description: resolve(msg("Run commands isolated from the rest of the machine.")),
+        configuration,
+        profiles,
+        issues,
+        details,
+        checked: status !== null,
+      },
+      resolve,
+    ),
+    setupHint:
+      configuration === "not-configured" && broker?.recordedResourceCount === 0
+        ? resolve(msg("Connect this environment to a sandbox service to create them."))
+        : null,
+  };
+}
+
+function presentWorkspaces(
+  inventory: SandboxInventorySummary | null,
+  profiles: ReadonlyArray<SandboxProfileStatus>,
+  status: SandboxServiceStatus | null,
+  resolve: M,
+): SandboxServiceSection | null {
+  const issues: string[] = [];
+  if (inventory?.configurationStatus === "error")
+    issues.push(resolve(msg("The managed workspace configuration is invalid or unavailable.")));
+  if (status?.issues.includes("workspace-inventory"))
+    issues.push(resolve(msg("The managed workspace configuration could not be read.")));
+  if (
+    issues.length === 0 &&
+    (inventory === null || (!inventory.configured && inventory.recordedReservationCount === 0))
+  )
+    return null;
+  const details: Array<{ label: string; value: string }> = [];
   if (inventory !== null) {
-    if (inventory.configured || inventory.recordedReservationCount > 0) {
-      details.push({
-        label: resolve(msg("Recorded workspace reservations")),
-        value: String(inventory.recordedReservationCount),
-      });
-    }
-    if (inventory.recordedHostReservationCount > 0)
-      details.push({
-        label: resolve(msg("Recorded host reservations")),
-        value: String(inventory.recordedHostReservationCount),
-      });
-    if (inventory.recordedVmReservationCount > 0)
-      details.push({
-        label: resolve(msg("Recorded VM reservations")),
-        value: String(inventory.recordedVmReservationCount),
-      });
-    if (inventory.expiredReservationCount > 0)
-      details.push({
-        label: resolve(msg("Expired workspace reservations")),
-        value: String(inventory.expiredReservationCount),
-      });
-    if (managedStatus === "ready" && inventory.configured) {
+    if (inventory.configurationStatus === "ready" && inventory.configured) {
       const host = inventory.executionModes.includes("host");
       const vm = inventory.executionModes.includes("darwin_vm");
       details.push(
         {
-          label: resolve(msg("Configured workspace pools")),
+          label: resolve(msg("Workspace pools")),
           value: String(inventory.configuredPoolCount),
         },
         {
-          label: resolve(msg("Configured workspace slots")),
+          label: resolve(msg("Workspace slots")),
           value: String(inventory.configuredSlotCount),
         },
         {
-          label: resolve(msg("Configured execution")),
+          label: resolve(msg("Runs on")),
           value:
             host && vm
               ? resolve(msg("Host and macOS VM"))
@@ -295,59 +353,27 @@ export function presentSandboxService(
                   : resolve(msg("None configured")),
         },
       );
-      if (inventory.profiles.length > 0)
-        details.push({
-          label: resolve(msg("Workspace profiles")),
-          value: inventory.profiles.join(", "),
-        });
     }
+    details.push({
+      label: resolve(msg("Reserved workspaces")),
+      value: String(inventory.recordedReservationCount),
+    });
+    if (inventory.expiredReservationCount > 0)
+      details.push({
+        label: resolve(msg("Expired reservations")),
+        value: String(inventory.expiredReservationCount),
+      });
   }
-  const profiles = status?.profiles.map((profile) => presentProfile(profile, resolve)) ?? [];
-  const configured = brokerStatus === "ready" || managedStatus === "ready";
-  const unconfigured =
-    brokerStatus === "not-configured" &&
-    (managedStatus === "not-configured" || managedStatus === "unsupported");
-  const warning = issues.length > 0 || profiles.some((profile) => profile.tone === "warning");
-  const hostOnly =
-    inventory?.configured === true &&
-    inventory.executionModes.length === 1 &&
-    inventory.executionModes[0] === "host" &&
-    brokerStatus === "not-configured" &&
-    profiles.length === 0;
-  return {
-    name: resolve(msg("Sandboxing")),
-    description: resolve(msg("Sandbox broker resources and managed workspace configuration.")),
-    statusLabel: warning
-      ? resolve(status != null ? msg("Needs attention") : msg("Configuration issue"))
-      : profiles.length > 0
-        ? resolve(msg("Checks passed"))
-        : configured
-          ? resolve(msg("Configured"))
-          : unconfigured
-            ? resolve(msg("Not configured"))
-            : resolve(msg("Status unavailable")),
-    tone: warning ? "warning" : "neutral",
-    summary:
-      status == null
-        ? resolve(
-            msg(
-              "Worker health is not reported. Counts reflect configured pools and recorded or last observed resources.",
-            ),
-          )
-        : hostOnly
-          ? resolve(
-              msg(
-                "Host-only workspaces run on this server and do not require a remote gateway check. Counts reflect configured pools and recorded resources.",
-              ),
-            )
-          : resolve(
-              msg(
-                "Gateway and worker heartbeats reflect the shown check times. A heartbeat does not guarantee a sandbox can start. Counts reflect configured pools and recorded resources.",
-              ),
-            ),
-    issues,
-    details,
-    profiles,
-    configurationAvailable: broker?.configurationStatus !== undefined || inventory !== null,
-  };
+  return presentSection(
+    {
+      name: resolve(msg("Thread workspaces")),
+      description: resolve(msg("Give each thread its own copy of a project from a pool.")),
+      configuration: inventory?.configurationStatus ?? "unknown",
+      profiles,
+      issues,
+      details,
+      checked: status !== null,
+    },
+    resolve,
+  );
 }
