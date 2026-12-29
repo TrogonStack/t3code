@@ -1174,7 +1174,7 @@ mod tests {
     #[gpui::test]
     fn scheduled_edit_preserves_selection_time_and_connection(cx: &mut gpui::TestAppContext) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(320.), px(1600.)));
             let mut app = App::new(commands, window, cx);
             for owner in [1, 2] {

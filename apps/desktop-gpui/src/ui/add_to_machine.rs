@@ -1428,7 +1428,7 @@ mod tests {
     fn draw(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
     }
@@ -1438,7 +1438,8 @@ mod tests {
         let _english = crate::localization::test_locale("en");
         let (actions, _calls) = async_channel::unbounded();
         cx.update(gpui_component::init);
-        let (dialog, cx) = cx.add_window_view(|window, cx| AddToMachine::new(actions, window, cx));
+        let (dialog, ref mut cx) =
+            cx.add_window_view(|window, cx| AddToMachine::new(actions, window, cx));
         cx.update(|window, cx| dialog.update(cx, |this, cx| this.open(request(), window, cx)));
         draw(cx);
         assert!(

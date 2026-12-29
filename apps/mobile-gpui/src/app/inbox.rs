@@ -22,7 +22,7 @@ mod tests {
     #[gpui::test]
     fn folder_preview_and_launch_use_the_writable_checkout(cx: &mut gpui::TestAppContext) {
         let (commands, _calls) = async_channel::unbounded();
-        let (view,cx)=cx.add_window_view(|window,cx|{
+        let (view,ref mut cx)=cx.add_window_view(|window,cx|{
             window.resize(gpui::size(px(390.),px(960.)));
             let mut app=App::new(commands,window,cx);
             app.settings.prefs.boring_sidebar=true;
@@ -99,7 +99,7 @@ mod tests {
             "title":"Quiescent","settledAt":at,"settledOverride":"settled"})
         }));
         shell.apply(&json!({"kind":"snapshot","snapshot":{"projects":[{"id":"p","title":"Test Project"}],"threads":threads}}));
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(commands, window, cx);
             app.environments

@@ -1311,7 +1311,7 @@ mod tests {
             json!([device("thumb-1", "WXYZ-5678", "Laptop")]),
         );
         let (panel, _calls) = make_panel(cx, environment("primary", access_permission()), snapshot);
-        let (_host, cx) = cx.add_window_view(|_, _| Host {
+        let (_host, ref mut cx) = cx.add_window_view(|_, _| Host {
             panel: panel.clone(),
         });
         draw(cx);
@@ -1347,7 +1347,7 @@ mod tests {
 
         let empty = make_snapshot(json!([]), json!([]));
         let (panel, _calls) = make_panel(cx, environment("primary", access_permission()), empty);
-        let (_host, cx) = cx.add_window_view(|_, _| Host {
+        let (_host, ref mut cx) = cx.add_window_view(|_, _| Host {
             panel: panel.clone(),
         });
         draw(cx);
@@ -1366,7 +1366,7 @@ mod tests {
             }))
             .expect("legacy snapshot");
         let (panel, calls) = make_panel(cx, environment("primary", access_permission()), legacy);
-        let (_host, cx) = cx.add_window_view(|_, _| Host {
+        let (_host, ref mut cx) = cx.add_window_view(|_, _| Host {
             panel: panel.clone(),
         });
         draw(cx);
@@ -1406,7 +1406,7 @@ mod tests {
             });
         });
 
-        let (_host, cx) = cx.add_window_view(|_, _| Host {
+        let (_host, ref mut cx) = cx.add_window_view(|_, _| Host {
             panel: panel.clone(),
         });
         click(cx, "settings-access-connect-approve-link-1");
@@ -1490,7 +1490,7 @@ mod tests {
                 );
             });
         });
-        let (_host, cx) = cx.add_window_view(|_, _| Host {
+        let (_host, ref mut cx) = cx.add_window_view(|_, _| Host {
             panel: panel.clone(),
         });
         click(cx, "settings-access-connect-revoke-thumb-1");
@@ -1564,7 +1564,7 @@ mod tests {
                 );
             });
         });
-        let (_host, cx) = cx.add_window_view(|_, _| Host {
+        let (_host, ref mut cx) = cx.add_window_view(|_, _| Host {
             panel: panel.clone(),
         });
         click(cx, "settings-access-connect-revoke-thumb-1");
@@ -1627,7 +1627,7 @@ mod tests {
                 );
             });
         });
-        let (_host, cx) = cx.add_window_view(|_, _| Host {
+        let (_host, ref mut cx) = cx.add_window_view(|_, _| Host {
             panel: panel.clone(),
         });
         click(cx, "settings-access-connect-revoke-thumb-1");
@@ -1658,7 +1658,7 @@ mod tests {
                 );
             });
         });
-        let (_host, cx) = cx.add_window_view(|_, _| Host {
+        let (_host, ref mut cx) = cx.add_window_view(|_, _| Host {
             panel: panel.clone(),
         });
         click(cx, "settings-access-connect-revoke-thumb-1");
@@ -1682,7 +1682,7 @@ mod tests {
         );
         let (panel, calls) = make_panel(cx, environment("primary", read_only), snapshot);
         assert!(calls.try_recv().is_err());
-        let (_host, cx) = cx.add_window_view(|_, _| Host {
+        let (_host, ref mut cx) = cx.add_window_view(|_, _| Host {
             panel: panel.clone(),
         });
         draw(cx);

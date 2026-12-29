@@ -650,7 +650,10 @@ impl App {
         {
             return;
         }
-        let delta = event.delta.pixel_delta(px(20.)).y;
+        let delta = event
+            .delta
+            .pixel_delta(px(20.), self.usage.scroll.viewport_bounds().size)
+            .y;
         let available = !self.usage.refreshing()
             && self.usage_environments().any(|env| {
                 env.status == Status::Connected
@@ -718,7 +721,7 @@ mod tests {
     #[gpui::test]
     fn usage_quota_and_dashboard_cards_follow_selected_servers(cx: &mut gpui::TestAppContext) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(320.), px(720.)));
             let mut app = App::new(commands, window, cx);
             for id in [1, 2] {
@@ -785,7 +788,7 @@ mod tests {
             link.size.height >= px(38.) && link.bottom() < cx.debug_bounds("usage").unwrap().top()
         );
         tap(cx, "usage-manage");
-        assert_eq!(cx.opened_url().as_deref(), Some(dashboard));
+        assert_eq!(cx.platform().opened_url().as_deref(), Some(dashboard));
         tap(cx, "usage-server");
         tap(cx, "usage-server-2");
         view.update(cx, |app, _| {
@@ -813,7 +816,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(375.), px(812.)));
             let mut app = App::new(commands, window, cx);
             app.environments

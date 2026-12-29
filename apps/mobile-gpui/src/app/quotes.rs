@@ -397,7 +397,10 @@ impl App {
                 )
                 .on_click(cx.listener(move |_, _, _, cx| {
                     crate::phone::selection_tick();
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        gpui::ClipboardItem::new_string(copied.clone()),
+                    );
                 })),
             );
         if let (Some(_), Some(href)) = (&quoted.editor, quoted.href.clone()) {

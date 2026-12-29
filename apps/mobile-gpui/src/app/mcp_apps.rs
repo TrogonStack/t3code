@@ -993,7 +993,7 @@ mod tests {
     #[gpui::test]
     fn an_app_reaches_outside_only_after_the_user_agreed(cx: &mut gpui::TestAppContext) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(commands, window, cx);
             let mut env = Environment::new(1, "https://example.test".into());
@@ -1048,7 +1048,7 @@ mod tests {
             id
         });
         cx.run_until_parked();
-        cx.simulate_prompt_answer("Cancel");
+        cx.platform().simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         view.update(cx, |app, cx| {
             assert_eq!(told(app, id)[0]["error"]["message"], host::DECLINED);
@@ -1067,7 +1067,7 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(calls.is_empty());
-        cx.simulate_prompt_answer("Allow");
+        cx.platform().simulate_prompt_answer("Allow");
         cx.run_until_parked();
         let call = next(&calls, Method::AppCallTool);
         assert_eq!(call.payload["arguments"], json!({}));

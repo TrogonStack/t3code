@@ -865,18 +865,18 @@ mod tests {
         draw(cx);
     }
 
-    fn open<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open(
+        cx: &mut gpui::TestAppContext,
         mode: McpServerFormMode,
         names: &[&str],
     ) -> (
         Entity<McpServerDialog>,
         Rc<RefCell<Vec<Seen>>>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let names: HashSet<String> = names.iter().map(|name| (*name).to_owned()).collect();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let dialog = cx.new(|cx| McpServerDialog::new(mode, names.clone(), window, cx));
             Host { dialog }
         });
@@ -892,20 +892,20 @@ mod tests {
             })
             .detach();
         });
-        draw(cx);
+        draw(&mut cx);
         (dialog, seen, cx)
     }
 
     #[gpui::test]
     fn cancel_is_an_event_for_the_parent(cx: &mut gpui::TestAppContext) {
-        let (_dialog, seen, cx) = open(cx, McpServerFormMode::Add, &[]);
+        let (_dialog, seen, ref mut cx) = open(cx, McpServerFormMode::Add, &[]);
         click(cx, "mcp-server-cancel");
         assert!(matches!(seen.borrow().as_slice(), [Seen::Cancel]));
     }
 
     #[gpui::test]
     fn add_url_server_emits_a_typed_save_with_headers(cx: &mut gpui::TestAppContext) {
-        let (dialog, seen, cx) = open(cx, McpServerFormMode::Add, &[]);
+        let (dialog, seen, ref mut cx) = open(cx, McpServerFormMode::Add, &[]);
         click(cx, "mcp-server-kind-url");
         let name = cx.update(|_, cx| dialog.read(cx).inputs.name.clone());
         set_text(cx, &name, "tracker");
@@ -971,7 +971,7 @@ mod tests {
                 }),
             },
         };
-        let (_dialog, seen, cx) = open(
+        let (_dialog, seen, ref mut cx) = open(
             cx,
             McpServerFormMode::Edit {
                 name: "gmail".to_owned(),
@@ -1012,7 +1012,7 @@ mod tests {
             icon: None,
         };
         let mode = McpServerFormMode::import("linear", &server).expect("supported import");
-        let (_dialog, seen, cx) = open(cx, mode, &[]);
+        let (_dialog, seen, ref mut cx) = open(cx, mode, &[]);
         assert!(cx.debug_bounds("mcp-server-dropped").is_some());
         click(cx, "mcp-server-save");
 

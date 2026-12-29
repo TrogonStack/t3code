@@ -96,9 +96,10 @@ impl App {
             if workspace {
                 link("copy-limit-request", "Copy request for admin", true).on_click(cx.listener(
                     |app, _, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                            WORKSPACE_REQUEST.into(),
-                        ));
+                        cx.write_clipboard(
+                            gpui::ClipboardKind::Standard,
+                            gpui::ClipboardItem::new_string(WORKSPACE_REQUEST.into()),
+                        );
                         app.panels.limit = Note {
                             error: None,
                             copied: true,

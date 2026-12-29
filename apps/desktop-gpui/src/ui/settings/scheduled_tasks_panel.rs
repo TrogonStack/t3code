@@ -1653,23 +1653,23 @@ mod tests {
         ))
     }
 
-    fn panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn panel(
+        cx: &mut gpui::TestAppContext,
         permissions: &[&str],
     ) -> (
         Entity<ScheduledTasksPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
             Host(cx.new(|cx| ScheduledTasksPanel::new(actions.clone(), scope, window, cx)))
         });
         let panel = cx.update(|_, cx| host.read(cx).0.clone());
         let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
-        scope.update(cx, |scope, cx| {
+        scope.update(&mut cx, |scope, cx| {
             scope.set_data(
                 ScopeData {
                     ready: true,
@@ -1679,7 +1679,7 @@ mod tests {
                 cx,
             );
         });
-        panel.update(cx, |panel, cx| panel.set_wide(true, cx));
+        panel.update(&mut cx, |panel, cx| panel.set_wide(true, cx));
         (panel, calls, cx)
     }
 
@@ -1730,7 +1730,8 @@ mod tests {
 
     #[gpui::test]
     fn rows_link_only_bound_non_new_threads(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(cx, &["orchestration:read", "orchestration:operate"]);
+        let (panel, calls, ref mut cx) =
+            panel(cx, &["orchestration:read", "orchestration:operate"]);
         load_tasks(&panel, &calls, cx);
         let titles = Arc::new(HashMap::from([(
             "thread-7".to_owned(),
@@ -1756,7 +1757,8 @@ mod tests {
 
     #[gpui::test]
     fn a_linked_tasks_bound_thread_link_opens_on_its_environment(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(cx, &["orchestration:read", "orchestration:operate"]);
+        let (panel, calls, ref mut cx) =
+            panel(cx, &["orchestration:read", "orchestration:operate"]);
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-task-panel", Some(linked_actions));
         test_support::draw(cx);
@@ -1810,7 +1812,8 @@ mod tests {
 
     #[gpui::test]
     fn deliveries_list_detail_back_refresh_and_done(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(cx, &["orchestration:read", "orchestration:operate"]);
+        let (panel, calls, ref mut cx) =
+            panel(cx, &["orchestration:read", "orchestration:operate"]);
         load_tasks(&panel, &calls, cx);
         let list_token = open_deliveries(&panel, &calls, cx);
         cx.update(|_, cx| {
@@ -1876,7 +1879,8 @@ mod tests {
 
     #[gpui::test]
     fn stale_list_and_detail_replies_are_ignored(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(cx, &["orchestration:read", "orchestration:operate"]);
+        let (panel, calls, ref mut cx) =
+            panel(cx, &["orchestration:read", "orchestration:operate"]);
         load_tasks(&panel, &calls, cx);
         let first = open_deliveries(&panel, &calls, cx);
         let second = cx.update(|_, cx| {
@@ -1943,7 +1947,7 @@ mod tests {
 
     #[gpui::test]
     fn deliveries_require_operate_scope(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(cx, &["orchestration:read"]);
+        let (panel, calls, ref mut cx) = panel(cx, &["orchestration:read"]);
         load_tasks(&panel, &calls, cx);
         test_support::click(cx, "scheduled-task-more-1");
         assert!(cx.debug_bounds("scheduled-task-deliveries-1").is_none());
@@ -1971,7 +1975,7 @@ mod tests {
 
     #[gpui::test]
     fn editor_delivery_mode_reads_primary_link_and_opens_access(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             &["orchestration:read", "orchestration:operate", "relay:read"],
         );
@@ -2013,7 +2017,8 @@ mod tests {
 
     #[gpui::test]
     fn delivery_mode_needs_relay_read(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(cx, &["orchestration:read", "orchestration:operate"]);
+        let (panel, calls, ref mut cx) =
+            panel(cx, &["orchestration:read", "orchestration:operate"]);
         load_tasks(&panel, &calls, cx);
         cx.update(|window, cx| {
             panel.update(cx, |panel, cx| {

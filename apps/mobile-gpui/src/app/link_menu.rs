@@ -352,7 +352,10 @@ impl App {
         };
         let copy = |text: Option<String>, cx: &mut Context<Self>| {
             if let Some(text) = text {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    gpui::ClipboardItem::new_string(text),
+                );
             }
         };
         match (id, target) {

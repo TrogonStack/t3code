@@ -396,7 +396,10 @@ impl SourceControlPanel {
         let url = prompt.url.to_string();
         *copied = true;
         #[cfg(not(test))]
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string(code),
+        );
         #[cfg(test)]
         self.github_app.effects.push(Effect::Copy(code));
         if open {

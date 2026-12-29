@@ -891,7 +891,7 @@ mod tests {
     #[gpui::test]
     fn home_rows_open_commit_and_return(cx: &mut gpui::TestAppContext) {
         let (tx, rx) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| home(tx, window, cx));
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| home(tx, window, cx));
         draw(cx);
         while rx.try_recv().is_ok() {}
 
@@ -943,7 +943,7 @@ mod tests {
     #[gpui::test]
     fn touches_that_stop_momentum_still_tap_and_swipe(cx: &mut gpui::TestAppContext) {
         let (tx, rx) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| home(tx, window, cx));
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| home(tx, window, cx));
         draw(cx);
         while rx.try_recv().is_ok() {}
         let a = cx.debug_bounds("thread-1-a").unwrap().center();
@@ -1010,7 +1010,7 @@ mod tests {
     #[gpui::test]
     fn a_drag_survives_the_list_reordering(cx: &mut gpui::TestAppContext) {
         let (tx, rx) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| home(tx, window, cx));
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| home(tx, window, cx));
         draw(cx);
         while rx.try_recv().is_ok() {}
         let a = cx.debug_bounds("thread-1-a").unwrap().center();
@@ -1038,7 +1038,7 @@ mod tests {
     #[gpui::test]
     fn archive_rows_restore_on_a_full_swipe_and_confirm_deletion(cx: &mut gpui::TestAppContext) {
         let (tx, rx) = async_channel::unbounded();
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (_, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(size(px(390.), px(800.)));
             let mut app = App::new(tx, window, cx);
             let mut env = Environment::new(1, "https://one.test".into());

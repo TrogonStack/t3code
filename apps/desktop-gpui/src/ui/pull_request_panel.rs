@@ -853,7 +853,7 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
     }
@@ -936,7 +936,7 @@ mod tests {
     fn generated_files_start_collapsed_and_expand_on_click(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|_, _| PullRequestPanel::new(actions));
+        let (panel, ref mut cx) = cx.add_window_view(|_, _| PullRequestPanel::new(actions));
         let reference = reference(1);
         let scope = reference.key();
         show(&panel, cx, reference);
@@ -1047,7 +1047,7 @@ mod tests {
     fn diff_errors_keep_retry_and_open_on_host_available(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|_, _| PullRequestPanel::new(actions));
+        let (panel, ref mut cx) = cx.add_window_view(|_, _| PullRequestPanel::new(actions));
         show(&panel, cx, reference(1));
         let (detail_token, _) = take_call(&calls, Call::PullRequestsDetail);
         let (diff_token, _) = take_call(&calls, Call::PullRequestsDiff);

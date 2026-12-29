@@ -592,7 +592,9 @@ pub fn settings_text(source: &str) -> String {
         "Review" => "941b1f45b9de79b4",
         "Revoke" => "c3634a39f8c033a6",
         "Rotate" => "6402ef271989506f",
+        "Scheduled tasks" => "c1d65ff684515b18",
         "Secret" => "5528dc2da8d80128",
+        "Secrets" => "cb42df13dee0dc91",
         "Select all" => "9dd213c5175c8eca",
         "Select none" => "7a06c344a44a1337",
         "Setup" => "35ec87449559ba42",
@@ -1036,12 +1038,12 @@ mod tests {
     fn plural_and_select_follow_a_mounted_locale(cx: &mut gpui::TestAppContext) {
         let _english = test_locale("en");
         cx.update(gpui_component::init);
-        let (probe, cx) = cx.add_window_view(|_, _| CatalogProbe);
+        let (probe, ref mut cx) = cx.add_window_view(|_, _| CatalogProbe);
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.activate_window();
                 window.draw(cx).clear(cx);
-                window.simulate_next_frame(cx);
+                window.run_next_frame_callbacks(cx);
             });
             cx.run_until_parked();
         };

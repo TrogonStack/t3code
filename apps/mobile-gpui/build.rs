@@ -321,14 +321,15 @@ fn settings_labels() {
                 .then_some((*id, choices, text, slots))
         })
         .collect();
-    let mut source = String::from(
-        "fn translation(lang:&str,label:&str)->Option<&'static str>{match(lang,label){\n",
-    );
+    // Check exhaustiveness per language so rustc never compares all 21,000 labels at once.
+    let mut source =
+        String::from("fn translation(lang:&str,label:&str)->Option<&'static str>{match lang {\n");
     let native: BTreeMap<String, BTreeMap<String, String>> =
         serde_json::from_str(include_str!("resources/draft-labels.json")).unwrap();
     for lang in [
         "es", "zh", "pt-BR", "fr", "de", "ja", "ko", "pl", "ru", "sv",
     ] {
+        source.push_str(&format!("{lang:?}=>match label {{\n"));
         let target = read(lang);
         let mut seen = std::collections::HashSet::new();
         for (id, choices, s, slots) in &used {
@@ -338,15 +339,16 @@ fn settings_labels() {
                 && !t.is_empty()
                 && seen.insert(s)
             {
-                source.push_str(&format!("({lang:?},{s:?})=>Some({t:?}),\n"));
+                source.push_str(&format!("{s:?}=>Some({t:?}),\n"));
             }
         }
         for (label, translations) in &native {
             if !seen.contains(label) {
                 let text = &translations[lang];
-                source.push_str(&format!("({lang:?},{label:?})=>Some({text:?}),\n"));
+                source.push_str(&format!("{label:?}=>Some({text:?}),\n"));
             }
         }
+        source.push_str("_=>None},\n");
     }
     source.push_str("_=>None}}\n");
     source.push_str(

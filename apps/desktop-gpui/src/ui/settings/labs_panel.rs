@@ -1418,7 +1418,7 @@ mod tests {
 
     #[gpui::test]
     fn the_popout_switch_emits_its_device_change(cx: &mut gpui::TestAppContext) {
-        let (panel, _calls, cx) = open_panel(
+        let (panel, _calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment("primary", "Primary", read_write())]),
             ScopeSearch {
@@ -1484,19 +1484,19 @@ mod tests {
         }
     }
 
-    fn open_panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_panel(
+        cx: &mut gpui::TestAppContext,
         data: ScopeData,
         search: ScopeSearch,
         configs: Vec<(&str, ServerFlags)>,
     ) -> (
         Entity<LabsPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(data, cx);
@@ -1565,7 +1565,7 @@ mod tests {
     #[gpui::test]
     fn mcp_gateway_writes_the_primary_and_rolls_back_a_failed_write(cx: &mut gpui::TestAppContext) {
         let permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment("primary", "Primary", permission)]),
             ScopeSearch::default().select_environment("primary"),
@@ -1610,7 +1610,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
-        let (_panel, _calls, cx) = open_panel(
+        let (_panel, _calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment("primary", "Primary", permission.clone())]),
             ScopeSearch::default().select_environment("primary"),
@@ -1625,7 +1625,7 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("settings-thread-groups-row").is_none());
 
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![
                 environment("primary", "Primary", permission.clone()),
@@ -1693,7 +1693,7 @@ mod tests {
     #[gpui::test]
     fn thread_groups_skips_a_linked_machine_without_the_capability(cx: &mut gpui::TestAppContext) {
         let permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![
                 environment("primary", "Primary", permission.clone()),
@@ -1733,7 +1733,7 @@ mod tests {
 
     #[gpui::test]
     fn mcp_gateway_reads_and_writes_a_linked_environment(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![
                 environment(
@@ -1838,7 +1838,7 @@ mod tests {
         let mut managed = ServerFlags::default();
         managed.locked.insert(ServerKey::McpGateway);
         managed.managed_organization = Some("Example".to_owned());
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment("primary", "Primary", permission)]),
             ScopeSearch::default().select_environment("primary"),
@@ -1849,7 +1849,7 @@ mod tests {
         toggle(cx, &panel, ServerKey::McpGateway);
         assert!(drain_calls(&calls).is_empty());
 
-        let (panel, _calls, cx) = open_panel(
+        let (panel, _calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment(
                 "primary",
@@ -1919,7 +1919,7 @@ mod tests {
     #[gpui::test]
     fn skipped_runs_commits_on_enter_and_blur_and_escape_cancels(cx: &mut gpui::TestAppContext) {
         let permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment("primary", "Primary", permission)]),
             ScopeSearch::default().select_environment("primary"),
@@ -1976,7 +1976,7 @@ mod tests {
     #[gpui::test]
     fn skipped_runs_draft_stays_with_its_original_scope(cx: &mut gpui::TestAppContext) {
         let permission = read_write();
-        let (panel, primary, cx) = open_panel(
+        let (panel, primary, ref mut cx) = open_panel(
             cx,
             data(vec![
                 environment("primary", "Primary", permission.clone()),
@@ -2033,7 +2033,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let permission = read_write();
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![
                 environment("primary", "Primary", permission.clone()),
@@ -2125,7 +2125,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let permission = read_write();
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![
                 environment("primary", "Primary", permission.clone()),
@@ -2224,7 +2224,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let permission = read_write();
-        let (panel, _calls, cx) = open_panel(
+        let (panel, _calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment("primary", "Primary", permission.clone())]),
             ScopeSearch::default(),
@@ -2240,7 +2240,7 @@ mod tests {
         assert!(!cx.update(|_, cx| panel.read(cx).agent_feedback_available(cx)));
         assert!(cx.debug_bounds("settings-agent-feedback").is_none());
 
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![
                 environment("primary", "Primary", permission.clone()),
@@ -2332,7 +2332,7 @@ mod tests {
         };
         managed.locked.insert(ServerKey::AgentFeedback);
         managed.managed_organization = Some("Example".to_owned());
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment(
                 "primary",
@@ -2356,7 +2356,7 @@ mod tests {
 
     #[gpui::test]
     fn new_rows_gate_on_permission_and_managed_policy(cx: &mut gpui::TestAppContext) {
-        let (panel, _calls, cx) = open_panel(
+        let (panel, _calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment(
                 "primary",
@@ -2388,7 +2388,7 @@ mod tests {
             managed.locked.insert(key);
         }
         managed.managed_organization = Some("Example".to_owned());
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment("primary", "Primary", read_write())]),
             ScopeSearch::default().select_environment("primary"),
@@ -2419,7 +2419,7 @@ mod tests {
     #[gpui::test]
     fn labs_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
         let _english = crate::localization::test_locale("en");
-        let (panel, _calls, cx) = open_panel(
+        let (panel, _calls, ref mut cx) = open_panel(
             cx,
             data(vec![environment("primary", "Primary", read_write())]),
             ScopeSearch::default(),

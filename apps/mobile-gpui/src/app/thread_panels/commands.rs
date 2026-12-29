@@ -343,7 +343,10 @@ impl App {
                 Some(
                     pill(&name, self.local("Copy ID"), Tone::Text, true, p).on_click(cx.listener(
                         move |_, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(sent.clone()));
+                            cx.write_clipboard(
+                                gpui::ClipboardKind::Standard,
+                                gpui::ClipboardItem::new_string(sent.clone()),
+                            );
                             crate::phone::selection_tick();
                         },
                     )),

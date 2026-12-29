@@ -1676,9 +1676,9 @@ mod tests {
 
     fn open(
         cx: &mut gpui::TestAppContext,
-    ) -> (Entity<AppearanceTypography>, &mut gpui::VisualTestContext) {
+    ) -> (Entity<AppearanceTypography>, gpui::VisualTestContext) {
         cx.update(gpui_component::init);
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let panel = cx.new(|cx| AppearanceTypography::new(window, cx));
             Host { panel }
         });
@@ -1727,14 +1727,14 @@ mod tests {
         cx.simulate_keystrokes("cmd-a backspace");
         cx.simulate_input(text);
         cx.simulate_keystrokes("enter");
-        cx.background_executor.advance_clock(COMMIT_DELAY);
+        cx.advance_clock(COMMIT_DELAY);
         cx.run_until_parked();
         super::super::test_support::draw(cx);
     }
 
     #[gpui::test]
     fn font_fields_keep_preexisting_families_and_commit_custom_text(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = open(cx);
+        let (panel, ref mut cx) = open(cx);
         cx.update(|_, cx| {
             panel.update(cx, |panel, _| {
                 panel.installed = vec!["Arial".to_owned(), "Menlo".to_owned()];
@@ -1783,7 +1783,7 @@ mod tests {
         assert_eq!(saved(&panel, cx, Slot::Code), "Preview Code, monospace");
 
         cx.simulate_input(" ");
-        cx.background_executor.advance_clock(COMMIT_DELAY);
+        cx.advance_clock(COMMIT_DELAY);
         cx.run_until_parked();
         super::super::test_support::draw(cx);
         assert_eq!(saved(&panel, cx, Slot::Interface), "monospace");
@@ -1871,7 +1871,7 @@ mod tests {
     fn monospace_generic_renders_on_prompt_and_terminal_not_the_later_face(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, cx) = open(cx);
+        let (panel, ref mut cx) = open(cx);
         cx.update(|_, cx| {
             panel.update(cx, |panel, _| {
                 panel.installed = vec!["Arial".to_owned(), "Menlo".to_owned()];
@@ -1955,7 +1955,7 @@ mod tests {
 
     #[gpui::test]
     fn installed_font_size_and_reset_still_follow_the_picker(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = open(cx);
+        let (panel, ref mut cx) = open(cx);
         super::super::test_support::draw(cx);
         let installed = cx.update(|_, cx| {
             panel

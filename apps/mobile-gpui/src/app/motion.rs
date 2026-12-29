@@ -357,7 +357,7 @@ impl App {
             .left(px(tab_offset * 18.))
             .opacity(1. - 0.55 * tab_offset.abs());
         let body = match screen {
-            Screen::Connect => content.child(self.connect_screen(cx)),
+            Screen::Connect => content.child(self.connect_screen(window, cx)),
             Screen::List => self.list_screen(content, cx),
             Screen::Settings => content.child(self.settings_screen(None, cx)),
             Screen::SettingsPage(page) => content.child(self.settings_screen(Some(*page), cx)),

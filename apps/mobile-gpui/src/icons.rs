@@ -155,7 +155,7 @@ fn native_symbol(name: &'static str, size: f32, bold: bool, color: u32) -> Optio
         // UIKit passes a borrowed PNG to the callback before t3_system_symbol returns.
         let result = unsafe { &mut *context.cast::<Option<Arc<Image>>>() };
         let data = unsafe { std::slice::from_raw_parts(bytes, len) };
-        *result = Some(Arc::new(Image::from_bytes(ImageFormat::Png, data.to_vec())));
+        *result = Some(Arc::new(Image::from_bytes(ImageFormat::PNG, data.to_vec())));
     }
     type SymbolKey = (&'static str, u32, bool, u32);
     thread_local! {
@@ -513,30 +513,30 @@ pub fn provider_sized(driver: &str, light: bool, size: f32) -> Div {
     }
     let icon = div().size(px(size)).flex_none();
     let image = match driver {
-        "claudeAgent" if light => mark!("claudeAgent-light.svg", Svg),
-        "claudeAgent" => mark!("claudeAgent-dark.svg", Svg),
-        "acpRegistry" if light => mark!("acpRegistry-light.svg", Svg),
-        "acpRegistry" => mark!("acpRegistry-dark.svg", Svg),
-        "antigravity" => mark!("antigravity.png", Png),
-        "grok" if light => mark!("grok-light.svg", Svg),
-        "grok" => mark!("grok-dark.svg", Svg),
-        "cursor" if light => mark!("cursor-light.svg", Svg),
-        "cursor" => mark!("cursor-dark.svg", Svg),
-        "opencode" if light => mark!("opencode-light.svg", Svg),
-        "opencode" => mark!("opencode-dark.svg", Svg),
-        "openrouter" if light => mark!("openrouter-light.svg", Svg),
-        "openrouter" => mark!("openrouter-dark.svg", Svg),
-        "kiro" if light => mark!("kiro-light.svg", Svg),
-        "kiro" => mark!("kiro-dark.svg", Svg),
-        "pi" if light => mark!("pi-light.svg", Svg),
-        "pi" => mark!("pi-dark.svg", Svg),
-        "muse" if light => mark!("muse-light.svg", Svg),
-        "muse" => mark!("muse-dark.svg", Svg),
-        "fx" if light => mark!("fx-light.svg", Svg),
-        "fx" => mark!("fx-dark.svg", Svg),
+        "claudeAgent" if light => mark!("claudeAgent-light.svg", SVG),
+        "claudeAgent" => mark!("claudeAgent-dark.svg", SVG),
+        "acpRegistry" if light => mark!("acpRegistry-light.svg", SVG),
+        "acpRegistry" => mark!("acpRegistry-dark.svg", SVG),
+        "antigravity" => mark!("antigravity.png", PNG),
+        "grok" if light => mark!("grok-light.svg", SVG),
+        "grok" => mark!("grok-dark.svg", SVG),
+        "cursor" if light => mark!("cursor-light.svg", SVG),
+        "cursor" => mark!("cursor-dark.svg", SVG),
+        "opencode" if light => mark!("opencode-light.svg", SVG),
+        "opencode" => mark!("opencode-dark.svg", SVG),
+        "openrouter" if light => mark!("openrouter-light.svg", SVG),
+        "openrouter" => mark!("openrouter-dark.svg", SVG),
+        "kiro" if light => mark!("kiro-light.svg", SVG),
+        "kiro" => mark!("kiro-dark.svg", SVG),
+        "pi" if light => mark!("pi-light.svg", SVG),
+        "pi" => mark!("pi-dark.svg", SVG),
+        "muse" if light => mark!("muse-light.svg", SVG),
+        "muse" => mark!("muse-dark.svg", SVG),
+        "fx" if light => mark!("fx-light.svg", SVG),
+        "fx" => mark!("fx-dark.svg", SVG),
         // The original app falls back to OpenAI's mark for a driver it has no logo for.
-        _ if light => mark!("codex-light.svg", Svg),
-        _ => mark!("codex-dark.svg", Svg),
+        _ if light => mark!("codex-light.svg", SVG),
+        _ => mark!("codex-dark.svg", SVG),
     };
     icon.child(img(image).size_full())
 }

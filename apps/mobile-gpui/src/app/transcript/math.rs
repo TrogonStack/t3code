@@ -50,7 +50,7 @@ fn render(tex: &str, display: bool, size: f32, ink: u32) -> Option<Picture> {
     )
     .ok()?;
     Some(Picture {
-        image: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)),
+        image: Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::PNG, png)),
         width,
         height,
     })

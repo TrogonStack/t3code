@@ -144,7 +144,9 @@ impl TerminalView {
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.platform && keystroke.key == "v" {
-            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            let text = cx
+                .read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text());
             if let Some(text) = text.filter(|text| !text.is_empty()) {
                 self.write(terminal::paste_text(&text, self.screen.bracketed_paste()));
             }
@@ -162,8 +164,10 @@ impl TerminalView {
         if self.screen.alternate_screen() {
             return;
         }
-        let moved = f32::from(event.delta.pixel_delta(px(line_height)).y) / line_height;
-        self.scroll_remainder += moved;
+        let moved = event
+            .delta
+            .pixel_delta(px(line_height), self.area.get().size);
+        self.scroll_remainder += f32::from(moved.y) / line_height;
         let lines = self.scroll_remainder.trunc();
         if lines != 0. {
             self.scroll_remainder -= lines;
@@ -368,7 +372,7 @@ mod tests {
     fn terminal_uses_its_own_size_when_fonts_are_separate(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, _calls) = async_channel::unbounded();
-        let (_, cx) = cx.add_window_view(|_, cx| {
+        let (_, ref mut cx) = cx.add_window_view(|_, cx| {
             TerminalView::new("thread".to_owned(), "terminal".to_owned(), actions, cx)
         });
         let mut fonts = TypographySettings::default();

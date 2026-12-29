@@ -497,7 +497,7 @@ mod tests {
     #[gpui::test]
     fn collapse_generated_files_toggles_and_resets(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
-        let (panel, cx) = cx.add_window_view(|_, cx| DiffsPanel::new(cx));
+        let (panel, ref mut cx) = cx.add_window_view(|_, cx| DiffsPanel::new(cx));
         draw(cx);
         let collapsed = |cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| panel.read(cx).settings().generated_files_collapsed)
@@ -527,7 +527,7 @@ mod tests {
     fn diffs_panel_follows_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
         let _english = crate::localization::test_locale("en");
         cx.update(gpui_component::init);
-        let (panel, cx) = cx.add_window_view(|_, cx| DiffsPanel::new(cx));
+        let (panel, ref mut cx) = cx.add_window_view(|_, cx| DiffsPanel::new(cx));
         draw(cx);
         assert!(cx.debug_bounds("diffs-row-Diff layout").is_some());
 

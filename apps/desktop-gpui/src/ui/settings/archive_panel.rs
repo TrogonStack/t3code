@@ -797,7 +797,7 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
     }
@@ -866,19 +866,19 @@ mod tests {
             .collect()
     }
 
-    fn open_archive<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_archive(
+        cx: &mut gpui::TestAppContext,
         data: ScopeData,
         projects: ProjectsByEnvironment,
         visibility: HashMap<String, EnvironmentVisibility>,
     ) -> (
         Entity<SettingsDialog>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (dialog, cx) =
+        let (dialog, mut cx) =
             cx.add_window_view(|window, cx| SettingsDialog::new(actions.clone(), window, cx));
         cx.update(|window, cx| {
             dialog.update(cx, |dialog, cx| {
@@ -897,7 +897,7 @@ mod tests {
     #[gpui::test]
     fn archive_status_follows_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
         let _english = crate::localization::test_locale("en");
-        let (dialog, _calls, cx) = open_archive(
+        let (dialog, _calls, ref mut cx) = open_archive(
             cx,
             scope(
                 vec![environment(
@@ -948,7 +948,7 @@ mod tests {
         );
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (dialog, calls, cx) = open_archive(
+        let (dialog, calls, ref mut cx) = open_archive(
             cx,
             data,
             project_ids(&["primary", linked]),
@@ -1028,7 +1028,7 @@ mod tests {
             vec![environment("primary", "Primary", "https://primary.example")],
             vec![project("repo", "Repo", &["primary"])],
         );
-        let (dialog, calls, cx) = open_archive(
+        let (dialog, calls, ref mut cx) = open_archive(
             cx,
             data,
             project_ids(&["primary"]),
@@ -1075,7 +1075,8 @@ mod tests {
                 ..Default::default()
             },
         )]);
-        let (dialog, calls, cx) = open_archive(cx, data, project_ids(&["primary"]), visibility);
+        let (dialog, calls, ref mut cx) =
+            open_archive(cx, data, project_ids(&["primary"]), visibility);
         let token = snapshot_token(&drain_calls(&calls));
         let mut parent = thread_json("parent", "p", "Private parent");
         parent["tags"] = json!(["private"]);
@@ -1116,7 +1117,7 @@ mod tests {
         );
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (dialog, calls, cx) = open_archive(
+        let (dialog, calls, ref mut cx) = open_archive(
             cx,
             data,
             project_ids(&["primary", linked]),

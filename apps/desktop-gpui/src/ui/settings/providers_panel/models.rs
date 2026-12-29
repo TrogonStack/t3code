@@ -2487,7 +2487,7 @@ mod tests {
     ) -> (
         Entity<ProvidersPanel>,
         async_channel::Receiver<crate::connection::Action>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
@@ -2580,7 +2580,7 @@ mod tests {
 
     #[gpui::test]
     fn hidden_toggles_keep_their_group_until_a_bulk_toggle(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open_panel(cx);
+        let (panel, calls, ref mut cx) = open_panel(cx);
         assert_eq!(displayed_slugs(&panel, cx), ["a", "b", "c"]);
         assert_eq!(placed_hidden_slugs(&panel, cx), ["c"]);
 
@@ -2647,7 +2647,7 @@ mod tests {
 
     #[gpui::test]
     fn favorites_lead_and_return_to_their_hidden_group(cx: &mut gpui::TestAppContext) {
-        let (panel, _calls, cx) = open_panel(cx);
+        let (panel, _calls, ref mut cx) = open_panel(cx);
         assert_eq!(displayed_slugs(&panel, cx), ["a", "b", "c"]);
 
         cx.update(|_, cx| {
@@ -2728,7 +2728,7 @@ mod tests {
         };
         cx.update(gpui_component::init);
         let (actions, primary_calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, ref mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut scope = ScopeBar::new(window, cx);
                 scope.set_data(data, cx);
@@ -2837,7 +2837,7 @@ mod tests {
 
     #[gpui::test]
     fn held_placements_are_local_to_an_environment_and_instance(cx: &mut gpui::TestAppContext) {
-        let (panel, _, cx) = open_panel(cx);
+        let (panel, _, ref mut cx) = open_panel(cx);
         cx.update(|_, cx| {
             panel.update(cx, |panel, _| {
                 panel.models.hold_placement("env-a", "codex", "a", true);

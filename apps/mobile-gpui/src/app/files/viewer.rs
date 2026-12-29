@@ -575,7 +575,7 @@ impl App {
         }
     }
 
-    fn follow_viewer(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn follow_viewer(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(viewer) = self.files.viewer() else {
             return;
         };
@@ -584,7 +584,10 @@ impl App {
         }
         let at_top = viewer.at_top();
         let ready = at_top && !viewer.refreshing && viewer.held.is_none();
-        if viewer.pull.follow(event, at_top, ready) {
+        if viewer
+            .pull
+            .follow(event, window.viewport_size(), at_top, ready)
+        {
             crate::phone::selection_tick();
             self.refresh_viewer(cx);
         }
@@ -850,7 +853,10 @@ impl App {
             _ => None,
         };
         if let Some(text) = copied {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string(text),
+            );
             crate::phone::selection_tick();
         }
         cx.notify();

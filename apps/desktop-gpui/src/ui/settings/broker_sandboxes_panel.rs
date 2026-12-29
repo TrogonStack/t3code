@@ -1716,11 +1716,11 @@ mod tests {
         gpui::Entity<TestView>,
         Entity<BrokerSandboxesPanel>,
         async_channel::Receiver<Action>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|_, cx| {
+        let (view, mut cx) = cx.add_window_view(|_, cx| {
             let panel = cx.new(|cx| BrokerSandboxesPanel::new(actions.clone(), cx));
             TestView {
                 panel,
@@ -1756,7 +1756,7 @@ mod tests {
             false,
             PermissionState::granted(crate::permissions::ScopeRequirement::OrchestrationRead),
         );
-        let (_view, offline_panel, calls, cx) = panel(cx, offline.clone());
+        let (_view, offline_panel, calls, ref mut cx) = panel(cx, offline.clone());
         cx.update(|_, cx| {
             offline_panel.update(cx, |panel, cx| panel.set_supported(&offline, true, cx));
         });
@@ -1765,7 +1765,7 @@ mod tests {
         assert!(calls.try_recv().is_err());
 
         let denied = environment(true, PermissionState::denied());
-        let (_view, denied_panel, _calls, cx) = panel(cx, denied.clone());
+        let (_view, denied_panel, _calls, ref mut cx) = panel(cx, denied.clone());
         cx.update(|_, cx| {
             denied_panel.update(cx, |panel, cx| panel.set_supported(&denied, true, cx));
         });
@@ -1776,7 +1776,7 @@ mod tests {
             true,
             PermissionState::granted(crate::permissions::ScopeRequirement::OrchestrationRead),
         );
-        let (_view, read_panel, calls, cx) = panel(cx, read.clone());
+        let (_view, read_panel, calls, ref mut cx) = panel(cx, read.clone());
         cx.update(|_, cx| {
             read_panel.update(cx, |panel, cx| panel.set_supported(&read, true, cx));
         });
@@ -1797,7 +1797,7 @@ mod tests {
                 "orchestration:operate".to_owned(),
             ]));
         let writable = environment(true, operate);
-        let (_view, writable_panel, calls, cx) = panel(cx, writable.clone());
+        let (_view, writable_panel, calls, ref mut cx) = panel(cx, writable.clone());
         cx.update(|_, cx| {
             writable_panel.update(cx, |panel, cx| panel.set_supported(&writable, true, cx));
         });
@@ -1843,7 +1843,7 @@ mod tests {
             true,
             PermissionState::granted(crate::permissions::ScopeRequirement::OrchestrationRead),
         );
-        let (_view, panel, calls, cx) = panel(cx, environment.clone());
+        let (_view, panel, calls, ref mut cx) = panel(cx, environment.clone());
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| panel.set_supported(&environment, true, cx));
         });
@@ -1878,7 +1878,7 @@ mod tests {
             true,
             PermissionState::granted(crate::permissions::ScopeRequirement::OrchestrationRead),
         );
-        let (_view, panel, calls, cx) = panel(cx, online.clone());
+        let (_view, panel, calls, ref mut cx) = panel(cx, online.clone());
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| panel.set_supported(&online, true, cx));
         });
@@ -1911,7 +1911,7 @@ mod tests {
                 "orchestration:operate".to_owned(),
             ]));
         let environment = environment(true, operate);
-        let (_view, panel, calls, cx) = panel(cx, environment.clone());
+        let (_view, panel, calls, ref mut cx) = panel(cx, environment.clone());
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| panel.set_supported(&environment, true, cx));
         });
@@ -1963,7 +1963,7 @@ mod tests {
             true,
             PermissionState::granted(crate::permissions::ScopeRequirement::OrchestrationRead),
         );
-        let (_view, read_panel, calls, cx) = panel(cx, read.clone());
+        let (_view, read_panel, calls, ref mut cx) = panel(cx, read.clone());
         cx.update(|_, cx| read_panel.update(cx, |panel, cx| panel.set_supported(&read, true, cx)));
         let token = expect_list(&calls);
         settle(
@@ -1988,7 +1988,7 @@ mod tests {
                 "orchestration:operate".to_owned(),
             ]));
         let operate = environment(true, operate);
-        let (_view, operate_panel, calls, cx) = panel(cx, operate.clone());
+        let (_view, operate_panel, calls, ref mut cx) = panel(cx, operate.clone());
         cx.update(|_, cx| {
             operate_panel.update(cx, |panel, cx| panel.set_supported(&operate, true, cx))
         });
@@ -2012,7 +2012,7 @@ mod tests {
                 "terminal:operate".to_owned(),
             ]));
         let full = environment(true, full);
-        let (_view, full_panel, calls, cx) = panel(cx, full.clone());
+        let (_view, full_panel, calls, ref mut cx) = panel(cx, full.clone());
         cx.update(|_, cx| full_panel.update(cx, |panel, cx| panel.set_supported(&full, true, cx)));
         let token = expect_list(&calls);
         settle(
@@ -2059,7 +2059,7 @@ mod tests {
                 "terminal:operate".to_owned(),
             ]));
         let environment = environment(true, permission);
-        let (_view, panel, calls, cx) = panel(cx, environment.clone());
+        let (_view, panel, calls, ref mut cx) = panel(cx, environment.clone());
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| panel.set_supported(&environment, true, cx))
         });
@@ -2126,7 +2126,7 @@ mod tests {
             true,
             PermissionState::granted(crate::permissions::ScopeRequirement::OrchestrationRead),
         );
-        let (_view, panel, calls, cx) = panel(cx, environment.clone());
+        let (_view, panel, calls, ref mut cx) = panel(cx, environment.clone());
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| panel.set_supported(&environment, true, cx))
         });
@@ -2250,7 +2250,7 @@ mod tests {
             true,
             PermissionState::granted(crate::permissions::ScopeRequirement::OrchestrationRead),
         );
-        let (_view, panel, calls, cx) = panel(cx, environment.clone());
+        let (_view, panel, calls, ref mut cx) = panel(cx, environment.clone());
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| panel.set_supported(&environment, true, cx))
         });
@@ -2294,7 +2294,7 @@ mod tests {
             true,
             PermissionState::granted(crate::permissions::ScopeRequirement::OrchestrationRead),
         );
-        let (_view, panel, calls, cx) = panel(cx, environment.clone());
+        let (_view, panel, calls, ref mut cx) = panel(cx, environment.clone());
         let events = Rc::new(RefCell::new(Vec::new()));
         let sink = events.clone();
         let _subscription = cx.update(|_, cx| {
@@ -2350,7 +2350,7 @@ mod tests {
                 "terminal:operate".to_owned(),
             ]));
         let environment = environment(true, permission);
-        let (_view, panel, calls, cx) = panel(cx, environment.clone());
+        let (_view, panel, calls, ref mut cx) = panel(cx, environment.clone());
         let events = Rc::new(RefCell::new(Vec::new()));
         let sink = events.clone();
         let _subscription = cx.update(|_, cx| {

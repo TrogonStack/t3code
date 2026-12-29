@@ -925,11 +925,16 @@ impl MainView {
             return;
         };
         let frame = view.frame_size();
-        let viewport = view.feed.viewport();
-        let Some(point) = view.input.point(event.position, frame, viewport, false) else {
+        let Some(viewport) = view.feed.viewport() else {
             return;
         };
-        let input = preview_input::wheel(point, event.delta, event.modifiers);
+        let Some(point) = view
+            .input
+            .point(event.position, frame, Some(viewport), false)
+        else {
+            return;
+        };
+        let input = preview_input::wheel(point, event.delta, viewport, event.modifiers);
         if view.feed.enqueue_input(input).is_some() {
             cx.stop_propagation();
         }

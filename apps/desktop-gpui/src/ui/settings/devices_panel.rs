@@ -2757,11 +2757,11 @@ mod tests {
     ) -> (
         Entity<DevicesPanel>,
         async_channel::Receiver<Action>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(scope_data(environments), cx);
@@ -2777,7 +2777,7 @@ mod tests {
             Host { panel }
         });
         let panel = cx.update(|_, cx| host.read(cx).panel.clone());
-        draw(cx);
+        draw(&mut cx);
         (panel, calls, cx)
     }
 
@@ -2816,7 +2816,7 @@ mod tests {
 
     #[gpui::test]
     fn local_host_cards_retry_the_selected_host(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             config(json!({"enableDeviceSupport": true})),
             Some(host_state("failed", Some("npm is missing"))),
@@ -2869,7 +2869,7 @@ mod tests {
 
     #[gpui::test]
     fn platform_popovers_open_on_hover_for_their_own_host(cx: &mut gpui::TestAppContext) {
-        let (_panel, _calls, cx) = open_panel(
+        let (_panel, _calls, ref mut cx) = open_panel(
             cx,
             config(json!({"enableDeviceSupport": true})),
             Some(host_state("ready", None)),
@@ -2901,7 +2901,7 @@ mod tests {
                 "platforms": []
             }]
         }));
-        let (_panel, _calls, cx) = open_panel(
+        let (_panel, _calls, ref mut cx) = open_panel(
             cx,
             config(json!({"enableDeviceSupport": true})),
             Some(warning),
@@ -2923,7 +2923,7 @@ mod tests {
                 "id": "local", "kind": "local", "label": "This machine", "platforms": []
             }]
         }));
-        let (_panel, _calls, cx) = open_panel(
+        let (_panel, _calls, ref mut cx) = open_panel(
             cx,
             config(json!({"enableDeviceSupport": true})),
             Some(failed),
@@ -2959,7 +2959,7 @@ mod tests {
                 "agentToken": "other-token", "maxLeases": 1, "maxLeaseMinutes": 30
             }]
         }));
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             primary_config,
             Some(host_state("ready", None)),
@@ -3108,7 +3108,7 @@ mod tests {
                 "agentToken": "primary-token", "maxLeases": 2, "maxLeaseMinutes": 60
             }]
         }));
-        let (panel, _calls, cx) = open_panel(
+        let (panel, _calls, ref mut cx) = open_panel(
             cx,
             primary_config,
             Some(host_state("ready", None)),
@@ -3203,7 +3203,7 @@ mod tests {
 
     #[gpui::test]
     fn linked_platform_popovers_and_details_use_their_own_state(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             config(json!({"enableDeviceSupport": true})),
             Some(host_state("ready", None)),
@@ -3315,7 +3315,7 @@ mod tests {
     fn device_state_subscriptions_drop_stale_responses_and_follow_scope(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             config(json!({"enableDeviceSupport": true})),
             Some(host_state("ready", None)),
@@ -3427,7 +3427,7 @@ mod tests {
         offline.connected = false;
         let mut denied = environment("denied", "Denied", false);
         denied.writable = false;
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             config(json!({"enableDeviceSupport": true})),
             Some(host_state("ready", None)),

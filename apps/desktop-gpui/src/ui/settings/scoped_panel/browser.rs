@@ -178,14 +178,14 @@ mod tests {
         draw(cx);
     }
 
-    fn open_panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_panel(
+        cx: &mut gpui::TestAppContext,
         source: Arc<dyn CookieSource>,
         target: Arc<dyn CookieTarget>,
-    ) -> (Entity<Harness>, &'a mut gpui::VisualTestContext) {
+    ) -> (Entity<Harness>, gpui::VisualTestContext) {
         cx.update(gpui_component::init);
         let (actions, _calls) = async_channel::unbounded();
-        let (harness, cx) = cx.add_window_view(|window, cx| {
+        let (harness, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = crate::ui::settings::scope_pickers::ScopeBar::new(window, cx);
                 bar.set_data(
@@ -217,7 +217,7 @@ mod tests {
             });
             Harness { panel }
         });
-        draw(cx);
+        draw(&mut cx);
         (harness, cx)
     }
 
@@ -227,7 +227,7 @@ mod tests {
 
     #[gpui::test]
     fn add_profile_detects_disposable_browsers_and_opens_the_wizard(cx: &mut gpui::TestAppContext) {
-        let (harness, cx) = open_panel(
+        let (harness, ref mut cx) = open_panel(
             cx,
             Arc::new(FakeSource {
                 source: source(),
@@ -257,7 +257,7 @@ mod tests {
             name: "Work".into(),
             cookie_count: None,
         });
-        let (harness, cx) = open_panel(
+        let (harness, ref mut cx) = open_panel(
             cx,
             Arc::new(FakeSource {
                 source: browser,
@@ -322,7 +322,7 @@ mod tests {
             std::env::temp_dir().join(format!("gpui-profiles-{}", crate::settings_voice::uuid()));
         let metadata = home.join(".zen/profiles.ini");
         std::fs::create_dir_all(metadata.parent().unwrap()).unwrap();
-        let (harness, cx) = open_panel(
+        let (harness, ref mut cx) = open_panel(
             cx,
             Arc::new(BrowserImportPlatform::synthetic(
                 home.clone(),
@@ -408,7 +408,7 @@ mod tests {
 
     #[gpui::test]
     fn add_profile_shows_detection_and_managed_policy_states(cx: &mut gpui::TestAppContext) {
-        let (harness, cx) = open_panel(
+        let (harness, ref mut cx) = open_panel(
             cx,
             Arc::new(FakeSource {
                 source: source(),
@@ -433,7 +433,7 @@ mod tests {
     ) {
         let reads = Arc::new(Mutex::new(Vec::new()));
         let writes = Arc::new(Mutex::new(Vec::new()));
-        let (harness, cx) = open_panel(
+        let (harness, ref mut cx) = open_panel(
             cx,
             Arc::new(FakeSource {
                 source: source(),
@@ -488,7 +488,7 @@ mod tests {
 
     #[gpui::test]
     fn managed_policy_denial_is_exposed_to_the_import_menu(cx: &mut gpui::TestAppContext) {
-        let (harness, _cx) = open_panel(
+        let (harness, ref mut _cx) = open_panel(
             cx,
             Arc::new(FakeSource {
                 source: source(),

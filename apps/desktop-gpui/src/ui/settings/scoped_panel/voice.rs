@@ -5340,8 +5340,7 @@ mod tests {
 
     fn advance(cx: &gpui::VisualTestContext, duration: Duration) {
         cx.run_until_parked();
-        cx.read(|app| app.background_executor().clone())
-            .advance_clock(duration);
+        cx.advance_clock(duration);
         cx.run_until_parked();
     }
 
@@ -5467,27 +5466,28 @@ mod tests {
             window.activate_window();
             window.draw(cx).clear(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         let point = cx
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("{selector} is painted"))
             .center();
         cx.simulate_click(point, gpui::Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn painted(cx: &mut gpui::VisualTestContext, selector: &'static str) -> bool {
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked_with_frame();
         cx.debug_bounds(selector).is_some()
     }
 
-    fn open_voice<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_voice(
+        cx: &mut gpui::TestAppContext,
         environment_id: &str,
         actions: crate::connection::ActionSender,
-    ) -> (Entity<ScopedPanel>, &'a mut gpui::VisualTestContext) {
+    ) -> (Entity<ScopedPanel>, gpui::VisualTestContext) {
         open_voice_with(
             cx,
             environment_id,
@@ -5516,11 +5516,11 @@ mod tests {
         }
     }
 
-    fn open_voice_overlay<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_voice_overlay(
+        cx: &mut gpui::TestAppContext,
         environment_id: &str,
         actions: crate::connection::ActionSender,
-    ) -> (Entity<ScopedPanel>, &'a mut gpui::VisualTestContext) {
+    ) -> (Entity<ScopedPanel>, gpui::VisualTestContext) {
         open_voice_overlay_with(
             cx,
             environment_id,
@@ -5529,15 +5529,15 @@ mod tests {
         )
     }
 
-    fn open_voice_overlay_with<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_voice_overlay_with(
+        cx: &mut gpui::TestAppContext,
         environment_id: &str,
         actions: crate::connection::ActionSender,
         permissions: &[&str],
-    ) -> (Entity<ScopedPanel>, &'a mut gpui::VisualTestContext) {
+    ) -> (Entity<ScopedPanel>, gpui::VisualTestContext) {
         let granted = environment_with(environment_id, permissions);
         cx.update(gpui_component::init);
-        let (harness, cx) = cx.add_window_view(|window, cx| {
+        let (harness, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
@@ -5586,15 +5586,15 @@ mod tests {
         (panel, cx)
     }
 
-    fn open_voice_with<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_voice_with(
+        cx: &mut gpui::TestAppContext,
         environment_id: &str,
         actions: crate::connection::ActionSender,
         permissions: &[&str],
-    ) -> (Entity<ScopedPanel>, &'a mut gpui::VisualTestContext) {
+    ) -> (Entity<ScopedPanel>, gpui::VisualTestContext) {
         let granted = environment_with(environment_id, permissions);
         cx.update(gpui_component::init);
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
@@ -5639,16 +5639,16 @@ mod tests {
         (panel, cx)
     }
 
-    fn open_voice_audio<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_voice_audio(
+        cx: &mut gpui::TestAppContext,
         environment_id: &str,
         actions: crate::connection::ActionSender,
         permissions: &[&str],
         audio: Box<dyn VoiceAudio>,
-    ) -> (Entity<ScopedPanel>, &'a mut gpui::VisualTestContext) {
+    ) -> (Entity<ScopedPanel>, gpui::VisualTestContext) {
         let granted = environment_with(environment_id, permissions);
         cx.update(gpui_component::init);
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
@@ -5696,7 +5696,7 @@ mod tests {
         let (actions, calls) = async_channel::unbounded();
         let (primary, primary_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(ENV_ID, Some(actions));
-        let (panel, cx) = open_voice(cx, ENV_ID, primary);
+        let (panel, ref mut cx) = open_voice(cx, ENV_ID, primary);
         let loaded = effects(&calls);
         assert_eq!(
             loaded.len(),
@@ -5842,7 +5842,7 @@ mod tests {
     #[gpui::test]
     fn voice_model_settings_use_the_attached_sender(cx: &mut gpui::TestAppContext) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         let loaded = effects(&calls);
         assert_eq!(loaded.len(), 2);
         reply(
@@ -5867,13 +5867,12 @@ mod tests {
     fn voice_memory_refresh_runs_only_while_advanced_is_open(cx: &mut gpui::TestAppContext) {
         fn advance_poll_clock(cx: &gpui::VisualTestContext) {
             cx.run_until_parked();
-            cx.read(|app| app.background_executor().clone())
-                .advance_clock(Duration::from_secs(1));
+            cx.advance_clock(Duration::from_secs(1));
             cx.run_until_parked();
         }
 
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         cx.update(|_, cx| panel.update(cx, |panel, _| panel.set_voice_active(true)));
         let initial = effects(&calls);
         reply(
@@ -5979,7 +5978,7 @@ mod tests {
         let (actions, calls) = async_channel::unbounded();
         let (primary, primary_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(LINK_ENV, Some(actions));
-        let (panel, cx) = open_voice_with(
+        let (panel, ref mut cx) = open_voice_with(
             cx,
             LINK_ENV,
             primary,
@@ -6065,8 +6064,7 @@ mod tests {
         );
         assert!(painted(cx, "settings-speech-model-progress-0"));
         cx.run_until_parked();
-        cx.read(|app| app.background_executor().clone())
-            .advance_clock(Duration::from_secs(1));
+        cx.advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         let late_progress = kind(&effects(&calls), "models-progress").0;
         reply(
@@ -6146,7 +6144,7 @@ mod tests {
             ..FakeAudioState::default()
         }));
         let (actions, _calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice_audio(
+        let (panel, ref mut cx) = open_voice_audio(
             cx,
             "primary",
             actions,
@@ -6206,7 +6204,7 @@ mod tests {
             ..FakeAudioState::default()
         }));
         let (actions, _calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice_audio(
+        let (panel, ref mut cx) = open_voice_audio(
             cx,
             "primary",
             actions,
@@ -6273,7 +6271,7 @@ mod tests {
             ..FakeAudioState::default()
         }));
         let (actions, _calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice_audio(
+        let (panel, ref mut cx) = open_voice_audio(
             cx,
             "primary",
             actions,
@@ -6311,7 +6309,7 @@ mod tests {
         let (actions, calls) = async_channel::unbounded();
         let (primary, _primary_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(LANG_ENV, Some(actions));
-        let (panel, cx) = open_voice_audio(
+        let (panel, ref mut cx) = open_voice_audio(
             cx,
             LANG_ENV,
             primary,
@@ -6377,7 +6375,7 @@ mod tests {
     ) {
         let state = Rc::new(RefCell::new(FakeAudioState::default()));
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice_audio(
+        let (panel, ref mut cx) = open_voice_audio(
             cx,
             "primary",
             actions,
@@ -6625,7 +6623,7 @@ mod tests {
     #[gpui::test]
     fn voice_language_and_translate_rows_persist(cx: &mut gpui::TestAppContext) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         let mut status = status(true, "auto", "min_5", "loaded");
         status["supportsTranslation"] = json!(true);
         status["supportsLanguageDetection"] = json!(true);
@@ -6649,7 +6647,7 @@ mod tests {
     #[gpui::test]
     fn cloud_transcription_is_offered_only_by_capable_environments(cx: &mut gpui::TestAppContext) {
         let (actions, _calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.scope.update(cx, |scope, cx| {
@@ -6686,7 +6684,7 @@ mod tests {
     #[gpui::test]
     fn apple_speech_destination_uses_discovered_locales(cx: &mut gpui::TestAppContext) {
         let (actions, _calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         cx.update(|_, cx| {
             panel.update(cx, |panel, _| {
                 panel.voice_apple_probe = None;
@@ -6713,7 +6711,7 @@ mod tests {
     #[gpui::test]
     fn cloud_dictation_key_saves_activates_and_removes(cx: &mut gpui::TestAppContext) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
         let destination = Destination::Cloud {
             environment: "primary".to_owned(),
@@ -6792,7 +6790,7 @@ mod tests {
     #[gpui::test]
     fn openrouter_oauth_callback_polls_and_activates_dictation(cx: &mut gpui::TestAppContext) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice_overlay(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice_overlay(cx, "primary", actions);
         answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
         let opened = record_oauth_opens(&panel, cx);
         open_openrouter_dialog(
@@ -6854,7 +6852,7 @@ mod tests {
     #[gpui::test]
     fn openrouter_oauth_pasted_code_uses_the_shared_read_aloud_key(cx: &mut gpui::TestAppContext) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice_overlay(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice_overlay(cx, "primary", actions);
         answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
         let _opened = record_oauth_opens(&panel, cx);
         open_openrouter_dialog(
@@ -6916,7 +6914,7 @@ mod tests {
     #[gpui::test]
     fn openrouter_oauth_cancel_discards_late_status_replies(cx: &mut gpui::TestAppContext) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice_overlay(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice_overlay(cx, "primary", actions);
         answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
         let _opened = record_oauth_opens(&panel, cx);
         open_openrouter_dialog(
@@ -6960,7 +6958,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) =
+        let (panel, ref mut cx) =
             open_voice_overlay_with(cx, "primary", actions, &["orchestration:operate"]);
         answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
         let opened = record_oauth_opens(&panel, cx);
@@ -7026,7 +7024,7 @@ mod tests {
     #[gpui::test]
     fn read_aloud_provider_uses_the_shared_cloud_key(cx: &mut gpui::TestAppContext) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
         cx.update(|_, cx| {
             panel.update(cx, |panel, _| {
@@ -7074,7 +7072,7 @@ mod tests {
     #[gpui::test]
     fn read_aloud_model_voice_speed_environment_and_preview_persist(cx: &mut gpui::TestAppContext) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
 
         click(cx, "settings-read-aloud-provider");
@@ -7143,7 +7141,7 @@ mod tests {
     #[gpui::test]
     fn openrouter_model_picker_filters_and_saves(cx: &mut gpui::TestAppContext) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
         cx.update(|_, cx| {
             panel.update(cx, |panel, _| {
@@ -7182,7 +7180,7 @@ mod tests {
     #[gpui::test]
     fn cleanup_model_picker_writes_the_speech_selection(cx: &mut gpui::TestAppContext) {
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         answer_initial_voice(&panel, cx, &calls, status(true, "auto", "min_5", "loaded"));
         let config = SourceControlConfig::from_config(&json!({"settings": {
             "textGenerationModelSelection": {"instanceId": "fixture-gen", "model": "model-a"},
@@ -7263,7 +7261,7 @@ mod tests {
     #[gpui::test]
     fn leaving_voice_closes_key_dialog_and_preview_state(cx: &mut gpui::TestAppContext) {
         let (actions, _calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, "primary", actions);
+        let (panel, ref mut cx) = open_voice(cx, "primary", actions);
         cx.update(|window, cx| {
             panel.update(cx, |panel, cx| {
                 panel.voice_synthesis_loading = true;
@@ -7287,7 +7285,7 @@ mod tests {
     fn voice_settings_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
         let _english = crate::localization::test_locale("en");
         let (actions, _calls) = async_channel::unbounded();
-        let (panel, cx) = open_voice(cx, ENV_ID, actions);
+        let (panel, ref mut cx) = open_voice(cx, ENV_ID, actions);
         assert!(painted(cx, "voice-row-Microphone"));
 
         let _german = crate::localization::test_locale("de");

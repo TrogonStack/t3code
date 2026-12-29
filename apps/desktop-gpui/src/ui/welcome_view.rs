@@ -858,7 +858,10 @@ impl WelcomeView {
             return;
         };
         session.marks.copied = true;
-        cx.write_to_clipboard(ClipboardItem::new_string(code));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(code),
+        );
         cx.notify();
     }
 
@@ -1272,7 +1275,10 @@ impl WelcomeView {
 
     pub fn copy_phone_pairing(&mut self, cx: &mut Context<Self>) {
         if let Some(phone) = self.phone.as_ref() {
-            cx.write_to_clipboard(ClipboardItem::new_string(phone.value.clone()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(phone.value.clone()),
+            );
         }
         cx.notify();
     }
@@ -2333,14 +2339,10 @@ mod tests {
 
     fn harness(
         cx: &mut gpui::TestAppContext,
-    ) -> (
-        Entity<WelcomeView>,
-        Receiver<Action>,
-        &mut VisualTestContext,
-    ) {
+    ) -> (Entity<WelcomeView>, Receiver<Action>, VisualTestContext) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded::<Action>();
-        let (host, cx) =
+        let (host, mut cx) =
             cx.add_window_view(|_, cx| Host(cx.new(|cx| WelcomeView::new(actions.clone(), cx))));
         let view = cx.update(|_, cx| host.read(cx).0.clone());
         (view, calls, cx)
@@ -2433,7 +2435,7 @@ mod tests {
 
     #[gpui::test]
     fn read_only_can_scan_but_cannot_import(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         cx.update(|window, cx| {
             view.update(cx, |welcome, cx| {
                 welcome.open(
@@ -2478,7 +2480,7 @@ mod tests {
 
     #[gpui::test]
     fn open_sends_a_scan_and_ready_on_done(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         let (token, payload) = expect_call(&calls, Call::AgentSessionsScan);
         assert_eq!(payload, json!({}));
@@ -2501,7 +2503,7 @@ mod tests {
 
     #[gpui::test]
     fn import_with_a_project_id_sends_import_directly(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         let (token, _) = expect_call(&calls, Call::AgentSessionsScan);
         let mut existing = candidate("/work/repo", 2);
@@ -2529,7 +2531,7 @@ mod tests {
 
     #[gpui::test]
     fn import_without_a_project_creates_first(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         let (token, _) = expect_call(&calls, Call::AgentSessionsScan);
         let mut created = candidate("/work/repo", 1);
@@ -2576,7 +2578,7 @@ mod tests {
 
     #[gpui::test]
     fn a_failed_create_continues_to_the_next_candidate(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         let (token, _) = expect_call(&calls, Call::AgentSessionsScan);
         answer(
@@ -2604,7 +2606,7 @@ mod tests {
 
     #[gpui::test]
     fn scan_failure_shows_error_and_retry_resent_the_scan(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         let (token, _) = expect_call(&calls, Call::AgentSessionsScan);
         fail(&view, cx, token, "scan down");
@@ -2618,7 +2620,7 @@ mod tests {
 
     #[gpui::test]
     fn already_imported_candidates_start_unselected(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         let (token, _) = expect_call(&calls, Call::AgentSessionsScan);
         let mut imported = candidate("/work/old", 1);
@@ -2646,7 +2648,7 @@ mod tests {
 
     #[gpui::test]
     fn select_all_toggles_web_defaults_and_opt_out(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         let (token, _) = expect_call(&calls, Call::AgentSessionsScan);
         let mut old = candidate("/work/old", 2);
@@ -2673,7 +2675,7 @@ mod tests {
 
     #[gpui::test]
     fn a_saved_selection_wins_over_defaults(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         let (token, _) = expect_call(&calls, Call::AgentSessionsScan);
         let candidates = vec![candidate("/work/new", 2), candidate("/work/other", 2)];
@@ -2711,7 +2713,7 @@ mod tests {
 
     #[gpui::test]
     fn provider_setup_walks_install_and_browser_sign_in(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         scan_finished(&view, &calls, cx);
         let catalog = catalog(
@@ -2786,12 +2788,15 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("welcome-provider-open-auth").is_some());
         click(cx, "welcome-provider-open-auth");
-        assert_eq!(cx.opened_url().as_deref(), Some("https://claude.ai/oauth"));
+        assert_eq!(
+            cx.platform().opened_url().as_deref(),
+            Some("https://claude.ai/oauth")
+        );
     }
 
     #[gpui::test]
     fn managed_codex_turn_on_moves_to_the_cli(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         scan_finished(&view, &calls, cx);
         let catalog = catalog(
@@ -2834,7 +2839,7 @@ mod tests {
 
     #[gpui::test]
     fn provider_controls_require_manage_permission(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         scan_finished(&view, &calls, cx);
         let mut capabilities = test_capabilities();
@@ -2897,7 +2902,7 @@ mod tests {
 
     #[gpui::test]
     fn phone_pairing_shows_the_code_without_redeeming(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         scan_finished(&view, &calls, cx);
         draw(cx);
@@ -2940,7 +2945,7 @@ mod tests {
 
     #[gpui::test]
     fn late_replies_after_close_are_ignored(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "primary");
         let (token, _) = expect_call(&calls, Call::AgentSessionsScan);
         cx.update(|window, cx| {
@@ -2958,7 +2963,7 @@ mod tests {
     fn a_linked_environment_routes_calls_to_its_sender(cx: &mut gpui::TestAppContext) {
         let (linked, linked_calls) = async_channel::unbounded::<Action>();
         crate::environments::set_sender_for_test("linked-w", Some(linked));
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "linked-w");
         match linked_calls.try_recv().unwrap() {
             Action::Call {
@@ -2974,7 +2979,7 @@ mod tests {
     #[gpui::test]
     fn an_unconnected_environment_shows_error(cx: &mut gpui::TestAppContext) {
         crate::environments::set_sender_for_test("gone", None);
-        let (view, calls, cx) = harness(cx);
+        let (view, calls, ref mut cx) = harness(cx);
         open(&view, cx, "gone");
         assert!(calls.try_recv().is_err());
         draw(cx);

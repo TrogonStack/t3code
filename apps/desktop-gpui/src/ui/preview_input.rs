@@ -89,18 +89,24 @@ pub(super) fn mouse(
     }
 }
 
-pub(super) fn wheel((x, y): (f64, f64), delta: ScrollDelta, modifiers: Modifiers) -> Input {
+pub(super) fn wheel(
+    (x, y): (f64, f64),
+    delta: ScrollDelta,
+    viewport: PreviewViewport,
+    modifiers: Modifiers,
+) -> Input {
     // GPUI reports positive deltas for scrolling up/left; the protocol follows DOM wheel
     // deltas, where positive scrolls down/right.
-    let (delta_x, delta_y) = match delta {
-        ScrollDelta::Pixels(delta) => (-(f32::from(delta.x) as f64), -(f32::from(delta.y) as f64)),
-        ScrollDelta::Lines(delta) => (-(delta.x as f64 * 16.), -(delta.y as f64 * 16.)),
-    };
+    let viewport = gpui::size(
+        gpui::px(viewport.width as f32),
+        gpui::px(viewport.height as f32),
+    );
+    let pixels = delta.pixel_delta(gpui::px(16.), viewport);
     Input::Wheel {
         x,
         y,
-        delta_x,
-        delta_y,
+        delta_x: -f64::from(pixels.x),
+        delta_y: -f64::from(pixels.y),
         modifiers: modifier_bits(modifiers),
     }
 }
@@ -314,6 +320,29 @@ mod tests {
         assert!(page_point(bounds, (16, 9), viewport, point(px(0.), px(0.)), false).is_none());
         let (x, y) = page_point(bounds, (16, 9), viewport, point(px(0.), px(0.)), true).unwrap();
         assert_eq!((x, y), (0., 0.));
+    }
+
+    #[test]
+    fn wheel_pages_use_the_browser_viewport_and_dom_direction() {
+        let viewport = PreviewViewport {
+            width: 1600,
+            height: 900,
+        };
+        assert_eq!(
+            wheel(
+                (200., 100.),
+                ScrollDelta::Pages(point(0.5, -1.)),
+                viewport,
+                Modifiers::default()
+            ),
+            Input::Wheel {
+                x: 200.,
+                y: 100.,
+                delta_x: -800.,
+                delta_y: 900.,
+                modifiers: 0,
+            }
+        );
     }
 
     #[test]

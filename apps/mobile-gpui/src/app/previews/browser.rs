@@ -176,7 +176,10 @@ impl App {
                     && let Phase::Failed(failure) = &browser.stream.phase
                     && let Some(command) = failure.command.clone()
                 {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(command));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        gpui::ClipboardItem::new_string(command),
+                    );
                 }
             }
             _ => match id.strip_prefix("tab:") {

@@ -482,7 +482,10 @@ impl App {
             }
             Some("clipboard") => {
                 if let Some(text) = text("text") {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        gpui::ClipboardItem::new_string(text),
+                    );
                 }
             }
             Some("download") => {

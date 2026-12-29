@@ -521,7 +521,12 @@ impl App {
             return;
         };
         let at_top = tree.is_empty() || tree.offset() >= px(0.);
-        let pulled = tree.pull.follow(event, at_top, ready && !tree.refreshing);
+        let pulled = tree.pull.follow(
+            event,
+            tree.scroll.0.borrow().base_handle.bounds().size,
+            at_top,
+            ready && !tree.refreshing,
+        );
         if event.touch_phase == gpui::TouchPhase::Started
             && tree.search.focus_handle(cx).is_focused(window)
         {

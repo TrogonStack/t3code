@@ -1263,7 +1263,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (tx, rx) = async_channel::unbounded();
-        let (view,cx)=cx.add_window_view(|window,cx|{
+        let (view,ref mut cx)=cx.add_window_view(|window,cx|{
 window.resize(gpui::size(px(390.),px(840.)));
 let mut app=App::new(tx,window,cx);
 let mut env=Environment::new(1,"https://example.test".into());
@@ -1327,7 +1327,7 @@ app
         cx: &mut gpui::TestAppContext,
     ) {
         let (tx, _rx) = async_channel::unbounded();
-        let (view,cx) = cx.add_window_view(|window,cx|{
+        let (view,ref mut cx) = cx.add_window_view(|window,cx|{
             window.resize(gpui::size(px(390.),px(770.)));
             let mut app = App::new(tx,window,cx);
             let mut shell = Shell::default();
@@ -1378,7 +1378,7 @@ app
         cx: &mut gpui::TestAppContext,
     ) {
         let (tx, rx) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(740.)));
             let mut app = App::new(tx, window, cx);
             for id in [1, 2] {

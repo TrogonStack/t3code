@@ -578,7 +578,9 @@ impl App {
     }
 
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
-        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        let text = cx
+            .read_clipboard(gpui::ClipboardKind::Standard)
+            .and_then(|item| item.text());
         self.paste_terminal(&text.unwrap_or_default(), cx);
     }
 

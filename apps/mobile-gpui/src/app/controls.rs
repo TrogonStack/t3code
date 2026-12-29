@@ -172,7 +172,7 @@ fn switch_image(on: bool, accent: u32) -> Option<SwitchImage> {
         let result = unsafe { &mut *context.cast::<Option<SwitchImage>>() };
         let png = unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec();
         *result = Some(SwitchImage {
-            image: gpui::Image::from_bytes(gpui::ImageFormat::Png, png).into(),
+            image: gpui::Image::from_bytes(gpui::ImageFormat::PNG, png).into(),
             width,
             height,
         });

@@ -110,7 +110,10 @@ impl App {
     }
 
     pub(super) fn copy_as(&mut self, id: String, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string(text),
+        );
         self.conversation.copied = Some(id.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {

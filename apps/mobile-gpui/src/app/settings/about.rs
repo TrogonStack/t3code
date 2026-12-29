@@ -122,7 +122,10 @@ impl App {
                 Some(Icon::Rows.settings("doc.on.doc", p.text)),
             )
             .on_click(cx.listener(|app, _, _, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(report(&app.environments)));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    gpui::ClipboardItem::new_string(report(&app.environments)),
+                );
             }));
         panel()
             .child(

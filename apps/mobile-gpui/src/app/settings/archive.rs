@@ -487,7 +487,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (tx, rx) = async_channel::unbounded();
-        let (_,cx)=cx.add_window_view(|window,cx|{
+        let (_,ref mut cx)=cx.add_window_view(|window,cx|{
             window.resize(gpui::size(px(390.),px(800.)));
             let mut app=App::new(tx,window,cx);
             for id in [1,2]{

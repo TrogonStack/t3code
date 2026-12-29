@@ -562,7 +562,11 @@ impl TextInput {
             ..
         } = &mut self.mode
             && scroll.max_offset().y > Pixels::ZERO
-            && event.delta.pixel_delta(window.line_height()).y != Pixels::ZERO
+            && event
+                .delta
+                .pixel_delta(window.line_height(), scroll.bounds().size)
+                .y
+                != Pixels::ZERO
         {
             // The inner scroll view consumed this drag. Keep the form stationary.
             cx.stop_propagation();

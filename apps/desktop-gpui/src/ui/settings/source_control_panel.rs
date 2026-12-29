@@ -3137,11 +3137,11 @@ mod tests {
     ) -> (
         Entity<SourceControlPanel>,
         async_channel::Receiver<Action>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
             scope.update(cx, |scope, cx| scope.set_data(data, cx));
             Host(cx.new(|cx| SourceControlPanel::new(actions.clone(), scope, window, cx)))
@@ -3159,7 +3159,7 @@ mod tests {
     fn draw(cx: &mut gpui::VisualTestContext) {
         test_support::draw(cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
@@ -3245,7 +3245,7 @@ mod tests {
         let linked = "linked-source-hosts";
         let (sender, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(sender));
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope(
                 vec![
@@ -3383,7 +3383,7 @@ mod tests {
             "sourceControlWriterModelSelection": {"instanceId": "codex", "model": "a"},
             "textGenerationModelSelection": {"instanceId": "codex", "model": "a"}
         });
-        let (panel, _calls, cx) = open(
+        let (panel, _calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write())],
@@ -3420,7 +3420,7 @@ mod tests {
 
     #[gpui::test]
     fn writing_style_select_preserves_style_siblings(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write())],
@@ -3454,7 +3454,7 @@ mod tests {
 
     #[gpui::test]
     fn custom_instructions_commit_the_draft_on_blur(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write())],
@@ -3480,6 +3480,7 @@ mod tests {
             (custom, review)
         });
         set_text(cx, &custom, "New instructions");
+        cx.run_until_parked_with_frame();
         cx.update(|window, cx| window.focus(&review.focus_handle(cx), cx));
         draw(cx);
         let (_, update) = expect_call(&calls, Call::UpdateSettings);
@@ -3503,7 +3504,7 @@ mod tests {
                 project_id: {"sourceControlWritingStyle": style()}
             }
         });
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write())],
@@ -3532,7 +3533,7 @@ mod tests {
         let linked = "linked-mixed";
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope(
                 vec![
@@ -3596,7 +3597,7 @@ mod tests {
     #[gpui::test]
     fn aggregate_review_guide_uses_a_model_both_machines_support(cx: &mut gpui::TestAppContext) {
         let linked = "linked-compatible-review";
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(
                 vec![
@@ -3650,7 +3651,7 @@ mod tests {
             "reviewGuidesEnabled": true,
             "textGenerationModelSelection": {"instanceId": "codex", "model": "a"}
         });
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write())],
@@ -3718,7 +3719,7 @@ mod tests {
         let settings = json!({
             "textGenerationModelSelection": {"instanceId": "codex", "model": "a"}
         });
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write())],
@@ -3786,7 +3787,7 @@ mod tests {
         let linked = "linked-text-discovery";
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope(
                 vec![
@@ -3912,7 +3913,7 @@ mod tests {
             "textGenerationModelSelection": {"instanceId": "primary-gen", "model": "gen-a"},
             "sourceControlWriterModelSelection": {"instanceId": "primary-gen", "model": "gen-a"}
         });
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write())],
@@ -3967,7 +3968,7 @@ mod tests {
         let managed = "linked-managed-generators";
         let (managed_actions, managed_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(managed, Some(managed_actions));
-        let (panel, _calls, cx) = open(
+        let (panel, _calls, ref mut cx) = open(
             cx,
             scope(
                 vec![
@@ -4021,7 +4022,7 @@ mod tests {
         let read_only = "linked-read-only-generators";
         let (read_actions, read_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(read_only, Some(read_actions));
-        let (panel, _calls, cx) = open(
+        let (panel, _calls, ref mut cx) = open(
             cx,
             scope(
                 vec![
@@ -4085,7 +4086,7 @@ mod tests {
                 }
             }
         });
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write())],
@@ -4133,7 +4134,7 @@ mod tests {
             writable: true,
             ..environment(linked, "Linked", grants(&["orchestration:read"]))
         };
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write()), read_only],
@@ -4164,7 +4165,7 @@ mod tests {
 
     #[gpui::test]
     fn stale_write_response_does_not_roll_back_a_newer_config(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write())],
@@ -4201,7 +4202,7 @@ mod tests {
     #[gpui::test]
     fn follow_templates_switch_and_reset_preserve_style_siblings(cx: &mut gpui::TestAppContext) {
         let settings = json!({"sourceControlWritingStyle": style()});
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(
                 vec![environment(PRIMARY, "Primary", read_write())],
@@ -4255,7 +4256,7 @@ mod tests {
         let linked = "linked-stale-config";
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (panel, _calls, cx) = open(
+        let (panel, _calls, ref mut cx) = open(
             cx,
             scope(
                 vec![

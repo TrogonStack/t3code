@@ -257,7 +257,7 @@ fn main() {
         // Electron's `DEFAULT_MAIN_WINDOW_SIZE`; the minimum width is the shipped app's, below
         // the sidebar's overlay breakpoint.
         let bounds = Bounds::centered(None, size(px(1100.), px(780.)), cx);
-        cx.open_window(
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(583.), px(620.))),
@@ -268,7 +268,7 @@ fn main() {
                 }),
                 ..TitleBar::window_options()
             },
-            |window, cx| {
+            move |window, cx| {
                 let view = cx.new(|cx| {
                     cx.spawn(async move |this, cx| {
                         while let Ok(status) = status_rx.recv().await {
@@ -284,9 +284,12 @@ fn main() {
                 });
                 cx.new(|cx| Root::new(view, window, cx))
             },
-        )
-        .expect("failed to open the main window");
-        cx.activate(true);
+        );
+        cx.spawn(async move |cx| {
+            opening.await.expect("failed to open the main window");
+            cx.update(|cx| cx.activate(true));
+        })
+        .detach();
     });
     drop(runtime);
 }

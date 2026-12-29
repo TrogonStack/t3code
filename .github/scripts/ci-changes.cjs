@@ -20,6 +20,7 @@ const RUNS_EVERYTHING = [
 
 // Includes cross-package reads absent from package.json dependencies.
 const EXTRA_OWNERS = [
+  [/^apps\/rust-toolchain\.toml$/, ["@t3tools/desktop-gpui", "@t3tools/mobile-gpui"]],
   // Vite configs and tsconfigs of these apps import scripts/lib directly.
   [/^scripts\/lib\//, ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web", "t3"]],
   // scripts/build-desktop-artifact.ts reads the GNOME extension manifest.
@@ -87,7 +88,7 @@ const DESKTOP_LAUNCH = [
 ];
 
 const GPUI_BUILD_CONFIG = [
-  /^(\.cargo\/|rust-toolchain(\.toml)?$)/,
+  /^(\.cargo\/|(apps\/)?rust-toolchain(\.toml)?$)/,
   /^\.github\/(workflows\/ci\.yml$|scripts\/ci-changes\.(cjs|d\.cts)$|actions\/ci-changes\/)/,
 ];
 
@@ -101,11 +102,17 @@ const DESKTOP_GPUI = [
   ...GPUI_BUILD_CONFIG,
 ];
 
-// apps/mobile-gpui/src/lib.rs imports these desktop modules by path.
+// The iOS build imports desktop modules by path and embeds shared assets and catalogs.
 const MOBILE_GPUI = [
   /^apps\/mobile-gpui\/(?!.*\.md$)/,
-  /^apps\/desktop-gpui\/(test-support\/gpui-pre-bench-metrics\/|tests\/fixtures\/shell-(snapshot|thread-updated)\.json$)/,
-  /^apps\/desktop-gpui\/src\/(auth|auth_dpop|dpop|html_artifact\/reference|rpc|slow_request_tracker|thread|wire\/(mod|generated))\.rs$/,
+  /^apps\/desktop-gpui\/tests\/fixtures\/shell-(snapshot|thread-updated)\.json$/,
+  /^apps\/desktop-gpui\/src\/(auth|auth_dpop|dpop|rpc|slow_request_tracker|thread|wire\/(mod|generated))\.rs$/,
+  /^apps\/desktop-gpui\/src\/(html_artifact\/reference|settings_projects\/project_file|terminal(_screen)?|usage(_data|_limits)?)\.rs$/,
+  /^apps\/mobile\/assets\/(context-chip-icons|file-icons|fonts|link-icons)\//,
+  /^apps\/mobile\/(modules\/t3-highlights\/|src\/i18n\/translations\/|src\/lib\/highlights\.generated\.ts$)/,
+  /^apps\/mobile-nitro\/ios\/ReactNitro\/Assets\.xcassets\/T3Wordmark\.imageset\//,
+  /^apps\/mobile-nitro\/src\/(assets\/fonts|features\/modelPicker\/icons|ui\/icons)\//,
+  /^packages\/(client-runtime\/src\/device\/stream|shared\/src\/markdownFileIcon)\.ts$/,
   ...GPUI_BUILD_CONFIG,
 ];
 

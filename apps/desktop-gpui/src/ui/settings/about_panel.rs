@@ -382,9 +382,10 @@ impl AboutPanel {
     }
 
     fn copy_version(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(
-            app_update::current_version().to_owned(),
-        ));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(app_update::current_version().to_owned()),
+        );
         cx.emit(Notice {
             title: "Copied version".into(),
             description: Some(app_update::current_version().into()),
@@ -1384,7 +1385,7 @@ mod tests {
     fn local_track_review_targets_this_app(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, _) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
+        let (panel, ref mut cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
         panel.update(cx, |panel, _| {
             panel.update_state.channel = UpdateChannel::Nightly;
             panel.update_state.status = UpdateStatus::Available;
@@ -1418,7 +1419,7 @@ mod tests {
     fn downloaded_update_requires_install_confirmation(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, _) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|_, cx| {
+        let (host, ref mut cx) = cx.add_window_view(|_, cx| {
             let panel = cx.new(|cx| {
                 let mut panel = AboutPanel::new(actions, cx);
                 panel.update_state = update_state(UpdateStatus::Downloaded);
@@ -1447,7 +1448,7 @@ mod tests {
     fn each_store_button_opens_its_own_qr_and_store_link(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, _calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
+        let (panel, ref mut cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
         for store in &MOBILE_STORES {
             click(cx, store.id);
             assert!(cx.debug_bounds(store.code).is_some());
@@ -1464,7 +1465,7 @@ mod tests {
     fn welcome_row_emits_open_welcome(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, _) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
+        let (panel, ref mut cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
         let (events, received): (async_channel::Sender<AboutEvent>, Receiver<AboutEvent>) =
             async_channel::unbounded();
         cx.update(|_, cx| {
@@ -1481,7 +1482,7 @@ mod tests {
     fn open_source_licenses_is_a_route_with_a_way_back(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, _) = async_channel::unbounded();
-        let (_panel, cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
+        let (_panel, ref mut cx) = cx.add_window_view(|_, cx| AboutPanel::new(actions, cx));
         click(cx, "about-open-licenses");
         assert!(cx.debug_bounds("about-licenses-back").is_some());
         assert!(cx.debug_bounds("about-licenses-error").is_some());
@@ -1556,7 +1557,7 @@ mod tests {
         server_maintenance::set_maintain("review-b", true);
         server_maintenance::set_maintain("review-locked", true);
 
-        let (host, cx) = cx.add_window_view(|_, cx| {
+        let (host, ref mut cx) = cx.add_window_view(|_, cx| {
             let panel = cx.new(|cx| AboutPanel::new(actions, cx));
             AboutHost { panel }
         });

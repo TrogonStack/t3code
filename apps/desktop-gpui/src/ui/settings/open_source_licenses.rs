@@ -825,7 +825,7 @@ mod tests {
             let manifest = manifest.clone();
             move || Ok(manifest.clone())
         });
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, ref mut cx) = cx.add_window_view(|window, cx| {
             let mut panel =
                 OpenSourceLicenses::with_source(ManifestSource::Test(loader), window, cx);
             panel.generation = 0;
@@ -854,7 +854,7 @@ mod tests {
         assert!(cx.debug_bounds("about-license-notice-0").is_some());
         let source = manifest.entries[0].source_url.clone().unwrap();
         click(cx, "about-license-source-0");
-        assert_eq!(cx.opened_url().as_deref(), Some(source.as_str()));
+        assert_eq!(cx.platform().opened_url().as_deref(), Some(source.as_str()));
 
         click(cx, "about-license-search");
         assert!(cx.debug_bounds("about-license-search-field").is_some());
@@ -903,7 +903,7 @@ mod tests {
                 }
             }
         });
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, ref mut cx) = cx.add_window_view(|window, cx| {
             OpenSourceLicenses::with_source(ManifestSource::Test(loader), window, cx)
         });
         draw(cx);

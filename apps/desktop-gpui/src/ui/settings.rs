@@ -3583,7 +3583,7 @@ mod tests {
     fn tools_search_follows_the_gateway_capability(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, _calls) = async_channel::unbounded();
-        let (dialog, cx) = cx.add_window_view(|window, cx| {
+        let (dialog, ref mut cx) = cx.add_window_view(|window, cx| {
             let mut dialog = SettingsDialog::new(actions, window, cx);
             dialog.set_tools_data(
                 Some(crate::settings_tools::ToolsConfig::default()),
@@ -3685,17 +3685,17 @@ mod tests {
         }
     }
 
-    fn dialog<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn dialog(
+        cx: &mut gpui::TestAppContext,
         data: ScopeData,
     ) -> (
         gpui::Entity<SettingsDialog>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (dialog, cx) =
+        let (dialog, mut cx) =
             cx.add_window_view(|window, cx| SettingsDialog::new(actions.clone(), window, cx));
         cx.update(|window, cx| {
             dialog.update(cx, |dialog, cx| {
@@ -3712,14 +3712,15 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     #[gpui::test]
     fn navigation_entries_toggle_and_reset_from_the_menu(cx: &mut gpui::TestAppContext) {
-        let (dialog, _calls, cx) = dialog(cx, scope(vec![environment("primary", "Primary")]));
+        let (dialog, _calls, ref mut cx) =
+            dialog(cx, scope(vec![environment("primary", "Primary")]));
         super::test_support::draw(cx);
         assert!(cx.debug_bounds("settings-navigation-entries").is_some());
 
@@ -3767,7 +3768,8 @@ mod tests {
 
     #[gpui::test]
     fn side_thread_open_target_selects_and_resets_in_chat(cx: &mut gpui::TestAppContext) {
-        let (dialog, _calls, cx) = dialog(cx, scope(vec![environment("primary", "Primary")]));
+        let (dialog, _calls, ref mut cx) =
+            dialog(cx, scope(vec![environment("primary", "Primary")]));
         cx.update(|window, cx| {
             dialog.update(cx, |dialog, cx| {
                 dialog.enter_section(Section::Chat, window, cx);
@@ -3806,7 +3808,8 @@ mod tests {
     #[gpui::test]
     fn chat_settings_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
         let _english = crate::localization::test_locale("en");
-        let (dialog, _calls, cx) = dialog(cx, scope(vec![environment("primary", "Primary")]));
+        let (dialog, _calls, ref mut cx) =
+            dialog(cx, scope(vec![environment("primary", "Primary")]));
         cx.update(|window, cx| {
             dialog.update(cx, |dialog, cx| {
                 dialog.enter_section(Section::Chat, window, cx);
@@ -3828,6 +3831,7 @@ mod tests {
 
         let _german = crate::localization::test_locale("de");
         cx.update(|_, cx| dialog.update(cx, |_, cx| cx.notify()));
+        draw(cx);
         assert!(
             Pick::SendShortcut
                 .labels()
@@ -3910,7 +3914,7 @@ mod tests {
 
     #[gpui::test]
     fn maintenance_view_diagnostics_opens_the_selected_environment(cx: &mut gpui::TestAppContext) {
-        let (dialog, _calls, cx) = dialog(
+        let (dialog, _calls, ref mut cx) = dialog(
             cx,
             scope(vec![
                 environment("primary", "Primary"),
@@ -3955,7 +3959,7 @@ mod tests {
     fn summary_navigation_selects_sandboxes_and_reveals_the_linked_environment(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (dialog, _calls, cx) = dialog(
+        let (dialog, _calls, ref mut cx) = dialog(
             cx,
             scope(vec![
                 environment("primary", "Primary"),
@@ -3991,7 +3995,7 @@ mod tests {
     fn revealing_an_offscreen_environment_scrolls_its_section_into_view(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (dialog, _calls, cx) = dialog(
+        let (dialog, _calls, ref mut cx) = dialog(
             cx,
             scope(vec![
                 environment("primary", "Primary"),
@@ -4036,7 +4040,7 @@ mod tests {
     fn a_linked_environment_gateway_opens_tools_nav_and_search(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, _calls) = async_channel::unbounded();
-        let (dialog, cx) = cx.add_window_view(|window, cx| {
+        let (dialog, ref mut cx) = cx.add_window_view(|window, cx| {
             let mut dialog = SettingsDialog::new(actions, window, cx);
             dialog.set_labs_data(
                 crate::settings_labs::ScopeData {
@@ -4141,7 +4145,7 @@ mod tests {
     }
     #[gpui::test]
     fn both_thread_actions_keep_the_owning_linked_environment(cx: &mut gpui::TestAppContext) {
-        let (dialog, _calls, cx) = dialog(
+        let (dialog, _calls, ref mut cx) = dialog(
             cx,
             scope(vec![
                 environment("primary", "Primary"),

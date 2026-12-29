@@ -497,7 +497,10 @@ impl ToastHost {
     }
 
     fn copy(&mut self, id: ToastId, text: SharedString, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(text.to_string()),
+        );
         if let Some(entry) = self.stack.entry_mut(id) {
             entry.copied = true;
         }

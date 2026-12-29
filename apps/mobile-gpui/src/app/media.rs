@@ -73,7 +73,7 @@ impl Preview {
         Some(Self {
             original,
             image: Arc::new(gpui::Image::from_bytes(
-                gpui::ImageFormat::Png,
+                gpui::ImageFormat::PNG,
                 png.into_inner(),
             )),
             width,
@@ -1002,12 +1002,14 @@ fn dimmed(image: &RenderImage) -> Option<Arc<RenderImage>> {
             *color = (f32::from(*color) * 0.7) as u8;
         }
     }
-    let buffer = image::RgbaImage::from_raw(
-        size.width.0.try_into().ok()?,
-        size.height.0.try_into().ok()?,
+    let frame = gpui::ImageFrame::from_bgra(
+        size.width.into(),
+        size.height.into(),
         bytes,
-    )?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+        std::time::Duration::ZERO,
+    )
+    .ok()?;
+    Some(Arc::new(RenderImage::from_frames([frame])))
 }
 
 pub(super) fn waiting_key(name: &str, size: u64) -> String {
@@ -1050,7 +1052,7 @@ mod tests {
     #[gpui::test]
     fn transcript_receives_only_the_selected_threads_files_and_html(cx: &mut gpui::TestAppContext) {
         let (tx, rx) = async_channel::unbounded();
-        let (app,cx)=cx.add_window_view(|window,cx|{
+        let (app,ref mut cx)=cx.add_window_view(|window,cx|{
             window.resize(gpui::size(px(390.),px(844.)));
             let mut app=App::new(tx,window,cx);
             for owner in [1,2] {

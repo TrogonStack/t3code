@@ -421,7 +421,7 @@ mod tests {
     ) {
         use serde_json::json;
         let (commands, rx) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window,cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window,cx| {
             window.resize(gpui::size(px(390.),px(844.)));
             let mut app = App::new(commands,window,cx);
             let mut shell = crate::shell_model::Shell::default();
@@ -525,7 +525,7 @@ second"
     #[gpui::test]
     fn long_press_selects_queue_for_one_message_only(cx: &mut gpui::TestAppContext) {
         let (commands, requests) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(800.)));
             let mut app = App::new(commands, window, cx);
             let mut env = Environment::new(1, "https://one.test".into());
@@ -589,7 +589,7 @@ fn stream_marks_follow_message_state_even_when_shell_is_idle(cx: &mut gpui::Test
     use crate::net::transcript::Media;
     use serde_json::json;
     let (tx, _rx) = async_channel::unbounded();
-    let (view, cx) = cx.add_window_view(|window, cx| App::new(tx, window, cx));
+    let (view, ref mut cx) = cx.add_window_view(|window, cx| App::new(tx, window, cx));
     view.update(cx,|app,_|{
         app.active=true;
         app.settings.prefs.streaming_haptics=true;

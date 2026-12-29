@@ -161,7 +161,10 @@ impl App {
         let objective = goal.objective.clone();
         let copy = row("copy-goal", "doc.on.doc", "Copy goal", p.text).on_click(cx.listener(
             move |_, _, _, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(objective.clone()));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    gpui::ClipboardItem::new_string(objective.clone()),
+                );
                 crate::phone::selection_tick();
             },
         ));

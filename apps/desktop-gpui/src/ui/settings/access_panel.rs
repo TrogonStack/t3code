@@ -258,7 +258,10 @@ struct GpuiMcpWizardEffects;
 
 impl McpWizardEffects for GpuiMcpWizardEffects {
     fn copy(&mut self, value: &str, cx: &mut App) {
-        cx.write_to_clipboard(ClipboardItem::new_string(value.to_owned()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(value.to_owned()),
+        );
     }
 
     fn open(&mut self, url: &str, cx: &mut App) {
@@ -1738,7 +1741,10 @@ impl AccessPanel {
         } else {
             &created.credential.credential
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(value.clone()),
+        );
         self.mutation_notice = Some(
             if copy_link {
                 "Pairing link copied."
@@ -2211,7 +2217,7 @@ impl AccessPanel {
                 Icon::new(Icons::ChevronRight)
                     .size(px(14.))
                     .text_color(theme.muted_foreground)
-                    .when(open, |icon| icon.rotate(gpui::percentage(0.25))),
+                    .when(open, |icon| icon.rotate(gpui::turns(0.25))),
             )
             .child(
                 div()
@@ -3100,7 +3106,10 @@ impl AccessPanel {
             .debug_selector(|| "settings-access-mcp-copy".to_owned())
             .child(tr("Copy"))
             .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone()));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string(copy_url.clone()),
+                );
                 view.update(cx, |this, cx| {
                     this.notice(
                         tr("MCP URL copied"),
@@ -4311,20 +4320,20 @@ mod tests {
         }
     }
 
-    fn open_panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_panel(
+        cx: &mut gpui::TestAppContext,
         data: ScopeData,
     ) -> (
         Entity<AccessPanel>,
         Entity<ScopeBar>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
         let mut scope = None;
         let mut panel = None;
-        let (_host, cx) = cx.add_window_view(|window, cx| {
+        let (_host, mut cx) = cx.add_window_view(|window, cx| {
             let bar = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(data, cx);
@@ -4389,7 +4398,7 @@ mod tests {
             window.activate_window();
             window.draw(cx).clear(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
@@ -4398,7 +4407,7 @@ mod tests {
             .unwrap_or_else(|| panic!("missing debug bounds for {selector}"))
             .center();
         cx.simulate_click(point, gpui::Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn snapshot(label: &str) -> serde_json::Value {
@@ -4427,7 +4436,7 @@ mod tests {
 
     #[gpui::test]
     fn renders_the_picker_permissions_and_authorized_clients(cx: &mut gpui::TestAppContext) {
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, access_permission()),
@@ -4480,7 +4489,7 @@ mod tests {
 
     #[gpui::test]
     fn renders_connect_devices_and_loads_their_approval_setting(cx: &mut gpui::TestAppContext) {
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -4542,7 +4551,7 @@ mod tests {
         let linked = "linked-access";
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, access_permission()),
@@ -4573,7 +4582,7 @@ mod tests {
     fn scope_loss_ends_the_stream_clears_clients_and_ignores_late_replies(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, scope, calls, cx) = open_panel(
+        let (panel, scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, access_permission())]),
         );
@@ -4631,7 +4640,7 @@ mod tests {
         let linked = "linked-stale";
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, access_permission()),
@@ -4685,7 +4694,7 @@ mod tests {
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
         let mut linked_environment = environment(linked, true, full_permission());
         linked_environment.display_url = "https://fixture.example".to_owned();
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -4804,7 +4813,10 @@ mod tests {
                 })
         }));
         click(cx, "settings-access-copy-link");
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        let copied = cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())
+        });
         assert_eq!(
             copied.as_deref(),
             Some("https://fixture.example/pair#token=FIXTURE-CODE")
@@ -4845,7 +4857,7 @@ mod tests {
         let linked = "linked-revoke";
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -4928,7 +4940,7 @@ mod tests {
 
     #[gpui::test]
     fn scope_loss_discards_pending_and_cached_pairing_credentials(cx: &mut gpui::TestAppContext) {
-        let (panel, scope, calls, cx) = open_panel(
+        let (panel, scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -4988,7 +5000,7 @@ mod tests {
         let linked = "linked-stale-mutation";
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -5108,7 +5120,7 @@ mod tests {
     fn more_actions_show_the_managed_notice_and_pin_the_real_environment(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -5149,7 +5161,7 @@ mod tests {
         state.machine = MachineKind::Desktop;
         state.detected_machine = Some(MachineKind::Desktop);
         environment_state::put(state);
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -5216,7 +5228,7 @@ mod tests {
         let linked = "linked-rename";
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -5270,7 +5282,7 @@ mod tests {
 
     #[gpui::test]
     fn rename_failure_keeps_the_dialog_and_its_error(cx: &mut gpui::TestAppContext) {
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -5309,7 +5321,7 @@ mod tests {
 
     #[gpui::test]
     fn approval_switch_distinguishes_saving_failure_and_success(cx: &mut gpui::TestAppContext) {
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -5401,7 +5413,7 @@ mod tests {
         let linked = "linked-tunnel-approval";
         let (actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(actions));
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -5471,7 +5483,7 @@ mod tests {
         let linked = "linked-preview-tunnel";
         let (sender, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(sender));
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -5561,7 +5573,7 @@ mod tests {
         assert!(local_mcp_url("https://user@example.com").is_none());
         let mut primary = environment("primary", true, full_permission());
         primary.display_url = "http://127.0.0.1:3773".to_owned();
-        let (panel, scope, calls, cx) = open_panel(cx, scope_data(vec![primary.clone()]));
+        let (panel, scope, calls, ref mut cx) = open_panel(cx, scope_data(vec![primary.clone()]));
         let (cloud_token, cloud_call, _) = next_rpc(&calls);
         assert_eq!(cloud_call, Call::CloudLinkState);
         let (token, _, _) = next_action(&calls);
@@ -5574,7 +5586,10 @@ mod tests {
         );
         assert!(cx.debug_bounds("settings-access-mcp-url").is_some());
         click(cx, "settings-access-mcp-copy");
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        let copied = cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())
+        });
         assert_eq!(copied.as_deref(), Some("http://127.0.0.1:3773/mcp"));
 
         cx.update(|_, cx| {
@@ -5593,7 +5608,10 @@ mod tests {
         });
         draw(cx);
         click(cx, "settings-access-mcp-copy");
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        let copied = cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())
+        });
         assert_eq!(copied.as_deref(), Some("https://tunnel.example.test/mcp"));
 
         primary.permission = access_permission();
@@ -5602,7 +5620,10 @@ mod tests {
         });
         draw(cx);
         click(cx, "settings-access-mcp-copy");
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        let copied = cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())
+        });
         assert_eq!(copied.as_deref(), Some("http://127.0.0.1:3773/mcp"));
         assert!(cx.debug_bounds("settings-access-approval").is_none());
     }
@@ -5620,7 +5641,7 @@ mod tests {
         primary.display_url = "http://127.0.0.1:3773".to_owned();
         let mut linked_environment = environment(linked, true, full_permission());
         linked_environment.display_url = "https://linked.example".to_owned();
-        let (panel, _scope, primary_calls, cx) =
+        let (panel, _scope, primary_calls, ref mut cx) =
             open_panel(cx, scope_data(vec![primary, linked_environment]));
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -5728,7 +5749,7 @@ mod tests {
         for base in ["http://127.0.0.1:3773", "http://[::1]:3773"] {
             let mut primary = environment("primary", true, full_permission());
             primary.display_url = base.to_owned();
-            let (panel, _scope, calls, visual) = open_panel(cx, scope_data(vec![primary]));
+            let (panel, _scope, calls, ref mut visual) = open_panel(cx, scope_data(vec![primary]));
             let (stream, call, _) = next_action(&calls);
             assert_eq!(call, Call::SubscribeAuthAccess);
             let mut config = config_payload(false, true, true, false);
@@ -5787,7 +5808,7 @@ mod tests {
 
     #[gpui::test]
     fn advertised_endpoints_show_offline_and_read_only_states(cx: &mut gpui::TestAppContext) {
-        let (panel, scope, calls, cx) = open_panel(
+        let (panel, scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -5864,7 +5885,7 @@ mod tests {
 
     #[gpui::test]
     fn publish_activity_and_hold_webhooks_write_preferences(cx: &mut gpui::TestAppContext) {
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -5990,7 +6011,7 @@ mod tests {
 
     #[gpui::test]
     fn cloud_preference_failure_keeps_state_and_refreshes(cx: &mut gpui::TestAppContext) {
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -6067,7 +6088,7 @@ mod tests {
         let linked = "linked-cloud-preferences";
         let (sender, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(sender));
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -6130,15 +6151,15 @@ mod tests {
         crate::environments::set_sender_for_test(linked, None);
     }
 
-    fn open_signed_in_publish<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_signed_in_publish(
+        cx: &mut gpui::TestAppContext,
         state: serde_json::Value,
     ) -> (
         Entity<AccessPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -6148,12 +6169,12 @@ mod tests {
         prime_config(
             &panel,
             &calls,
-            cx,
+            &mut cx,
             token,
             config_payload(false, true, true, false),
         );
-        set_cloud_signed_in(&panel, cx, true);
-        load_cloud(&panel, cx, cloud_token, state);
+        set_cloud_signed_in(&panel, &mut cx, true);
+        load_cloud(&panel, &mut cx, cloud_token, state);
         (panel, calls, cx)
     }
 
@@ -6174,7 +6195,7 @@ mod tests {
     fn disabling_publish_on_a_publish_only_link_unlinks_and_refreshes(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = open_signed_in_publish(
+        let (panel, calls, ref mut cx) = open_signed_in_publish(
             cx,
             json!({
                 "linked": true,
@@ -6213,7 +6234,7 @@ mod tests {
     fn publish_activity_links_before_enabling_and_keeps_tunnel_intent(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = open_signed_in_publish(
+        let (panel, calls, ref mut cx) = open_signed_in_publish(
             cx,
             json!({
                 "linked": false,
@@ -6253,7 +6274,7 @@ mod tests {
         assert_eq!(call, Call::CloudLinkState);
         assert_no_cloud_write(&calls);
 
-        let (panel, calls, cx) = open_signed_in_publish(
+        let (panel, calls, ref mut cx) = open_signed_in_publish(
             cx,
             json!({
                 "linked": false,
@@ -6304,7 +6325,7 @@ mod tests {
             Some(true)
         );
 
-        let (_panel, calls, cx) = open_signed_in_publish(
+        let (_panel, calls, ref mut cx) = open_signed_in_publish(
             cx,
             json!({
                 "linked": false,
@@ -6318,7 +6339,7 @@ mod tests {
         assert_eq!(call, Call::CloudEnvironmentLink);
         assert_eq!(payload, json!({"managedTunnelsEnabled": true}));
 
-        let (_panel, calls, cx) = open_signed_in_publish(
+        let (_panel, calls, ref mut cx) = open_signed_in_publish(
             cx,
             json!({
                 "linked": true,
@@ -6339,7 +6360,7 @@ mod tests {
         let linked = "linked-publish-activity";
         let (sender, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(sender));
-        let (panel, _scope, primary_calls, cx) = open_panel(
+        let (panel, _scope, primary_calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -6426,7 +6447,7 @@ mod tests {
             ScopeRequirement::RelayRead.as_str(),
             ScopeRequirement::RelayWrite.as_str(),
         ]);
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, read_write)]),
         );
@@ -6464,7 +6485,7 @@ mod tests {
             ScopeRequirement::OrchestrationRead.as_str(),
             ScopeRequirement::RelayRead.as_str(),
         ]);
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, read_only)]),
         );
@@ -6498,7 +6519,7 @@ mod tests {
         click(cx, "settings-access-publish-agent-activity-switch");
         assert!(calls.try_recv().is_err());
 
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -6533,7 +6554,7 @@ mod tests {
 
         // Signed out, a host-managed environment hides both rows; a publish-only host keeps
         // the publish row with a sign-in control.
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -6640,7 +6661,7 @@ mod tests {
             PermissionState::granted(ScopeRequirement::EnvironmentMaintain),
         );
         linked.display_url = "http://linked.example:3773".to_owned();
-        let (panel, _scope, _calls, cx) = open_panel(cx, scope_data(vec![linked]));
+        let (panel, _scope, _calls, ref mut cx) = open_panel(cx, scope_data(vec![linked]));
         draw(cx);
         assert!(cx.debug_bounds("settings-access-version").is_some());
         click(cx, "settings-access-version-update");
@@ -6690,7 +6711,7 @@ mod tests {
             true,
             PermissionState::granted(ScopeRequirement::EnvironmentMaintain),
         );
-        let (panel, _scope, _calls, cx) = open_panel(cx, scope_data(vec![linked]));
+        let (panel, _scope, _calls, ref mut cx) = open_panel(cx, scope_data(vec![linked]));
         draw(cx);
         assert!(cx.debug_bounds("settings-access-version").is_some());
         click(cx, "settings-access-version-update");
@@ -6737,7 +6758,7 @@ mod tests {
             true,
             PermissionState::granted(ScopeRequirement::EnvironmentMaintain),
         );
-        let (_panel, _scope, _calls, cx) = open_panel(cx, scope_data(vec![linked]));
+        let (_panel, _scope, _calls, ref mut cx) = open_panel(cx, scope_data(vec![linked]));
         draw(cx);
         assert!(cx.debug_bounds("settings-access-version").is_some());
         assert!(cx.debug_bounds("settings-access-version-update").is_none());
@@ -6756,7 +6777,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let (_panel, _scope, _calls, cx) = open_panel(
+        let (_panel, _scope, _calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment(id, true, PermissionState::denied())]),
         );
@@ -6794,7 +6815,7 @@ mod tests {
         primary.display_url = "https://primary.example".to_owned();
         let mut linked_environment = environment(linked, true, full_permission());
         linked_environment.display_url = "https://linked.example".to_owned();
-        let (panel, _scope, primary_calls, cx) =
+        let (panel, _scope, primary_calls, ref mut cx) =
             open_panel(cx, scope_data(vec![primary, linked_environment]));
         let _ = next_action(&primary_calls);
         cx.update(|_, cx| {
@@ -6814,7 +6835,10 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("settings-mcp-url").is_some());
         click(cx, "settings-mcp-copy-url");
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        let copied = cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())
+        });
         assert_eq!(copied.as_deref(), Some("https://linked.example/mcp"));
 
         click(cx, "settings-mcp-get-code");
@@ -6843,7 +6867,10 @@ mod tests {
         });
         draw(cx);
         click(cx, "settings-mcp-copy-code");
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        let copied = cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())
+        });
         assert_eq!(copied.as_deref(), Some("AUTO-FIXTURE-CODE"));
         assert!(!has_mutation(&primary_calls));
         crate::environments::set_sender_for_test(linked, None);
@@ -6853,7 +6880,7 @@ mod tests {
     fn mcp_wizard_uses_the_selected_environment_tunnel_route(cx: &mut gpui::TestAppContext) {
         let mut primary = environment("primary", true, full_permission());
         primary.display_url = "http://127.0.0.1:3773".to_owned();
-        let (panel, _scope, calls, cx) = open_panel(cx, scope_data(vec![primary]));
+        let (panel, _scope, calls, ref mut cx) = open_panel(cx, scope_data(vec![primary]));
         let (cloud_token, call, _) = next_rpc(&calls);
         assert_eq!(call, Call::CloudLinkState);
         let (stream, _, _) = next_action(&calls);
@@ -6878,7 +6905,10 @@ mod tests {
         click(cx, "settings-mcp-next");
         draw(cx);
         click(cx, "settings-mcp-copy-url");
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        let copied = cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())
+        });
         assert_eq!(copied.as_deref(), Some("https://tunnel.example.test/mcp"));
     }
 
@@ -6886,7 +6916,7 @@ mod tests {
     fn mcp_wizard_shows_missing_route_for_plain_http_lan(cx: &mut gpui::TestAppContext) {
         let mut plain_http = environment("primary", true, full_permission());
         plain_http.display_url = "http://192.168.1.42:3773".to_owned();
-        let (panel, _scope, calls, cx) = open_panel(cx, scope_data(vec![plain_http]));
+        let (panel, _scope, calls, ref mut cx) = open_panel(cx, scope_data(vec![plain_http]));
         let (stream, _, _) = next_action(&calls);
         prime_config(&panel, &calls, cx, stream, mcp_config(false));
         open_mcp(&panel, cx);
@@ -6897,7 +6927,7 @@ mod tests {
     fn mcp_wizard_read_only_cannot_grant_access(cx: &mut gpui::TestAppContext) {
         let mut read_only = environment("primary", true, read_only_permission());
         read_only.display_url = "https://linked.example".to_owned();
-        let (panel, _scope, calls, cx) = open_panel(cx, scope_data(vec![read_only]));
+        let (panel, _scope, calls, ref mut cx) = open_panel(cx, scope_data(vec![read_only]));
         let (stream, _, _) = next_action(&calls);
         prime_config(&panel, &calls, cx, stream, mcp_config(false));
         open_mcp(&panel, cx);
@@ -6919,7 +6949,7 @@ mod tests {
     fn mcp_wizard_preserves_managed_policy_denial(cx: &mut gpui::TestAppContext) {
         let mut managed = environment("primary", true, full_permission());
         managed.display_url = "https://linked.example".to_owned();
-        let (panel, _scope, calls, cx) = open_panel(cx, scope_data(vec![managed]));
+        let (panel, _scope, calls, ref mut cx) = open_panel(cx, scope_data(vec![managed]));
         let (stream, _, _) = next_action(&calls);
         prime_config(&panel, &calls, cx, stream, mcp_config(true));
         open_mcp(&panel, cx);
@@ -6928,7 +6958,7 @@ mod tests {
 
     #[gpui::test]
     fn mcp_wizard_opens_for_a_disconnected_environment(cx: &mut gpui::TestAppContext) {
-        let (panel, _scope, _calls, cx) = open_panel(
+        let (panel, _scope, _calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -6972,7 +7002,7 @@ mod tests {
         environment_prefs::set_default_advertised_endpoint("primary", None);
         let mut primary = environment("primary", true, full_permission());
         primary.display_url = "http://127.0.0.1:3773".to_owned();
-        let (panel, scope, calls, cx) = open_panel(cx, scope_data(vec![primary]));
+        let (panel, scope, calls, ref mut cx) = open_panel(cx, scope_data(vec![primary]));
         let (stream, _, _) = next_action(&calls);
         prime_config(&panel, &calls, cx, stream, mcp_config(false));
         open_mcp(&panel, cx);
@@ -6982,7 +7012,10 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("settings-mcp-copy-command-1").is_some());
         click(cx, "settings-mcp-copy-command-1");
-        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        let copied = cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())
+        });
         assert_eq!(
             copied.as_deref(),
             Some(
@@ -7021,15 +7054,15 @@ mod tests {
         ));
     }
 
-    fn managed_network_panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn managed_network_panel(
+        cx: &mut gpui::TestAppContext,
         config: serde_json::Value,
     ) -> (
         Entity<AccessPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, full_permission())]),
         );
@@ -7044,7 +7077,7 @@ mod tests {
                 cx.notify();
             });
         });
-        prime_config(&panel, &calls, cx, token, config);
+        prime_config(&panel, &calls, &mut cx, token, config);
         (panel, calls, cx)
     }
 
@@ -7069,7 +7102,7 @@ mod tests {
 
     #[gpui::test]
     fn managed_policy_blocks_local_network_exposure(cx: &mut gpui::TestAppContext) {
-        let (panel, _calls, cx) = managed_network_panel(cx, mcp_config(true));
+        let (panel, _calls, ref mut cx) = managed_network_panel(cx, mcp_config(true));
         click(cx, "settings-access-network-access-switch");
         assert!(cx.update(|_, cx| panel.read(cx).confirm.is_none()));
         cx.update(|_, cx| {
@@ -7091,7 +7124,7 @@ mod tests {
     fn network_access_switch_confirms_and_saves_the_desired_mode(cx: &mut gpui::TestAppContext) {
         let mut config = config_payload(false, true, true, false);
         config["auth"] = json!({"policy": "loopback-browser"});
-        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        let (panel, _calls, ref mut cx) = managed_network_panel(cx, config);
         assert!(cx.debug_bounds("settings-access-network-access").is_some());
         click(cx, "settings-access-network-access-switch");
         assert!(cx.update(|_, cx| {
@@ -7132,7 +7165,7 @@ mod tests {
     fn attached_server_shows_the_read_only_network_access_row(cx: &mut gpui::TestAppContext) {
         let mut config = config_payload(false, true, true, false);
         config["auth"] = json!({"policy": "loopback-browser"});
-        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        let (panel, _calls, ref mut cx) = managed_network_panel(cx, config);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.desktop_managed = false;
@@ -7160,7 +7193,7 @@ mod tests {
         config["remoteOpenTargets"] = json!([
             {"kind": "tailscale", "host": "host.tailnet.ts.net"}
         ]);
-        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        let (panel, _calls, ref mut cx) = managed_network_panel(cx, config);
         cx.update(|_, cx| {
             panel.update(cx, |panel, _| {
                 panel.exposure.active.server_exposure_mode = ServerExposureMode::NetworkAccessible;
@@ -7211,7 +7244,7 @@ mod tests {
     #[gpui::test]
     fn tailscale_setup_previews_the_local_magicdns_host_without_ssh(cx: &mut gpui::TestAppContext) {
         let config = config_payload(false, true, true, false);
-        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        let (panel, _calls, ref mut cx) = managed_network_panel(cx, config);
         inject_tailscale_status(
             &panel,
             cx,
@@ -7253,7 +7286,7 @@ mod tests {
         config["directEndpoints"] = json!([
             {"kind": "tailnet", "httpBaseUrl": "http://100.84.12.7:3773/"}
         ]);
-        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        let (panel, _calls, ref mut cx) = managed_network_panel(cx, config);
         inject_tailscale_status(
             &panel,
             cx,
@@ -7296,7 +7329,7 @@ mod tests {
         config["directEndpoints"] = json!([
             {"kind": "tailnet", "httpBaseUrl": "http://100.84.12.7:3773/"}
         ]);
-        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        let (panel, _calls, ref mut cx) = managed_network_panel(cx, config);
         inject_tailscale_status(
             &panel,
             cx,
@@ -7321,7 +7354,7 @@ mod tests {
 
     #[gpui::test]
     fn local_tailscale_is_not_read_for_a_disconnected_environment(cx: &mut gpui::TestAppContext) {
-        let (panel, _scope, _calls, cx) = open_panel(
+        let (panel, _scope, _calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", false, full_permission())]),
         );
@@ -7349,7 +7382,7 @@ mod tests {
     #[gpui::test]
     fn local_tailscale_host_does_not_leak_into_a_linked_environment(cx: &mut gpui::TestAppContext) {
         let linked = "linked-local-tailscale";
-        let (panel, _scope, _calls, cx) = open_panel(
+        let (panel, _scope, _calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![
                 environment("primary", true, full_permission()),
@@ -7388,7 +7421,7 @@ mod tests {
         config["directEndpoints"] = json!([
             {"kind": "tailnet", "httpBaseUrl": "http://100.84.12.7:3773/"}
         ]);
-        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        let (panel, _calls, ref mut cx) = managed_network_panel(cx, config);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.endpoints_expanded = true;
@@ -7411,7 +7444,7 @@ mod tests {
         config["directEndpoints"] = json!([
             {"kind": "tailnet", "httpBaseUrl": "https://host.tailnet.ts.net/"}
         ]);
-        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        let (panel, _calls, ref mut cx) = managed_network_panel(cx, config);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.exposure.active.tailscale_serve_enabled = true;
@@ -7438,7 +7471,7 @@ mod tests {
     fn a_failed_restart_keeps_the_saved_exposure_and_reports_it(cx: &mut gpui::TestAppContext) {
         let mut config = config_payload(false, true, true, false);
         config["auth"] = json!({"policy": "loopback-browser"});
-        let (panel, _calls, cx) = managed_network_panel(cx, config);
+        let (panel, _calls, ref mut cx) = managed_network_panel(cx, config);
         cx.update(|_, cx| {
             panel.update(cx, |panel, _| {
                 panel.restart_backend = Arc::new(|_| Err("synthetic restart failure".into()));
@@ -7463,7 +7496,7 @@ mod tests {
 
     #[gpui::test]
     fn exposure_writes_need_managed_primary_and_maintain_permission(cx: &mut gpui::TestAppContext) {
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment(
                 "primary",
@@ -7498,7 +7531,7 @@ mod tests {
 
     #[gpui::test]
     fn t3_connect_row_shows_reachability_links_and_scope_notices(cx: &mut gpui::TestAppContext) {
-        let (_panel, calls, cx) = open_signed_in_publish(
+        let (_panel, calls, ref mut cx) = open_signed_in_publish(
             cx,
             json!({
                 "linked": true,
@@ -7550,7 +7583,7 @@ mod tests {
             "linkableHere": true,
         });
         unreachable["tunnelHostname"] = json!("env.example.com");
-        let (_panel, _calls, cx) = open_signed_in_publish(cx, unreachable);
+        let (_panel, _calls, ref mut cx) = open_signed_in_publish(cx, unreachable);
         draw(cx);
         assert!(
             cx.debug_bounds("settings-access-t3-connect-reachability")
@@ -7566,7 +7599,7 @@ mod tests {
             ScopeRequirement::OrchestrationRead.as_str(),
             ScopeRequirement::RelayWrite.as_str(),
         ]);
-        let (panel, _scope, calls, cx) = open_panel(
+        let (panel, _scope, calls, ref mut cx) = open_panel(
             cx,
             scope_data(vec![environment("primary", true, relay_write_only)]),
         );
@@ -7579,7 +7612,7 @@ mod tests {
         );
         let _ = panel;
 
-        let (panel, _calls, cx) = open_signed_in_publish(
+        let (panel, _calls, ref mut cx) = open_signed_in_publish(
             cx,
             json!({
                 "linked": false,
@@ -7595,7 +7628,7 @@ mod tests {
                 .is_some()
         );
 
-        let (panel, calls, cx) = open_signed_in_publish(
+        let (panel, calls, ref mut cx) = open_signed_in_publish(
             cx,
             json!({
                 "linked": false,
@@ -7610,7 +7643,7 @@ mod tests {
         assert_eq!(payload, json!({"managedTunnelsEnabled": true}));
         let _ = panel;
 
-        let (panel, _calls, cx) = open_signed_in_publish(
+        let (panel, _calls, ref mut cx) = open_signed_in_publish(
             cx,
             json!({
                 "linked": true,

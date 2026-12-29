@@ -332,7 +332,10 @@ pub(crate) struct GpuiMcpSignInEffects;
 
 impl McpSignInEffects for GpuiMcpSignInEffects {
     fn copy(&mut self, value: &str, cx: &mut App) {
-        cx.write_to_clipboard(ClipboardItem::new_string(value.to_owned()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(value.to_owned()),
+        );
     }
 
     fn open(&mut self, url: &McpAuthorizationUrl, cx: &mut App) {
@@ -903,21 +906,21 @@ mod tests {
         draw(cx);
     }
 
-    fn open<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open(
+        cx: &mut gpui::TestAppContext,
     ) -> (
         Entity<McpSignInDialog<TestEffects>>,
         async_channel::Receiver<Action>,
         Rc<RefCell<Vec<Seen>>>,
         Rc<RefCell<Vec<McpSignInDialogEvent>>>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls): (ActionSender, _) = async_channel::unbounded();
         let rpc = McpGatewayRpc::new(actions);
         let seen = Rc::new(RefCell::new(Vec::new()));
         let effects = TestEffects { seen: seen.clone() };
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let dialog =
                 cx.new(|cx| McpSignInDialog::with_effects("linear", rpc, effects, window, cx));
             Host { dialog }
@@ -931,7 +934,7 @@ mod tests {
             })
             .detach();
         });
-        draw(cx);
+        draw(&mut cx);
         (dialog, calls, seen, events, cx)
     }
 
@@ -954,7 +957,7 @@ mod tests {
 
     #[gpui::test]
     fn dialog_opens_copies_and_completes_with_test_effects(cx: &mut gpui::TestAppContext) {
-        let (dialog, calls, seen, events, cx) = open(cx);
+        let (dialog, calls, seen, events, ref mut cx) = open(cx);
         let (start_token, call, _) = next_call(&calls);
         assert_eq!(call, Call::McpGatewaySignInStart);
         ready(&dialog, start_token, cx);
@@ -997,7 +1000,7 @@ mod tests {
 
     #[gpui::test]
     fn start_failure_shows_retry_and_cancel_ignores_a_late_response(cx: &mut gpui::TestAppContext) {
-        let (dialog, calls, _, events, cx) = open(cx);
+        let (dialog, calls, _, events, ref mut cx) = open(cx);
         let (start_token, _, _) = next_call(&calls);
         cx.update(|_, cx| {
             dialog.update(cx, |dialog, cx| {
@@ -1037,7 +1040,7 @@ mod tests {
 
     #[gpui::test]
     fn complete_failure_keeps_the_callback_and_finish_action(cx: &mut gpui::TestAppContext) {
-        let (dialog, calls, _, _, cx) = open(cx);
+        let (dialog, calls, _, _, ref mut cx) = open(cx);
         let (start_token, _, _) = next_call(&calls);
         ready(&dialog, start_token, cx);
         let callback = cx.update(|_, cx| dialog.read(cx).callback.clone());

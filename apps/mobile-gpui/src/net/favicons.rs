@@ -205,7 +205,7 @@ fn thumbnail<const SIDE: u32>(bytes: &[u8]) -> Option<Image> {
         }
         canvas.encode_png().ok()?
     };
-    Some(Image::from_bytes(ImageFormat::Png, png))
+    Some(Image::from_bytes(ImageFormat::PNG, png))
 }
 
 #[cfg(test)]

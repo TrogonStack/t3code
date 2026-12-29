@@ -18,7 +18,7 @@ use crate::net::requests::{Approval, Question, QuestionChoice, Requests, UserInp
 use crate::net::{UsageReport, archive, branches, inspect, queue as queue_wire};
 use crate::scheduled as tasks;
 use crate::shell_model::Shell;
-use gpui::{AnyWindowHandle, HeadlessAppContext, VisualTestContext, point, size};
+use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext, point, size};
 use serde_json::{Value, json};
 use std::{borrow::Cow, cell::Cell, path::PathBuf, sync::Arc, time::Duration};
 
@@ -65,7 +65,6 @@ enum Look {
 }
 
 struct Phone {
-    headless: HeadlessAppContext,
     cx: VisualTestContext,
     window: AnyWindowHandle,
     view: Entity<App>,
@@ -78,11 +77,10 @@ struct Phone {
 impl Phone {
     fn new(dir: PathBuf, look: Look, servers: &[&str]) -> Self {
         CLOCK.set(Some(NOW_MS));
-        let mut headless = HeadlessAppContext::with_platform(
-            Arc::new(gpui_apple::AppleTextSystem::new()),
-            Arc::new(()),
-            gpui_platform::current_headless_renderer,
-        );
+        let headless = TestAppContext::builder()
+            .with_text_system(gpui_platform::current_text_system())
+            .with_renderer_factory(gpui_platform::current_headless_renderer)
+            .build();
         headless
             .text_system()
             .add_fonts(vec![
@@ -120,7 +118,7 @@ impl Phone {
         let (commands, calls) = async_channel::unbounded();
         let mut view = None;
         let window = headless
-            .open_window(size(px(WIDTH), px(HEIGHT)), |window, cx| {
+            .open_headless_window(size(px(WIDTH), px(HEIGHT)), |window, cx| {
                 let app = cx.new(|cx| App::new(commands, window, cx));
                 view = Some(app.clone());
                 cx.new(|cx| {
@@ -130,14 +128,9 @@ impl Phone {
             })
             .expect("open headless window");
         let window = AnyWindowHandle::from(window);
-        headless.simulate_window_scale_factor_change(window, SCALE);
-
-        let mut cx = VisualTestContext::from_window(window, &gpui::TestAppContext::single());
-        cx.cx.app = headless.app.clone();
-        cx.cx.background_executor = headless.background_executor.clone();
-        cx.cx.foreground_executor = headless.foreground_executor.clone();
+        let cx = VisualTestContext::from_window(window, &headless);
+        cx.simulate_scale_factor_change(SCALE);
         let mut phone = Self {
-            headless,
             cx,
             window,
             view: view.expect("app view"),
@@ -233,14 +226,20 @@ impl Phone {
         self.draw();
         self.draw();
         let image = self
-            .headless
+            .cx
             .capture_screenshot(self.window)
             .expect("render screenshot");
+        let size = image.size();
+        let (width, height) = (u32::from(size.width), u32::from(size.height));
         assert_eq!(
-            image.dimensions(),
+            (width, height),
             ((WIDTH * SCALE) as u32, (HEIGHT * SCALE) as u32)
         );
-        image
+        let mut pixels = image.into_bytes();
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        image::RgbaImage::from_raw(width, height, pixels).expect("valid screenshot dimensions")
     }
 
     fn shot(&mut self, name: &str) {
@@ -631,9 +630,7 @@ impl Phone {
 
     fn query(&mut self, text: &str) -> u64 {
         self.type_text(text);
-        self.cx
-            .read(|cx| cx.background_executor().clone())
-            .advance_clock(Duration::from_millis(121));
+        self.cx.advance_clock(Duration::from_millis(121));
         self.cx.run_until_parked();
         self.draw();
         self.call(|_, command| match command {

@@ -16,11 +16,17 @@ pub(super) struct Pull {
 
 impl Pull {
     /// Follows a touch. True when it lets go far enough down to refresh.
-    pub(super) fn follow(&mut self, event: &ScrollEvent, at_top: bool, ready: bool) -> bool {
+    pub(super) fn follow(
+        &mut self,
+        event: &ScrollEvent,
+        viewport: gpui::Size<Pixels>,
+        at_top: bool,
+        ready: bool,
+    ) -> bool {
         if event.source != gpui::ScrollSource::Touch {
             return false;
         }
-        let delta = event.delta.pixel_delta(px(20.)).y;
+        let delta = event.delta.pixel_delta(px(20.), viewport).y;
         // Momentum sends more Moved events after Ended, so only Started begins a pull.
         let distance = match event.touch_phase {
             TouchPhase::Started if ready => delta,

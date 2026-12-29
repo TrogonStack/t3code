@@ -3693,7 +3693,10 @@ impl ProvidersPanel {
                     .text_size(px(12.))
                     .child(tr("Copy update command"))
                     .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                        cx.write_clipboard(
+                            gpui::ClipboardKind::Standard,
+                            ClipboardItem::new_string(command.clone()),
+                        );
                     })
                     .into_any_element()
             });
@@ -4787,7 +4790,7 @@ mod tests {
     ) -> (
         Entity<ProvidersPanel>,
         async_channel::Receiver<Action>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
@@ -4821,11 +4824,11 @@ mod tests {
     ) -> (
         Entity<ProvidersPanel>,
         async_channel::Receiver<Action>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut scope = ScopeBar::new(window, cx);
                 scope.set_data(data, cx);
@@ -4964,7 +4967,7 @@ mod tests {
     fn grok_account_note_follows_the_server_authentication_capability(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, _calls, cx) =
+        let (panel, _calls, ref mut cx) =
             open(cx, scope(permissions(&[ScopeRequirement::ProvidersManage])));
         let mut grok = provider("cursor", "cursor", "Grok Build", Value::Null);
         grok["setup"] = json!({"canAuthenticate": false, "canInstall": false});
@@ -4986,7 +4989,7 @@ mod tests {
             ScopeRequirement::SettingsWrite,
             ScopeRequirement::ProvidersManage,
         ]);
-        let (panel, calls, cx) = open(cx, scope(granted));
+        let (panel, calls, ref mut cx) = open(cx, scope(granted));
         cx.update(|window, cx| {
             window.resize(gpui::size(px(800.), px(1400.)));
             panel.update(cx, |panel, cx| panel.set_container(720., cx));
@@ -5191,7 +5194,7 @@ mod tests {
             ),
             environment(linked, permissions(&[ScopeRequirement::OrchestrationRead])),
         ]);
-        let (panel, primary_calls, cx) = open(cx, data);
+        let (panel, primary_calls, ref mut cx) = open(cx, data);
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
         let primary_settings = json!({
@@ -5269,7 +5272,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope_data(vec![
                 environment("primary", grants.clone()),
@@ -5317,7 +5320,7 @@ mod tests {
             environment(first, permissions(&[ScopeRequirement::OrchestrationRead])),
             environment(second, permissions(&[ScopeRequirement::OrchestrationRead])),
         ]);
-        let (panel, _, cx) = open(cx, data);
+        let (panel, _, ref mut cx) = open(cx, data);
         let (first_actions, first_calls) = async_channel::unbounded();
         let (second_actions, second_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(first, Some(first_actions));
@@ -5378,7 +5381,7 @@ mod tests {
             environment("primary", permissions(&[ScopeRequirement::SettingsWrite])),
             environment(linked, permissions(&[ScopeRequirement::OrchestrationRead])),
         ]);
-        let (panel, _, cx) = open(cx, data);
+        let (panel, _, ref mut cx) = open(cx, data);
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
         let catalog = Catalog::decode(provider_config(
@@ -5539,7 +5542,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let (panel, _, cx) = open(cx, data);
+        let (panel, _, ref mut cx) = open(cx, data);
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
         let primary_settings = json!({"favorites": [{"provider": "codex", "model": "primary"}]});
@@ -5597,7 +5600,7 @@ mod tests {
             ScopeRequirement::OrchestrationRead,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope_data(vec![
                 environment("primary", grants.clone()),
@@ -5672,7 +5675,7 @@ mod tests {
         let allowed_scope = data(PermissionState::granted(ScopeRequirement::ProvidersManage));
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, ref mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut scope = ScopeBar::new(window, cx);
                 scope.set_data(initial_scope, cx);
@@ -5727,7 +5730,7 @@ mod tests {
 
     #[gpui::test]
     fn update_all_sends_scoped_updates_and_applies_replies(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(PermissionState::granted(ScopeRequirement::ProvidersManage)),
         );
@@ -5813,7 +5816,7 @@ mod tests {
 
     #[gpui::test]
     fn update_all_counts_only_its_own_requests(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(PermissionState::granted(ScopeRequirement::ProvidersManage)),
         );
@@ -5875,7 +5878,7 @@ mod tests {
             ScopeRequirement::OrchestrationRead,
             ScopeRequirement::ProvidersManage,
         ]);
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope_data(vec![
                 environment("primary", grants.clone()),
@@ -5962,7 +5965,7 @@ mod tests {
 
     #[gpui::test]
     fn editor_updates_show_errors_and_recommended_installs(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(PermissionState::granted(ScopeRequirement::ProvidersManage)),
         );
@@ -6033,7 +6036,7 @@ mod tests {
 
     #[gpui::test]
     fn continue_authentication_sends_consent_and_refreshes(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(PermissionState::granted(ScopeRequirement::ProvidersManage)),
         );
@@ -6068,7 +6071,7 @@ mod tests {
         );
         click(cx, "provider-auth-acpRegistry_antigravity");
         assert!(
-            cx.opened_url().is_none(),
+            cx.platform().opened_url().is_none(),
             "browser waits for server consent"
         );
         let (token, call, payload) = expect_call(&calls);
@@ -6090,7 +6093,7 @@ mod tests {
         assert!(!error);
 
         assert!(
-            cx.opened_url().is_none(),
+            cx.platform().opened_url().is_none(),
             "expired requests do not open the browser"
         );
         click(cx, "provider-auth-acpRegistry_antigravity");
@@ -6102,7 +6105,7 @@ mod tests {
             });
         });
         assert_eq!(
-            cx.opened_url().as_deref(),
+            cx.platform().opened_url().as_deref(),
             Some("https://accounts.google.com/login")
         );
         let (_, call, _) = expect_call(&calls);
@@ -6112,7 +6115,7 @@ mod tests {
 
     #[gpui::test]
     fn managed_policy_and_permissions_hide_update_actions(cx: &mut gpui::TestAppContext) {
-        let (panel, _calls, cx) = open(
+        let (panel, _calls, ref mut cx) = open(
             cx,
             scope(PermissionState::granted(ScopeRequirement::ProvidersManage)),
         );
@@ -6135,7 +6138,7 @@ mod tests {
         assert!(cx.debug_bounds("provider-update-all").is_none());
         assert!(cx.debug_bounds("provider-update-claudeAgent").is_none());
 
-        let (panel, _calls, cx) = open(
+        let (panel, _calls, ref mut cx) = open(
             cx,
             scope(PermissionState::granted(ScopeRequirement::SettingsWrite)),
         );
@@ -6166,7 +6169,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope_data(vec![
                 environment("primary", grants.clone()),
@@ -6270,7 +6273,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope_data(vec![
                 environment("primary", grants.clone()),
@@ -6343,7 +6346,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope_data(vec![
                 environment("primary", grants.clone()),
@@ -6460,7 +6463,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants));
         seed(
             &panel,
             cx,
@@ -6542,7 +6545,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants));
         seed(
             &panel,
             cx,
@@ -6737,7 +6740,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants));
         seed(
             &panel,
             cx,
@@ -6816,7 +6819,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants));
         seed(
             &panel,
             cx,
@@ -6886,7 +6889,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, _calls, cx) = open(cx, scope(grants));
+        let (panel, _calls, ref mut cx) = open(cx, scope(grants));
         seed(
             &panel,
             cx,
@@ -6940,7 +6943,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, _calls, cx) = open(cx, scope(grants));
+        let (panel, _calls, ref mut cx) = open(cx, scope(grants));
         seed(
             &panel,
             cx,
@@ -6983,7 +6986,7 @@ mod tests {
 
     #[gpui::test]
     fn providers_rows_empty_scope_shows_no_missing_note(cx: &mut gpui::TestAppContext) {
-        let (panel, _calls, cx) = open(
+        let (panel, _calls, ref mut cx) = open(
             cx,
             scope(permissions(&[ScopeRequirement::OrchestrationRead])),
         );
@@ -6999,7 +7002,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open(cx, scope(grants));
         seed_local_acp(&panel, cx);
         draw(cx);
         assert!(cx.debug_bounds("provider-arg-add").is_some());
@@ -7053,7 +7056,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open(cx, scope(grants));
         let managed_policy = json!({
             "organization": "Example",
             "limits": {"providers": {"lockedInstanceFields": {"acpRegistry": ["config.commandArgs"]}}}
@@ -7101,7 +7104,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open(cx, scope(grants));
         seed_local_acp(&panel, cx);
         draw(cx);
         assert!(cx.debug_bounds("provider-arg-add").is_some());
@@ -7137,7 +7140,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope_data(vec![
                 environment("primary", grants),
@@ -7171,7 +7174,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope_data(vec![
                 environment("primary", grants.clone()),
@@ -7286,7 +7289,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants));
         let mut runtime = antigravity();
         runtime["installed"] = json!(false);
         seed(
@@ -7387,7 +7390,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants));
         let mut claude = provider("claudeAgent", "claudeAgent", "Claude", Value::Null);
         claude["setup"] = json!({"canAuthenticate": true, "canInstall": true});
         claude["installed"] = json!(false);
@@ -7462,7 +7465,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants));
         let mut runtime = antigravity();
         runtime["installed"] = json!(true);
         runtime["auth"] = json!({
@@ -7586,7 +7589,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants));
         let mut runtime = antigravity();
         runtime["installed"] = json!(true);
         runtime["auth"] = json!({"status": "unauthenticated"});
@@ -7759,7 +7762,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open(cx, scope(grants));
         let mut codex = provider("codex", "codex", "Codex", Value::Null);
         codex["setup"] = json!({"canAuthenticate": true, "canInstall": true});
         codex["runtimePaths"] = json!({"homePath": "/managed/home", "shadowHomePath": null});
@@ -7824,7 +7827,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             scope_data(vec![
                 environment("primary", grants.clone()),
@@ -7888,7 +7891,7 @@ mod tests {
             payload["response"],
             json!({"type": "browser", "action": "accept"})
         );
-        assert!(cx.opened_url().is_none());
+        assert!(cx.platform().opened_url().is_none());
         select_environment(&panel, cx, "primary");
         assert_eq!(
             linked_calls.try_recv().unwrap(),
@@ -7910,7 +7913,7 @@ mod tests {
             });
         });
         assert!(
-            cx.opened_url().is_none(),
+            cx.platform().opened_url().is_none(),
             "stale consent never opens a browser"
         );
         assert!(cx.update(|_, cx| panel.read(cx).setup_sessions.is_empty()));
@@ -7924,7 +7927,7 @@ mod tests {
             ScopeRequirement::ProvidersManage,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = open(cx, scope(grants));
+        let (panel, calls, ref mut cx) = open(cx, scope(grants));
         let mut runtime = antigravity();
         runtime["installed"] = json!(false);
         seed(
@@ -7945,7 +7948,7 @@ mod tests {
     }
     #[gpui::test]
     fn setup_actions_follow_permissions_and_managed_driver_policy(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(permissions(&[ScopeRequirement::OrchestrationRead])),
         );
@@ -7969,7 +7972,7 @@ mod tests {
                 .is_none()
         );
 
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(permissions(&[
                 ScopeRequirement::OrchestrationRead,
@@ -8023,7 +8026,7 @@ mod tests {
                 environments: vec!["primary".to_owned()],
             }],
         };
-        let (panel, calls, cx) = open(cx, data);
+        let (panel, calls, ref mut cx) = open(cx, data);
         seed(
             &panel,
             cx,
@@ -8083,7 +8086,7 @@ mod tests {
     fn acp_sessions_use_the_selected_project_and_protect_imported_sessions(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = open_with_overlay(
+        let (panel, calls, ref mut cx) = open_with_overlay(
             cx,
             scope(permissions(&[
                 ScopeRequirement::OrchestrationRead,
@@ -8224,7 +8227,7 @@ mod tests {
 
     #[gpui::test]
     fn acp_provider_headers_are_write_only_and_can_be_disabled(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             scope(permissions(&[
                 ScopeRequirement::OrchestrationRead,

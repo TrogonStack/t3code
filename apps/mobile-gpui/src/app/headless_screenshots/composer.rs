@@ -26,9 +26,7 @@ impl Phone {
         self.tap("message-input");
         while self.calls.try_recv().is_ok() {}
         self.type_text(text);
-        self.cx
-            .read(|cx| cx.background_executor().clone())
-            .advance_clock(Duration::from_millis(201));
+        self.cx.advance_clock(Duration::from_millis(201));
         self.cx.run_until_parked();
         self.draw();
     }

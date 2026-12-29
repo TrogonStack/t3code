@@ -174,19 +174,19 @@ fn decode(value: &Value) -> Option<Image> {
 fn image_format(bytes: &[u8], content_type: &str) -> Option<ImageFormat> {
     let head = |prefix: &[u8]| bytes.starts_with(prefix);
     if head(&[0x89, b'P', b'N', b'G']) {
-        Some(ImageFormat::Png)
+        Some(ImageFormat::PNG)
     } else if head(&[0xff, 0xd8, 0xff]) {
-        Some(ImageFormat::Jpeg)
+        Some(ImageFormat::JPEG)
     } else if head(b"GIF8") {
-        Some(ImageFormat::Gif)
+        Some(ImageFormat::GIF)
     } else if head(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some(ImageFormat::Webp)
+        Some(ImageFormat::WEBP)
     } else if head(&[0, 0, 1, 0]) {
-        Some(ImageFormat::Ico)
+        Some(ImageFormat::ICO)
     } else if head(b"BM") {
-        Some(ImageFormat::Bmp)
+        Some(ImageFormat::BMP)
     } else if content_type.contains("svg") || looks_like_svg(bytes) {
-        Some(ImageFormat::Svg)
+        Some(ImageFormat::SVG)
     } else {
         None
     }
@@ -214,15 +214,15 @@ mod tests {
     fn formats_come_from_the_bytes() {
         assert_eq!(
             image_format(&[0x89, b'P', b'N', b'G', 0], ""),
-            Some(ImageFormat::Png)
+            Some(ImageFormat::PNG)
         );
         assert_eq!(
             image_format(b"RIFF1234WEBPVP8", ""),
-            Some(ImageFormat::Webp)
+            Some(ImageFormat::WEBP)
         );
         assert_eq!(
             image_format(b"<?xml version=\"1.0\"?><svg/>", "text/plain"),
-            Some(ImageFormat::Svg)
+            Some(ImageFormat::SVG)
         );
         assert_eq!(image_format(b"icns....", "image/icns"), None);
     }

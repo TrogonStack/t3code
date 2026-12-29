@@ -469,7 +469,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (commands, requests) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(commands, window, cx);
             let mut env = Environment::new(1, "https://one.test".into());
@@ -530,7 +530,7 @@ mod tests {
         view.update(cx, |app, cx| app.previews_seen(true, cx));
 
         for _ in 0..3 {
-            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.advance_clock(Duration::from_secs(2));
             cx.run_until_parked();
             let ticket = take(Method::MediaTicket).unwrap();
             ticket.try_send(Ok("pass".into())).unwrap();

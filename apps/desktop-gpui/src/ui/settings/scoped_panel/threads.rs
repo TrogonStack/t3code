@@ -626,19 +626,19 @@ mod tests {
         payloads
     }
 
-    fn open_panel_with<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_panel_with(
+        cx: &mut gpui::TestAppContext,
         environments: Vec<Environment>,
         projects: Vec<Project>,
         catalogs: Vec<(&'static str, Catalog)>,
     ) -> (
         Entity<ScopedPanel>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
         async_channel::Receiver<Action>,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
@@ -669,7 +669,7 @@ mod tests {
                 }
             });
         });
-        draw(cx);
+        draw(&mut cx);
         (panel, cx, calls)
     }
 
@@ -683,7 +683,7 @@ mod tests {
     fn clone_layout_writes_every_writable_environment_in_scope(cx: &mut gpui::TestAppContext) {
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-clone", Some(linked_actions));
-        let (_panel, cx, calls) = open_panel_with(
+        let (_panel, ref mut cx, calls) = open_panel_with(
             cx,
             vec![
                 environment("primary", true),
@@ -717,7 +717,7 @@ mod tests {
     ) {
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-only", Some(linked_actions));
-        let (panel, cx, calls) = open_panel_with(
+        let (panel, ref mut cx, calls) = open_panel_with(
             cx,
             vec![
                 environment("primary", true),
@@ -791,7 +791,7 @@ mod tests {
         crate::environments::set_sender_for_test("linked-checking", Some(linked_actions));
         let mut linked = environment("linked-checking", true);
         linked.permission = PermissionState::Unknown;
-        let (_panel, cx, calls) = open_panel_with(
+        let (_panel, ref mut cx, calls) = open_panel_with(
             cx,
             vec![environment("primary", true), linked],
             Vec::new(),
@@ -821,7 +821,7 @@ mod tests {
             "lockedSettings": [],
             "limits": {"maxRuntimeMode": "auto-accept-edits"},
         });
-        let (_panel, cx, calls) = open_panel_with(
+        let (_panel, ref mut cx, calls) = open_panel_with(
             cx,
             vec![environment("primary", true)],
             Vec::new(),
@@ -847,7 +847,7 @@ mod tests {
     ) {
         let (linked_actions, _linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-policy", Some(linked_actions));
-        let (panel, cx, _calls) = open_panel_with(
+        let (panel, ref mut cx, _calls) = open_panel_with(
             cx,
             vec![
                 environment("primary", true),
@@ -937,7 +937,7 @@ mod tests {
     fn keep_threads_with_a_pr_needs_the_scope_capability_on_every_connected_environment(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, cx, _calls) = open_panel_with(
+        let (panel, ref mut cx, _calls) = open_panel_with(
             cx,
             vec![
                 environment("primary", true),
@@ -995,7 +995,7 @@ mod tests {
     ) {
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-project", Some(linked_actions));
-        let (panel, cx, calls) = open_panel_with(
+        let (panel, ref mut cx, calls) = open_panel_with(
             cx,
             vec![
                 environment("primary", true),

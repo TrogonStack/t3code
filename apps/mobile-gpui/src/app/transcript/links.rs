@@ -202,7 +202,7 @@ pub(super) fn file_mark(icon: &str) -> Option<Mark> {
         FILE_ICONS
             .iter()
             .map(|(name, bytes)| {
-                let image = Image::from_bytes(ImageFormat::Png, bytes.to_vec());
+                let image = Image::from_bytes(ImageFormat::PNG, bytes.to_vec());
                 (*name, Arc::new(image))
             })
             .collect()
@@ -221,7 +221,7 @@ fn tint(png: &[u8], color: u32) -> Option<Arc<Image>> {
     raster
         .write_to(&mut out, image::ImageFormat::Png)
         .ok()
-        .map(|()| Arc::new(Image::from_bytes(ImageFormat::Png, out.into_inner())))
+        .map(|()| Arc::new(Image::from_bytes(ImageFormat::PNG, out.into_inner())))
 }
 
 /// The mark of something a chip refers to, in the color of the chip.
@@ -271,7 +271,7 @@ fn tinted(name: &'static str, png: &[u8], color: Option<u32>) -> Option<Mark> {
         }
         let image = match color {
             Some(color) => tint(png, color)?,
-            None => Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())),
+            None => Arc::new(Image::from_bytes(ImageFormat::PNG, png.to_vec())),
         };
         marks.insert((name, color), image.clone());
         Some(Mark { image })

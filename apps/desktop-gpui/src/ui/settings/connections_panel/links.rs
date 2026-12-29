@@ -3068,14 +3068,14 @@ mod tests {
     ) -> (
         Entity<ConnectionsPanel>,
         async_channel::Receiver<Action>,
-        &mut VisualTestContext,
+        VisualTestContext,
     ) {
         for env in envs {
             environment_state::put(env);
         }
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
@@ -3098,7 +3098,7 @@ mod tests {
             Harness { panel }
         });
         let panel = cx.update(|_, cx| host.read(cx).panel.clone());
-        draw(cx);
+        draw(&mut cx);
         (panel, calls, cx)
     }
 
@@ -3126,7 +3126,7 @@ mod tests {
     #[gpui::test]
     fn linked_rows_show_health_and_forget_over_the_scoped_rpc(cx: &mut gpui::TestAppContext) {
         let _serial = serial();
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             vec![
                 scope("primary", "This app", true),
@@ -3162,7 +3162,8 @@ mod tests {
     #[gpui::test]
     fn read_only_scope_hides_link_and_forget(cx: &mut gpui::TestAppContext) {
         let _serial = serial();
-        let (panel, calls, cx) = open(cx, vec![scope("primary", "This app", false)], Vec::new());
+        let (panel, calls, ref mut cx) =
+            open(cx, vec![scope("primary", "This app", false)], Vec::new());
         let (list_token, _) = expect_call(&calls, Call::PeerLinksList);
         reply(
             &panel,
@@ -3185,7 +3186,7 @@ mod tests {
     #[gpui::test]
     fn stale_link_list_replies_cannot_replace_a_newer_request(cx: &mut gpui::TestAppContext) {
         let _serial = serial();
-        let (panel, calls, cx) = open(
+        let (panel, calls, ref mut cx) = open(
             cx,
             vec![
                 scope("primary", "This app", true),
@@ -3221,7 +3222,7 @@ mod tests {
         let _serial = serial();
         let (remote_actions, remote_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("dialog-env", Some(remote_actions));
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             vec![
                 scope("primary", "This app", true),
@@ -3290,7 +3291,7 @@ mod tests {
         let (b_actions, b_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("batch-env-a", Some(a_actions));
         crate::environments::set_sender_for_test("batch-env-b", Some(b_actions));
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             vec![
                 scope("primary", "This app", true),
@@ -3424,7 +3425,7 @@ mod tests {
         let via_scope = environment("through-owner", "Via", grants.clone());
         let mut via = remote("through-owner", "Via", "https://via.example");
         via.permission = grants;
-        let (panel, primary, cx) = open(
+        let (panel, primary, ref mut cx) = open(
             cx,
             vec![scope("primary", "This app", true), via_scope],
             vec![via],
@@ -3498,7 +3499,7 @@ mod tests {
             "http://[::ffff:127.0.0.1]:3773".to_owned(),
         ];
         direct.relay_url = Some("https://stale-relay.example".to_owned());
-        let (panel, _calls, cx) = open(
+        let (panel, _calls, ref mut cx) = open(
             cx,
             vec![
                 scope("primary", "This app", true),
@@ -3572,7 +3573,7 @@ mod tests {
             envs.push(remote(id, id, &format!("https://{id}.example")));
             channels.push((id, calls));
         }
-        let (panel, primary_calls, cx) = open(cx, scopes, envs);
+        let (panel, primary_calls, ref mut cx) = open(cx, scopes, envs);
         let (list, _) = expect_call(&primary_calls, Call::PeerLinksList);
         reply(&panel, cx, list, LinkCallEvent::Done(json!({"links": []})));
         click(cx, "link-several-primary");
@@ -3637,7 +3638,7 @@ mod tests {
         crate::environments::set_sender_for_test("back-b", Some(b_actions));
         let mut primary = scope("primary", "This app", true);
         primary.display_url = "https://primary.example".to_owned();
-        let (panel, primary_calls, cx) = open(
+        let (panel, primary_calls, ref mut cx) = open(
             cx,
             vec![
                 primary,
@@ -3781,7 +3782,7 @@ mod tests {
         stale.relay_listed = true;
         stale.relay_url = Some("https://stale-connect.example".to_owned());
         stale.phase = Phase::Available;
-        let (panel, _calls, cx) = open(
+        let (panel, _calls, ref mut cx) = open(
             cx,
             vec![
                 scope("primary", "This app", true),

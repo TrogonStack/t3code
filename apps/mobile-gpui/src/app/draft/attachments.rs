@@ -91,7 +91,7 @@ pub(in crate::app) mod media {
             )
         }
         Some(gpui::Image::from_bytes(
-            gpui::ImageFormat::Png,
+            gpui::ImageFormat::PNG,
             rx.recv().await.ok()?,
         ))
     }
@@ -113,7 +113,7 @@ pub(in crate::app) mod media {
     }
     pub(in crate::app) async fn thumbnail(file: &Picked, _: f32) -> Option<gpui::Image> {
         let bytes = std::fs::read(&file.path).ok()?;
-        (file.mime == "image/png").then(|| gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+        (file.mime == "image/png").then(|| gpui::Image::from_bytes(gpui::ImageFormat::PNG, bytes))
     }
 }
 
@@ -1033,7 +1033,7 @@ mod tests {
     #[gpui::test]
     fn image_drop_is_one_undo_step_and_ignores_late_results(cx: &mut gpui::TestAppContext) {
         let (tx, _rx) = async_channel::unbounded();
-        let (view,cx)=cx.add_window_view(|window,cx|{
+        let (view,ref mut cx)=cx.add_window_view(|window,cx|{
             let mut app=App::new(tx,window,cx);
             let mut env=Environment::new(1,"https://example.test".into());
             env.status=Status::Connected;

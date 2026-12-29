@@ -1113,7 +1113,7 @@ mod tests {
     #[gpui::test]
     fn file_picker_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
         let _english = crate::localization::test_locale("en");
-        let (panel, _calls, cx) = super::super::tests::panel(cx);
+        let (panel, _calls, ref mut cx) = super::super::tests::panel(cx);
         grant_project_writes(&panel, cx);
         super::super::tests::draw(cx);
         assert!(
@@ -1147,7 +1147,7 @@ mod tests {
     #[gpui::test]
     fn icon_picker_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
         let _english = crate::localization::test_locale("en");
-        let (panel, _calls, cx) = super::super::tests::panel(cx);
+        let (panel, _calls, ref mut cx) = super::super::tests::panel(cx);
         grant_project_writes(&panel, cx);
         cx.update(|window, cx| {
             panel.update(cx, |panel, cx| panel.open_icon_picker(window, cx));

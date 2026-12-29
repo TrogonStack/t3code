@@ -976,7 +976,10 @@ impl ConnectionsPanel {
     }
 
     fn copy(&mut self, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(text),
+        );
     }
 
     /// `Popover` anchored under `trigger`, open while `menu` is the panel's open menu.
@@ -1116,7 +1119,7 @@ fn small_link(
     let chevron = open.map(|open| {
         let icon = Icon::new(Icons::ChevronRight).size(px(12.));
         if open {
-            icon.rotate(gpui::percentage(0.25))
+            icon.rotate(gpui::turns(0.25))
         } else {
             icon
         }
@@ -2729,7 +2732,7 @@ impl ConnectionsPanel {
             .size(px(16.))
             .text_color(theme.muted_foreground);
         let chevron = if open {
-            chevron.rotate(gpui::percentage(0.25))
+            chevron.rotate(gpui::turns(0.25))
         } else {
             chevron
         };
@@ -3502,17 +3505,17 @@ mod tests {
         assert!(!crate::settings_access::owns(token));
     }
 
-    fn open<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open(
+        cx: &mut gpui::TestAppContext,
         envs: Vec<EnvState>,
-    ) -> (Entity<ConnectionsPanel>, &'a mut gpui::VisualTestContext) {
+    ) -> (Entity<ConnectionsPanel>, gpui::VisualTestContext) {
         cx.update(gpui_component::init);
         let environment_ids = envs.iter().map(|env| env.id.clone()).collect::<Vec<_>>();
         for env in envs {
             environment_state::put(env);
         }
         let mut panel = None;
-        let (_harness, cx) = cx.add_window_view(|window, cx| {
+        let (_harness, mut cx) = cx.add_window_view(|window, cx| {
             let (actions, _calls) = async_channel::unbounded();
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
             let sandboxes = cx.new(|cx| SandboxesPanel::new(actions, scope, cx));
@@ -3524,13 +3527,14 @@ mod tests {
             panel = Some(entity.clone());
             Harness { panel: entity }
         });
-        draw(cx);
+        draw(&mut cx);
         (panel.expect("panel"), cx)
     }
 
     #[gpui::test]
     fn pin_persists_and_orders_saved_environments_first(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = open(cx, vec![remote("pin-b", "Pin B"), remote("pin-a", "Pin A")]);
+        let (panel, ref mut cx) =
+            open(cx, vec![remote("pin-b", "Pin B"), remote("pin-a", "Pin A")]);
         click(cx, "env-pin-pin-a");
         assert!(environment_prefs::load().pinned("pin-a"));
         draw(cx);
@@ -3546,7 +3550,7 @@ mod tests {
 
     #[gpui::test]
     fn enable_switch_persists_and_wakes_followers(cx: &mut gpui::TestAppContext) {
-        let (_panel, cx) = open(cx, vec![remote("enable-c", "Enable C")]);
+        let (_panel, ref mut cx) = open(cx, vec![remote("enable-c", "Enable C")]);
         let changes = environment_prefs::subscribe();
         click(cx, "env-switch-enable-c");
         assert!(!environment_prefs::load().enabled("enable-c"));
@@ -3561,7 +3565,7 @@ mod tests {
         let env = remote("rename-d", "Rename D");
         let (actions, calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("rename-d", Some(actions));
-        let (panel, cx) = open(cx, vec![env]);
+        let (panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "env-menu-rename-d");
         click(cx, "menu-rename-rename-d");
         assert!(cx.debug_bounds("rename-environment-name").is_some());
@@ -3591,7 +3595,7 @@ mod tests {
         let env = remote("icon-e", "Icon E");
         let (actions, calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("icon-e", Some(actions));
-        let (_panel, cx) = open(cx, vec![env]);
+        let (_panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "env-menu-icon-e");
         click(cx, "menu-icon-icon-e");
         click(cx, "icon-icon-e-laptop");
@@ -3619,7 +3623,7 @@ mod tests {
     fn permissions_show_live_grants(cx: &mut gpui::TestAppContext) {
         let mut env = remote("perm-f", "Perm F");
         env.permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
-        let (_panel, cx) = open(cx, vec![env]);
+        let (_panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "permissions-perm-f");
         assert!(
             cx.debug_bounds("permission-settings-write-allowed")
@@ -3637,7 +3641,7 @@ mod tests {
         let mut env = remote("retry-g", "Retry G");
         env.phase = Phase::Error;
         env.failure = Some(Failure::new(Reason::Network, "no answer"));
-        let (_panel, cx) = open(cx, vec![env]);
+        let (_panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "details-retry-g");
         click(cx, "retry-now-retry-g");
         assert!(
@@ -3653,7 +3657,7 @@ mod tests {
         let mut env = remote("route-h", "Route H");
         env.relay_listed = true;
         env.relay_url = Some("https://relay.example/env".into());
-        let (_panel, cx) = open(cx, vec![env]);
+        let (_panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "routes-route-h");
         assert!(cx.debug_bounds("route-remove-route-h-direct").is_none());
         assert!(cx.debug_bounds("route-remove-route-h-relay").is_some());
@@ -3693,7 +3697,7 @@ mod tests {
         offline.note_route_failure("direct", &failure);
         offline.failure = Some(failure);
 
-        let (_panel, cx) = open(cx, vec![refused, offline]);
+        let (_panel, ref mut cx) = open(cx, vec![refused, offline]);
         click(cx, "routes-route-auth-a");
         click(cx, "routes-route-auth-b");
 
@@ -3763,7 +3767,7 @@ mod tests {
         assert_eq!(env_a.phase, Phase::Error);
         assert!(!env_b.refused_route_ids.contains("direct"));
 
-        let (_panel, cx) = open(cx, vec![env_a, env_b]);
+        let (_panel, ref mut cx) = open(cx, vec![env_a, env_b]);
         click(cx, "routes-route-restart-a");
         click(cx, "routes-route-restart-b");
 
@@ -3801,7 +3805,7 @@ mod tests {
         environment_prefs::remember_direct_route(id, "http://192.168.1.42:13774");
         environment_prefs::set_route_refused(id, "direct", true);
         let env = restarted_environment(id, "Repair Restart");
-        let (panel, cx) = open(cx, vec![env]);
+        let (panel, ref mut cx) = open(cx, vec![env]);
         let (attempts_tx, attempts_rx) = std::sync::mpsc::channel();
         add::set_pair_hook(Some((
             attempts_tx,
@@ -3873,7 +3877,7 @@ mod tests {
         env.direct_url = Some("http://192.168.1.43:13774".into());
         env.refused_route_ids.insert("direct".into());
 
-        let (_panel, cx) = open(cx, vec![env]);
+        let (_panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "routes-route-remove-refused");
         assert!(
             cx.debug_bounds("route-refused-route-remove-refused-direct")
@@ -3909,7 +3913,7 @@ mod tests {
         client_storage::set_restart_hook_for_test(Some(Box::new(move || {
             let _ = restarts_tx.send(());
         })));
-        let (panel, cx) = open(cx, Vec::new());
+        let (panel, ref mut cx) = open(cx, Vec::new());
         panel.update(cx, |panel, _| panel.client_home = Some(home.clone()));
         draw(cx);
 
@@ -3974,7 +3978,7 @@ mod tests {
         let mut env = remote("map-env", "Map Env");
         env.relay_listed = true;
         env.relay_url = Some("https://relay.example/map-env".into());
-        let (panel, cx) = open(cx, vec![env]);
+        let (panel, ref mut cx) = open(cx, vec![env]);
         crate::environments::set_connect_environment_for_test(crate::relay::RelayEnvironment {
             environment_id: "map-cloud".into(),
             label: "Cloud".into(),
@@ -4006,7 +4010,7 @@ mod tests {
 
     #[gpui::test]
     fn an_ssh_prefill_opens_the_ssh_fields_for_that_machine(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = open(cx, Vec::new());
+        let (panel, ref mut cx) = open(cx, Vec::new());
         let prefill = crate::add_environment::MachinePrefill {
             environment_id: "ssh-vm".into(),
             label: "vm".into(),
@@ -4054,7 +4058,7 @@ mod tests {
         environment_prefs::set_route_hidden(id, "direct", true);
         let (sender, actions) = async_channel::unbounded();
         crate::environments::set_sender_for_test(id, Some(sender));
-        let (panel, cx) = open(cx, vec![env]);
+        let (panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "routes-route-pair-direct");
         let selector =
             "route-pair-direct-route-pair-direct-learned:route-pair-direct:https://box.example";
@@ -4104,7 +4108,7 @@ mod tests {
         env.relay_listed = true;
         env.relay_url = Some("https://relay.example/fallback".into());
         environment_prefs::set_route_hidden(id, "relay", true);
-        let (_panel, cx) = open(cx, vec![env]);
+        let (_panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "routes-route-connect-fallback");
         click(cx, "add-route-route-connect-fallback");
         assert!(cx.debug_bounds("add-route-connect").is_some());
@@ -4123,7 +4127,7 @@ mod tests {
         let mut env = remote("route-drag", "Route Drag");
         env.relay_listed = true;
         env.relay_url = Some("https://relay.example/env".into());
-        let (_panel, cx) = open(cx, vec![env]);
+        let (_panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "routes-route-drag");
         let grip = cx
             .debug_bounds("route-grip-route-drag-direct")
@@ -4152,7 +4156,7 @@ mod tests {
     ) {
         cx.update(gpui_component::init);
         let (actions, _calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, ref mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
@@ -4219,7 +4223,7 @@ mod tests {
     ) {
         cx.update(gpui_component::init);
         let (actions, _calls) = async_channel::unbounded();
-        let (_panel, cx) = cx.add_window_view(|window, cx| {
+        let (_panel, ref mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
@@ -4369,7 +4373,7 @@ mod tests {
         vm.url = "https://vm.example.ts.net".into();
         vm.saved = false;
         vm.phase = Phase::Available;
-        let (panel, cx) = open(cx, vec![remote(SAVED, "Saved"), vm, relay]);
+        let (panel, ref mut cx) = open(cx, vec![remote(SAVED, "Saved"), vm, relay]);
         cx.simulate_resize(gpui::size(px(1200.), px(1600.)));
         draw(cx);
         let (notes_tx, notes_rx) = async_channel::unbounded();
@@ -4520,7 +4524,7 @@ mod tests {
             },
         );
         server_maintenance::set_maintain("maint-env", true);
-        let (panel, cx) = open(cx, vec![env]);
+        let (panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "env-update-maint-env");
         let (token, payload) = expect_call(&calls, Call::UpdateServerWithProgress);
         assert_eq!(
@@ -4571,7 +4575,7 @@ mod tests {
             },
         );
         server_maintenance::set_maintain(id, true);
-        let (panel, cx) = open(cx, vec![env]);
+        let (panel, ref mut cx) = open(cx, vec![env]);
         click(cx, "env-update-maint-desktop");
         let (token, payload) = expect_call(&calls, Call::UpdateServerWithProgress);
         assert_eq!(

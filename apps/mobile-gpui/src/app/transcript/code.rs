@@ -159,7 +159,10 @@ pub(super) fn view(
                         .opacity(0.6)
                         .child(crate::icons::copy(glyph, color))
                         .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                            cx.write_clipboard(
+                                gpui::ClipboardKind::Standard,
+                                ClipboardItem::new_string(copy.clone()),
+                            )
                         }),
                 ),
         )

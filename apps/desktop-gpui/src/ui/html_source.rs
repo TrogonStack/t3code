@@ -11,7 +11,7 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
     }
@@ -27,7 +27,7 @@ mod tests {
 
     #[gpui::test]
     fn timeline_html_preview_width_follows_the_saved_mode(cx: &mut gpui::TestAppContext) {
-        let (view, _calls, cx) =
+        let (view, _calls, ref mut cx) =
             super::super::tests::view(cx, super::super::tests::connected(ShellView::default()));
         let entry = Entry {
             id: "html-width-row".to_owned(),
@@ -71,7 +71,7 @@ mod tests {
 
     #[gpui::test]
     fn timeline_html_match_chat_follows_the_chat_width(cx: &mut gpui::TestAppContext) {
-        let (view, _calls, cx) =
+        let (view, _calls, ref mut cx) =
             super::super::tests::view(cx, super::super::tests::connected(ShellView::default()));
         let entry = Entry {
             id: "html-width-row".to_owned(),
@@ -150,7 +150,7 @@ mod tests {
             rows: vec![thread],
             ..ShellView::default()
         };
-        let (view, _calls, cx) = view(cx, connected(shell));
+        let (view, _calls, ref mut cx) = view(cx, connected(shell));
         cx.update(|window, cx| {
             window.resize(gpui::size(px(2240.), px(900.)));
             window.bounds_changed(cx);
@@ -199,7 +199,7 @@ mod tests {
     fn html_source_stays_on_its_owning_environment_and_cancels_on_replacement(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, primary_calls, cx) =
+        let (view, primary_calls, ref mut cx) =
             super::super::tests::view(cx, super::super::tests::connected(ShellView::default()));
         let (sender, linked_calls) = async_channel::unbounded();
         let linked = "linked-html-source";

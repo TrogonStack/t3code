@@ -674,7 +674,7 @@ mod tests {
             }
             sent
         };
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(800.)));
             let mut app = App::new(commands, window, cx);
             app.environments.push(Environment::new(1, base.clone()));

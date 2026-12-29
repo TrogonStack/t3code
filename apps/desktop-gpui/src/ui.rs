@@ -12114,9 +12114,9 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
@@ -12126,17 +12126,17 @@ mod tests {
             .unwrap_or_else(|| panic!("{selector} is painted"))
             .center();
         cx.simulate_click(point, gpui::Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         draw(cx);
     }
 
-    pub(super) fn view<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    pub(super) fn view(
+        cx: &mut gpui::TestAppContext,
         status: Status,
     ) -> (
         Entity<MainView>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
@@ -12162,13 +12162,13 @@ mod tests {
     ) -> (
         Entity<MainView>,
         async_channel::Receiver<Action>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         let mut first = row("first");
         first.worktree_path = Some("/synthetic/first".into());
         let mut second = row("second");
         second.worktree_path = Some("/synthetic/second".into());
-        let (view, calls, cx) = view(
+        let (view, calls, mut cx) = view(
             cx,
             connected(ShellView {
                 projects: 2,
@@ -12179,7 +12179,7 @@ mod tests {
             }),
         );
         cx.update(|_, cx| view.update(cx, |this, cx| this.open_thread(Some("first".into()), cx)));
-        set_preview_preference(&view, cx, true);
+        set_preview_preference(&view, &mut cx, true);
         (view, calls, cx)
     }
 
@@ -12311,7 +12311,7 @@ mod tests {
     fn preview_browser_frames_follow_native_docking_and_the_owner(cx: &mut gpui::TestAppContext) {
         use crate::preview_stream::{View, synthetic_frame};
 
-        let (view, calls, cx) = preview_view(cx);
+        let (view, calls, ref mut cx) = preview_view(cx);
         preview_status(
             &view,
             cx,
@@ -12409,7 +12409,7 @@ mod tests {
     fn preview_browser_reveal_dismiss_dock_and_panel_close_use_the_native_controls(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, _, cx) = preview_view(cx);
+        let (view, _, ref mut cx) = preview_view(cx);
         let event = |view: &_, cx: &mut _, revision, reveal| {
             preview_status(
                 view,
@@ -12447,7 +12447,7 @@ mod tests {
     fn preview_browser_idle_close_and_thread_environment_changes_do_not_leak_the_float(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, _calls, cx) = preview_view(cx);
+        let (view, _calls, ref mut cx) = preview_view(cx);
         preview_status(
             &view,
             cx,
@@ -12511,7 +12511,7 @@ mod tests {
     fn preview_device_open_and_end_follow_snapshots_and_the_current_preference(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, _calls, cx) = preview_view(cx);
+        let (view, _calls, ref mut cx) = preview_view(cx);
         preview_status(&view, cx, "primary-real", device_state(Some("baseline")));
         assert!(cx.debug_bounds("floating-preview").is_none());
         assert!(cx.debug_bounds("right-panel").is_none());
@@ -12540,7 +12540,7 @@ mod tests {
     fn preview_desktop_browser_reveal_is_a_native_surface_without_a_server_stream(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, calls, cx) = preview_view(cx);
+        let (view, calls, ref mut cx) = preview_view(cx);
         preview_status(
             &view,
             cx,
@@ -12560,7 +12560,7 @@ mod tests {
     fn preview_desktop_browser_managed_local_view_docks_and_closes_on_permission_loss(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, calls, cx) = preview_view(cx);
+        let (view, calls, ref mut cx) = preview_view(cx);
         cx.update(|_, cx| view.update(cx, |this, _| this.browser_views.managed_primary = true));
         grant_preview_operate(&view, cx, "primary-real");
         let event = serde_json::json!({
@@ -12642,7 +12642,7 @@ mod tests {
     fn preview_desktop_tunnel_requires_the_linked_owner_and_stops_on_revocation(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, primary, cx) = preview_view(cx);
+        let (view, primary, ref mut cx) = preview_view(cx);
         let owner = "desktop-tunnel-linked";
         let (sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test(owner, Some(sender));
@@ -12747,7 +12747,7 @@ mod tests {
 
     #[gpui::test]
     fn preview_desktop_browser_remote_opens_only_on_its_own_server(cx: &mut gpui::TestAppContext) {
-        let (view, primary, cx) = preview_view(cx);
+        let (view, primary, ref mut cx) = preview_view(cx);
         let owner = "desktop-linked";
         let (sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test(owner, Some(sender));
@@ -12858,7 +12858,7 @@ mod tests {
     ) {
         use crate::preview_stream::synthetic_frame;
 
-        let (view, calls, cx) = preview_view(cx);
+        let (view, calls, ref mut cx) = preview_view(cx);
         preview_status(&view, cx, "primary-real", device_state(Some("baseline")));
         preview_status(&view, cx, "primary-real", device_state(Some("video-open")));
         let feed = device_feed(&calls, "primary-real");
@@ -12871,7 +12871,7 @@ mod tests {
 
     #[gpui::test]
     fn preview_browser_control_requires_the_preview_operate_scope(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = preview_view(cx);
+        let (view, calls, ref mut cx) = preview_view(cx);
         let can_operate = cx.update(|_, cx| {
             let view = view.read(cx);
             view.browser_can_operate("primary-real")
@@ -12941,7 +12941,7 @@ mod tests {
             Input, KeyAction, MouseAction, PreviewControl, PreviewViewport,
         };
 
-        let (view, calls, cx) = preview_view(cx);
+        let (view, calls, ref mut cx) = preview_view(cx);
         grant_preview_operate(&view, cx, "primary-real");
         preview_status(
             &view,
@@ -13078,7 +13078,7 @@ mod tests {
     ) {
         use crate::preview_stream::{Input, PreviewControl, PreviewViewport};
 
-        let (view, calls, cx) = preview_view(cx);
+        let (view, calls, ref mut cx) = preview_view(cx);
         preview_status(
             &view,
             cx,
@@ -13173,7 +13173,7 @@ mod tests {
     fn preview_linked_thread_and_primary_thread_with_the_same_id_keep_their_own_float(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, _calls, cx) = preview_view(cx);
+        let (view, _calls, ref mut cx) = preview_view(cx);
         preview_status(
             &view,
             cx,
@@ -13630,7 +13630,7 @@ mod tests {
     fn source_control_parity_add_project_uses_the_chosen_environment(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, primary, cx) = view(
+        let (view, primary, ref mut cx) = view(
             cx,
             connected(ShellView {
                 project_entries: vec![entry("project", false)],
@@ -13744,7 +13744,7 @@ mod tests {
     #[gpui::test]
     fn project_source_title_follows_the_runtime_language(cx: &mut gpui::TestAppContext) {
         let _english = crate::localization::test_locale("en");
-        let (view, _primary, cx) = view(
+        let (view, _primary, ref mut cx) = view(
             cx,
             connected(ShellView {
                 project_entries: vec![entry("project", false)],
@@ -13773,7 +13773,7 @@ mod tests {
         project.root = "/work/project".into();
         let mut thread = row("project");
         thread.has_run = true;
-        let (view, primary, cx) = view(
+        let (view, primary, ref mut cx) = view(
             cx,
             connected(ShellView {
                 project_entries: vec![project],
@@ -13879,7 +13879,7 @@ mod tests {
             rows: vec![row("project")],
             ..ShellView::default()
         };
-        let (view, _, cx) = view(cx, connected(shell));
+        let (view, _, ref mut cx) = view(cx, connected(shell));
         let mut fonts = TypographySettings::default();
         fonts.separate = true;
         fonts.set_size(Slot::Prompt, 18);
@@ -13904,7 +13904,7 @@ mod tests {
             rows: vec![row("project")],
             ..ShellView::default()
         };
-        let (view, _, cx) = view(cx, connected(shell));
+        let (view, _, ref mut cx) = view(cx, connected(shell));
         let catalog = Catalog::decode(serde_json::json!({
             "providers": [],
             "settings": {"defaultModelSelection": {"instanceId": "removed-instance", "model": "model"}}
@@ -13927,7 +13927,7 @@ mod tests {
             rows: vec![row("project")],
             ..ShellView::default()
         };
-        let (view, primary, cx) = view(cx, connected(shell));
+        let (view, primary, ref mut cx) = view(cx, connected(shell));
         open_linked_threads_in_main(&view, cx);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-target", Some(linked_sender));
@@ -13969,7 +13969,7 @@ mod tests {
         });
         assert_eq!(linked_thread.environment, "linked-target");
         assert_eq!(linked_thread.thread_id, "thread-linked");
-        assert!(cx.opened_url().is_none());
+        assert!(cx.platform().opened_url().is_none());
         crate::environments::set_sender_for_test("linked-target", None);
     }
 
@@ -13980,7 +13980,7 @@ mod tests {
             rows: vec![row("same-thread")],
             ..ShellView::default()
         };
-        let (view, primary, cx) = view(cx, connected(shell));
+        let (view, primary, ref mut cx) = view(cx, connected(shell));
         open_linked_threads_in_main(&view, cx);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-identity", Some(linked_sender));
@@ -14021,7 +14021,7 @@ mod tests {
         });
         assert_eq!(selected_thread.as_deref(), Some("same-thread"));
         assert_eq!(linked_environment.as_deref(), Some("linked-identity"));
-        assert!(cx.opened_url().is_none());
+        assert!(cx.platform().opened_url().is_none());
         crate::environments::set_sender_for_test("linked-identity", None);
     }
 
@@ -14030,7 +14030,7 @@ mod tests {
     ) -> (
         Entity<MainView>,
         async_channel::Receiver<Action>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         attached_side_thread_view_with_kinds(cx, HashMap::new())
     }
@@ -14041,13 +14041,13 @@ mod tests {
     ) -> (
         Entity<MainView>,
         async_channel::Receiver<Action>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         let mut parent = row("project");
         parent.id = "parent".to_owned();
         parent.title = "Parent".to_owned();
         parent.worktree_path = Some("/synthetic/parent".to_owned());
-        let (view, calls, cx) = view(
+        let (view, calls, mut cx) = view(
             cx,
             connected(ShellView {
                 project_entries: vec![entry("project", false)],
@@ -14076,7 +14076,7 @@ mod tests {
     fn attached_side_threads_open_in_the_panel_and_keep_their_own_subscription(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, primary, cx) = attached_side_thread_view(cx);
+        let (view, primary, ref mut cx) = attached_side_thread_view(cx);
         drain(&primary);
 
         cx.update(|window, cx| {
@@ -14142,7 +14142,7 @@ mod tests {
         let environment = "linked-details";
         let mut project = entry("linked-project", false);
         project.root = "/work/linked".to_owned();
-        let (view, _primary, cx) = view(cx, connected(ShellView::default()));
+        let (view, _primary, ref mut cx) = view(cx, connected(ShellView::default()));
         let (linked_sender, _linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test(environment, Some(linked_sender.clone()));
         synthetic_linked_project(
@@ -14288,7 +14288,7 @@ mod tests {
         let mut project = entry("linked-project", false);
         project.root = "/work/linked".to_owned();
         let second_project = project.clone();
-        let (view, _primary, cx) = view(cx, connected(ShellView::default()));
+        let (view, _primary, ref mut cx) = view(cx, connected(ShellView::default()));
         let (linked_sender, _linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test(environment, Some(linked_sender.clone()));
         let permission = |scopes: &[&str]| {
@@ -14405,7 +14405,7 @@ mod tests {
     fn attached_side_threads_follow_main_preference_and_fall_back_without_a_host(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, primary, cx) = attached_side_thread_view(cx);
+        let (view, primary, ref mut cx) = attached_side_thread_view(cx);
         drain(&primary);
         cx.update(|_, cx| {
             view.read(cx).settings.clone().update(cx, |settings, _| {
@@ -14468,7 +14468,7 @@ mod tests {
     fn provider_native_subagents_are_read_only_on_every_attached_surface(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, primary, cx) = attached_side_thread_view_with_kinds(
+        let (view, primary, ref mut cx) = attached_side_thread_view_with_kinds(
             cx,
             HashMap::from([(
                 "child".to_owned(),
@@ -14564,7 +14564,7 @@ mod tests {
 
     #[gpui::test]
     fn app_side_chats_keep_their_composer_and_send(cx: &mut gpui::TestAppContext) {
-        let (view, primary, cx) = attached_side_thread_view_with_kinds(
+        let (view, primary, ref mut cx) = attached_side_thread_view_with_kinds(
             cx,
             HashMap::from([("side".to_owned(), crate::side_thread::Kind::SideChat)]),
         );
@@ -14640,7 +14640,7 @@ mod tests {
             rows: vec![row("same")],
             ..ShellView::default()
         };
-        let (view, primary, cx) = view(cx, connected(shell));
+        let (view, primary, ref mut cx) = view(cx, connected(shell));
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-panel", Some(linked_sender));
         synthetic_linked(
@@ -14715,13 +14715,13 @@ mod tests {
         let main = main.expect("linked thread in the main view");
         assert_eq!(main.environment, "linked-panel");
         assert_eq!(main.thread_id, "thread-linked");
-        assert!(cx.opened_url().is_none());
+        assert!(cx.platform().opened_url().is_none());
         crate::environments::set_sender_for_test("linked-panel", None);
     }
 
     #[gpui::test]
     fn a_linked_target_requires_the_linked_sessions_read_permission(cx: &mut gpui::TestAppContext) {
-        let (view, primary, cx) = view(cx, Status::NotConnected);
+        let (view, primary, ref mut cx) = view(cx, Status::NotConnected);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-permission", Some(linked_sender));
         synthetic_linked(
@@ -14743,7 +14743,7 @@ mod tests {
         assert!(linked.try_recv().is_err());
         assert!(primary.try_recv().is_err());
         assert!(cx.update(|_, cx| view.read(cx).linked_thread.is_none()));
-        assert!(cx.opened_url().is_none());
+        assert!(cx.platform().opened_url().is_none());
         crate::environments::set_sender_for_test("linked-permission", None);
     }
 
@@ -14751,7 +14751,7 @@ mod tests {
     fn a_linked_target_without_a_live_sender_uses_its_environment_web_route(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, _primary, cx) = view(cx, Status::NotConnected);
+        let (view, _primary, ref mut cx) = view(cx, Status::NotConnected);
         crate::environments::set_sender_for_test("linked-fallback", None);
         synthetic_linked(
             &view,
@@ -14769,14 +14769,14 @@ mod tests {
 
         assert!(cx.update(|_, cx| view.read(cx).linked_thread.is_none()));
         assert_eq!(
-            cx.opened_url().as_deref(),
+            cx.platform().opened_url().as_deref(),
             Some("https://linked.example.invalid/linked-fallback/thread-linked")
         );
     }
 
     #[gpui::test]
     fn a_linked_transcript_only_updates_its_open_target(cx: &mut gpui::TestAppContext) {
-        let (view, _primary, cx) = view(cx, Status::NotConnected);
+        let (view, _primary, ref mut cx) = view(cx, Status::NotConnected);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-transcript", Some(linked_sender));
         synthetic_linked(
@@ -14909,7 +14909,7 @@ mod tests {
     fn sidebar_footer_follows_the_navigation_entry_settings(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, _calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(1100.), px(780.)));
             MainView::new(Status::NotConnected, actions, window, cx)
         });
@@ -15053,7 +15053,7 @@ mod tests {
 
     #[gpui::test]
     fn issues_destination_lists_detail_and_retries(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = view(cx, connected(ShellView::default()));
+        let (view, calls, ref mut cx) = view(cx, connected(ShellView::default()));
         issue_access(&view, cx, true);
         draw(cx);
         assert!(cx.debug_bounds("sidebar-issues").is_some());
@@ -15124,7 +15124,7 @@ mod tests {
 
     #[gpui::test]
     fn issues_permission_denial_sends_nothing_and_a_grant_retries(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = view(cx, connected(ShellView::default()));
+        let (view, calls, ref mut cx) = view(cx, connected(ShellView::default()));
         issue_access(&view, cx, false);
         draw(cx);
         click(cx, "sidebar-issues");
@@ -15169,7 +15169,7 @@ mod tests {
         let environment = "issues-linked-test";
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(environment, Some(linked_actions));
-        let (view, primary_calls, cx) = view(cx, connected(ShellView::default()));
+        let (view, primary_calls, ref mut cx) = view(cx, connected(ShellView::default()));
         cx.update(|_, cx| {
             view.update(cx, |this, _| {
                 this.issue_capabilities
@@ -15297,15 +15297,15 @@ mod tests {
         }
     }
 
-    fn open_action_shell<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_action_shell(
+        cx: &mut gpui::TestAppContext,
         shell: ShellView,
     ) -> (
         Entity<MainView>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
-        let (view, calls, cx) = view(cx, Status::NotConnected);
+        let (view, calls, mut cx) = view(cx, Status::NotConnected);
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
                 this.set_status(connected(shell), cx);
@@ -15409,7 +15409,7 @@ mod tests {
 
     #[gpui::test]
     fn a_successful_project_action_closes_the_terminal_it_opened(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, true);
         drain(&calls);
         click(cx, "project-action-run");
@@ -15458,7 +15458,7 @@ mod tests {
 
     #[gpui::test]
     fn a_failing_project_action_keeps_its_terminal(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, true);
         drain(&calls);
         click(cx, "project-action-run");
@@ -15497,7 +15497,7 @@ mod tests {
 
     #[gpui::test]
     fn a_pending_project_action_keeps_the_terminal_it_captured(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(false, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(false, true));
         grant_terminal(&view, cx, true);
         drain(&calls);
         click(cx, "project-action-run");
@@ -15543,7 +15543,7 @@ mod tests {
     fn a_pending_project_action_does_not_follow_a_replaced_environment(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, true);
         drain(&calls);
         click(cx, "project-action-run");
@@ -15575,7 +15575,7 @@ mod tests {
 
     #[gpui::test]
     fn a_project_action_stays_disabled_without_terminal_permission(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, false);
         drain(&calls);
         draw(cx);
@@ -15598,14 +15598,14 @@ mod tests {
 
     #[gpui::test]
     fn a_project_action_outside_the_thread_scope_does_not_run(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, false));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, false));
         grant_terminal(&view, cx, true);
         drain(&calls);
         draw(cx);
         assert!(cx.debug_bounds("project-action-out-of-scope").is_some());
         click(cx, "project-action-out-of-scope");
         assert!(taken(&calls).is_empty());
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, true);
         drain(&calls);
         let launched = cx.update(|window, cx| {
@@ -15624,7 +15624,7 @@ mod tests {
     fn a_linked_transcript_without_a_terminal_runtime_is_unavailable(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         open_linked_threads_in_main(&view, cx);
         grant_terminal(&view, cx, true);
         let (linked_sender, _linked) = async_channel::unbounded();
@@ -15661,7 +15661,7 @@ mod tests {
     fn a_linked_project_action_runs_on_its_owning_environment_and_closes_on_success(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, true);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-actions-success", Some(linked_sender));
@@ -15770,7 +15770,7 @@ mod tests {
 
     #[gpui::test]
     fn a_linked_project_action_requires_terminal_permission(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, true);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-actions-permission", Some(linked_sender));
@@ -15819,7 +15819,7 @@ mod tests {
     fn terminal_events_stay_with_the_environment_that_owns_the_same_thread_id(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, true);
         drain(&calls);
 
@@ -15912,7 +15912,7 @@ mod tests {
     fn a_linked_project_action_outside_its_owning_scope_does_not_run(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, true);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-actions-scope", Some(linked_sender));
@@ -15953,7 +15953,7 @@ mod tests {
     fn a_failing_linked_project_action_keeps_its_terminal_and_output(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, true);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-actions-failure", Some(linked_sender));
@@ -16026,7 +16026,7 @@ mod tests {
 
     #[gpui::test]
     fn a_linked_project_action_is_cancelled_when_its_thread_closes(cx: &mut gpui::TestAppContext) {
-        let (view, calls, cx) = open_action_shell(cx, action_shell(true, true));
+        let (view, calls, ref mut cx) = open_action_shell(cx, action_shell(true, true));
         grant_terminal(&view, cx, true);
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-actions-cancel", Some(linked_sender));
@@ -16171,7 +16171,7 @@ mod tests {
             project_entries: vec![entry("project", false)],
             ..ShellView::default()
         };
-        let (view, calls, cx) = view(cx, connected(shell));
+        let (view, calls, ref mut cx) = view(cx, connected(shell));
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
                 this.set_status(
@@ -16228,7 +16228,7 @@ mod tests {
             rows: vec![first, second],
             ..ShellView::default()
         };
-        let (view, _calls, cx) = view(cx, connected(shell));
+        let (view, _calls, ref mut cx) = view(cx, connected(shell));
         cx.update(|_, cx| {
             view.update(cx, |view, _| {
                 view.providers = Some(
@@ -16437,7 +16437,8 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let launch = group("launch", "Launch week");
-        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        let (view, calls, ref mut cx) =
+            view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
         enable_thread_groups(&view, cx, true);
         grant_group_permission(
             &view,
@@ -16505,7 +16506,8 @@ mod tests {
     #[gpui::test]
     fn row_menu_creates_a_group_and_cancel_sends_nothing(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
-        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        let (view, calls, ref mut cx) =
+            view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
         enable_thread_groups(&view, cx, true);
         grant_group_permission(
             &view,
@@ -16558,7 +16560,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let launch = group("launch", "Launch week");
-        let (view, calls, cx) = view(cx, connected(grouped_shell(&[launch])));
+        let (view, calls, ref mut cx) = view(cx, connected(grouped_shell(&[launch])));
         enable_thread_groups(&view, cx, true);
         grant_group_permission(&view, cx, PermissionState::denied());
         draw(cx);
@@ -16602,7 +16604,8 @@ mod tests {
     fn rename_and_remove_use_the_group_each_thread_observed(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
         let design = group("design", "Design");
-        let (view, calls, cx) = view(cx, connected(grouped_shell(&[launch.clone(), design])));
+        let (view, calls, ref mut cx) =
+            view(cx, connected(grouped_shell(&[launch.clone(), design])));
         enable_thread_groups(&view, cx, true);
         grant_group_permission(
             &view,
@@ -16652,7 +16655,8 @@ mod tests {
     #[gpui::test]
     fn group_rename_reaches_each_environment_and_skips_archived(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
-        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        let (view, calls, ref mut cx) =
+            view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
         enable_thread_groups(&view, cx, true);
         grant_group_permission(
             &view,
@@ -16742,7 +16746,8 @@ mod tests {
     #[gpui::test]
     fn group_menus_follow_each_environments_toggle_and_permission(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
-        let (view, _calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        let (view, _calls, ref mut cx) =
+            view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
         enable_thread_groups(&view, cx, true);
         grant_group_permission(
             &view,
@@ -16814,7 +16819,8 @@ mod tests {
     #[gpui::test]
     fn group_rename_settles_when_one_environment_rejects(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
-        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        let (view, calls, ref mut cx) =
+            view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
         enable_thread_groups(&view, cx, true);
         grant_group_permission(
             &view,
@@ -16869,7 +16875,8 @@ mod tests {
     #[gpui::test]
     fn group_rename_reports_an_offline_member_without_writing_it(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
-        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        let (view, calls, ref mut cx) =
+            view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
         enable_thread_groups(&view, cx, true);
         grant_group_permission(
             &view,
@@ -16913,7 +16920,8 @@ mod tests {
     #[gpui::test]
     fn popout_windows_restore_their_thread_to_the_main_window(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
-        let (view, _calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        let (view, _calls, ref mut cx) =
+            view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
         cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
         draw(cx);
         cx.update(|_, cx| {
@@ -16953,7 +16961,8 @@ mod tests {
     #[gpui::test]
     fn popout_send_dispatches_and_restores_the_composer(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
-        let (view, calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        let (view, calls, ref mut cx) =
+            view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
         grant_group_permission(
             &view,
             cx,
@@ -17018,7 +17027,8 @@ mod tests {
     #[gpui::test]
     fn popout_transcript_uses_its_own_subscription(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
-        let (view, _calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        let (view, _calls, ref mut cx) =
+            view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
         cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
         draw(cx);
         cx.update(|window, cx| {
@@ -17066,7 +17076,8 @@ mod tests {
     #[gpui::test]
     fn popout_windows_close_with_the_main_window(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
-        let (view, _calls, cx) = view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
+        let (view, _calls, ref mut cx) =
+            view(cx, connected(grouped_shell(std::slice::from_ref(&launch))));
         cx.update(|_, cx| view.update(cx, |this, _| this.popout_windows_enabled = true));
         draw(cx);
         cx.update(|window, cx| {
@@ -17092,7 +17103,7 @@ mod tests {
     fn popout_menu_requires_the_labs_switch_and_the_attached_environment(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, _calls, cx) = view(cx, connected(ShellView::default()));
+        let (view, _calls, ref mut cx) = view(cx, connected(ShellView::default()));
         assert!(!cx.update(|_, cx| {
             view.read(cx)
                 .thread_popout_menu_available_for("primary-real")
@@ -17115,7 +17126,7 @@ mod tests {
             rows: vec![primary_row],
             ..ShellView::default()
         };
-        let (view, primary, cx) = view(cx, connected(shell));
+        let (view, primary, ref mut cx) = view(cx, connected(shell));
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-popout-a", Some(linked_sender));
         synthetic_popout_environment(
@@ -17269,7 +17280,7 @@ mod tests {
     fn linked_popout_opens_from_the_row_menu_and_returns_to_the_linked_main_route(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, primary, cx) = view(cx, connected(ShellView::default()));
+        let (view, primary, ref mut cx) = view(cx, connected(ShellView::default()));
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-popout-menu", Some(linked_sender));
         synthetic_popout_environment(
@@ -17301,7 +17312,7 @@ mod tests {
         popout_cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         popout_cx.run_until_parked();
         let point = popout_cx
@@ -17340,7 +17351,7 @@ mod tests {
     fn linked_popout_send_requires_the_owning_environments_permission(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, primary, cx) = view(cx, connected(ShellView::default()));
+        let (view, primary, ref mut cx) = view(cx, connected(ShellView::default()));
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-popout-read", Some(linked_sender));
         synthetic_popout_environment(
@@ -17414,7 +17425,7 @@ mod tests {
     fn linked_popout_close_and_disconnect_release_the_owning_subscription(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (view, primary, cx) = view(cx, connected(ShellView::default()));
+        let (view, primary, ref mut cx) = view(cx, connected(ShellView::default()));
         let (linked_sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-popout-close", Some(linked_sender));
         synthetic_popout_environment(
@@ -17511,7 +17522,7 @@ mod tests {
             rows: vec![primary_row],
             ..ShellView::default()
         };
-        let (view, _primary, cx) = view(cx, connected(shell));
+        let (view, _primary, ref mut cx) = view(cx, connected(shell));
         let (linked_sender, _linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-popout-reconnect", Some(linked_sender));
         synthetic_popout_environment(
@@ -17583,7 +17594,7 @@ mod tests {
 
     #[gpui::test]
     fn linked_provider_subagent_popouts_stay_read_only(cx: &mut gpui::TestAppContext) {
-        let (view, _primary, cx) = view(cx, connected(ShellView::default()));
+        let (view, _primary, ref mut cx) = view(cx, connected(ShellView::default()));
         let (linked_sender, _linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-popout-subagent", Some(linked_sender));
         synthetic_popout_environment(
@@ -17625,7 +17636,7 @@ mod tests {
         popout_cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         popout_cx.run_until_parked();
         assert!(popout_cx.debug_bounds("provider-subagent-bar").is_some());
@@ -17636,7 +17647,7 @@ mod tests {
     #[gpui::test]
     fn an_environment_change_cancels_an_in_flight_group_write(cx: &mut gpui::TestAppContext) {
         let launch = group("launch", "Launch week");
-        let (view, calls, cx) = view(cx, connected(grouped_shell(&[launch])));
+        let (view, calls, ref mut cx) = view(cx, connected(grouped_shell(&[launch])));
         enable_thread_groups(&view, cx, true);
         grant_group_permission(
             &view,
@@ -17812,11 +17823,11 @@ mod tests {
     ) -> (
         Entity<MainView>,
         async_channel::Receiver<Action>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(1100.), px(780.)));
             MainView::new_with_notification_platform(
                 Status::NotConnected,
@@ -17855,7 +17866,7 @@ mod tests {
         let platform =
             std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
         platform.set_permission_script([Ok(NotificationPermission::Granted)]);
-        let (view, _calls, cx) = notification_view(cx, platform.clone());
+        let (view, _calls, ref mut cx) = notification_view(cx, platform.clone());
 
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
@@ -17880,7 +17891,7 @@ mod tests {
         let platform =
             std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
         platform.set_permission_script([Ok(NotificationPermission::Denied)]);
-        let (view, _calls, cx) = notification_view(cx, platform.clone());
+        let (view, _calls, ref mut cx) = notification_view(cx, platform.clone());
 
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
@@ -17905,7 +17916,7 @@ mod tests {
             Ok(NotificationPermission::Granted),
             Ok(NotificationPermission::Denied),
         ]);
-        let (view, _calls, cx) = notification_view(cx, platform.clone());
+        let (view, _calls, ref mut cx) = notification_view(cx, platform.clone());
 
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
@@ -17928,7 +17939,7 @@ mod tests {
     ) {
         let platform =
             std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
-        let (view, _calls, cx) = notification_view(cx, platform.clone());
+        let (view, _calls, ref mut cx) = notification_view(cx, platform.clone());
         let event = || thread_notifications::ObservedNotification {
             environment_id: "primary-real".to_owned(),
             activity: completed_activity("thread-1"),
@@ -18029,7 +18040,7 @@ mod tests {
         let platform =
             std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
         platform.set_permission_script([Ok(NotificationPermission::Granted)]);
-        let (view, calls, cx) = notification_view(cx, platform.clone());
+        let (view, calls, ref mut cx) = notification_view(cx, platform.clone());
 
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
@@ -18066,7 +18077,7 @@ mod tests {
             Ok(NotificationPermission::Granted),
             Ok(NotificationPermission::Granted),
         ]);
-        let (view, _calls, cx) = notification_view(cx, platform.clone());
+        let (view, _calls, ref mut cx) = notification_view(cx, platform.clone());
         synthetic_linked(
             &view,
             cx,
@@ -18198,7 +18209,7 @@ mod tests {
     fn linked_environment_snapshots_feed_notifications(cx: &mut gpui::TestAppContext) {
         let platform =
             std::sync::Arc::new(thread_notifications::testing::MockNotificationPlatform::new());
-        let (view, primary, cx) = notification_view(cx, platform.clone());
+        let (view, primary, ref mut cx) = notification_view(cx, platform.clone());
         let (sender, linked) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-snapshot", Some(sender));
         synthetic_linked(
@@ -18242,7 +18253,7 @@ mod tests {
                 .any(|action| matches!(action, Action::SelectThread(Some(_))))
         );
         assert_eq!(platform.badges().last(), Some(&0));
-        assert!(cx.opened_url().is_none());
+        assert!(cx.platform().opened_url().is_none());
         crate::environments::set_sender_for_test("linked-snapshot", None);
     }
 
@@ -18273,7 +18284,7 @@ mod tests {
 
     #[gpui::test]
     fn composer_dictation_button_starts_finishes_and_inserts(cx: &mut gpui::TestAppContext) {
-        let (view, _calls, cx) = view(cx, connected(ShellView::default()));
+        let (view, _calls, ref mut cx) = view(cx, connected(ShellView::default()));
         let audio_state = Rc::new(RefCell::new(
             crate::dictation::testing::FakeAudioState::default(),
         ));
@@ -18340,8 +18351,7 @@ mod tests {
                 cx,
             );
         });
-        cx.read(|app| app.background_executor().clone())
-            .advance_clock(Duration::from_millis(40));
+        cx.advance_clock(Duration::from_millis(40));
         cx.run_until_parked();
         draw(cx);
         let text = cx.read(|app| view.read(app).composer.read(app).value().to_string());
@@ -18358,7 +18368,7 @@ mod tests {
             project_entries: vec![project],
             ..ShellView::default()
         };
-        let (view, _calls, cx) = view(cx, connected(shell));
+        let (view, _calls, ref mut cx) = view(cx, connected(shell));
         cx.update(|_, cx| {
             view.update(cx, |this, cx| {
                 this.env_modes

@@ -611,7 +611,7 @@ mod project_tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (tx, _rx) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| App::new(tx, window, cx));
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| App::new(tx, window, cx));
         view.update(cx, |app, cx| {
             let mut shell = crate::shell_model::Shell::default();
             shell.apply(&json!({"kind":"snapshot","snapshot":{

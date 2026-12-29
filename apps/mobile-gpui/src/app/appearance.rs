@@ -559,7 +559,7 @@ fn panel(p: Palette) -> Div {
         .px_3()
         .overflow_hidden()
 }
-fn caption(p: Palette, s: impl Into<SharedString>) -> Div {
+pub(super) fn caption(p: Palette, s: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(13.))
         .line_height(px(18.))
@@ -1682,7 +1682,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (commands, _) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(2350.)));
             let mut app = App::new(commands, window, cx);
             app.settings.prefs = serde_json::from_str(r#"{"queue":true}"#).unwrap();

@@ -1217,9 +1217,10 @@ impl ScheduledTasksPanel {
                                 .child(Icon::new(Icons::Copy).size(px(14.)))
                                 .child(if copied { tr("Copied") } else { tr("Copy") })
                                 .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_url.clone(),
-                                    ));
+                                    cx.write_clipboard(
+                                        gpui::ClipboardKind::Standard,
+                                        ClipboardItem::new_string(copy_url.clone()),
+                                    );
                                     copy_view.update(cx, |this, cx| this.mark_copied(cx));
                                 }),
                         )

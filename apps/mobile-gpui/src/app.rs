@@ -308,8 +308,8 @@ impl App {
         let url = launch_value("T3CODE_GPUI_SERVER_URL")
             .unwrap_or_else(|| "http://127.0.0.1:16030".into());
         let token = launch_value("T3CODE_GPUI_PAIRING_TOKEN").unwrap_or_default();
-        let url = cx.new(|cx| TextInput::new("Server URL", &url, cx));
-        let token = cx.new(|cx| TextInput::new("Pairing token", &token, cx));
+        let url = cx.new(|cx| TextInput::new("Server URL", &url, cx).inline());
+        let token = cx.new(|cx| TextInput::new("Pairing token", &token, cx).inline());
         cx.observe_window_appearance(window, |_, _, cx| cx.notify())
             .detach();
         cx.observe_window_activation(window, |this, window, cx| {
@@ -1057,6 +1057,7 @@ impl App {
     }
 
     fn scan_review(&self, review: &ScanReview, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.settings.prefs.appearance.palette();
         let field = || {
             div()
                 .min_h(px(46.))
@@ -1064,22 +1065,22 @@ impl App {
                 .flex()
                 .items_center()
                 .rounded_lg()
-                .bg(rgb(PANEL))
+                .bg(rgb(p.panel))
                 .border_1()
-                .border_color(rgb(0x2a3550))
+                .border_color(rgb(p.input_border))
                 .text_size(px(16.))
         };
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(label("Server URL"))
+            .child(appearance::caption(p, "Server URL"))
             .child(
                 field()
                     .debug_selector(|| "scanned-server".into())
                     .child(div().min_w_0().child(review.pairing.base.clone())),
             )
-            .child(label("Pairing token"))
+            .child(appearance::caption(p, "Pairing token"))
             .child(
                 field()
                     .gap_2()
@@ -1099,7 +1100,7 @@ impl App {
                             .justify_center()
                             .min_w(px(54.))
                             .h(px(44.))
-                            .text_color(rgb(0x87b4ff))
+                            .text_color(rgb(p.link))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(if review.reveal_token { "Hide" } else { "Show" })
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1123,28 +1124,29 @@ impl App {
             )
     }
 
-    fn connect_screen(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn connect_screen(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.settings.prefs.appearance.palette();
         let (text, color) = match &self.status {
             Status::Idle if self.scanned.is_some() => (
                 "Check the server address before connecting.".to_owned(),
-                MUTED,
+                p.muted,
             ),
-            Status::Idle => ("Not connected".to_owned(), MUTED),
-            Status::Connecting => ("Connecting...".to_owned(), MUTED),
-            Status::Connected => ("Connected".to_owned(), MUTED),
-            Status::Failed(message) => (message.clone(), ERROR),
+            Status::Idle => ("Not connected".to_owned(), p.muted),
+            Status::Connecting => ("Connecting...".to_owned(), p.muted),
+            Status::Connected => ("Connected".to_owned(), p.muted),
+            Status::Failed(message) => (message.clone(), p.danger),
         };
         div()
             .id("connection-form")
             .flex_1().min_h_0().overflow_y_scroll().restrict_scroll_to_axis()
             .flex().flex_col().gap_3().px_4().pt_2().pb_6()
-            .text_color(rgb(TEXT)).text_size(px(16.))
+            .text_color(rgb(p.text)).text_size(px(16.))
             .child(div().flex().items_center().flex_none()
                .map(|d|if self.environments.is_empty(){d.child(div().w(px(44.)))}else{
                     d.child(self.back_button("cancel-connect", "Cancel", cx))})
                .child(div().flex_1().text_center().font_weight(FontWeight::BOLD).child("Add environment"))
-               .child(controls::header_button("connect", crate::icons::Icon::Check.render(), self.local("Connect"))
-                  .bg(rgb(ACCENT))
+               .child(controls::header_button("connect", crate::icons::Icon::Check.render().text_color(rgb(p.on_accent())), self.local("Connect"))
+                  .bg(rgb(p.accent))
                   .on_click(cx.listener(|this,_,window,cx|this.submit_connection(window,cx)))))
             .when(
                 cfg!(any(target_os = "ios", test)) && self.status != Status::Connecting,
@@ -1157,23 +1159,25 @@ impl App {
                             .id("scan-qr")
                             .debug_selector(|| "scan-qr".into())
                             .flex_none().flex().flex_col().gap_3().items_center().justify_center()
-                            .rounded(px(22.)).bg(rgb(settings::PANEL)).py_5().px_3()
+                            .rounded(px(22.)).bg(rgb(p.panel)).py_5().px_3()
                             .aria_label("Scan QR code")
                             .on_click(cx.listener(|this,_,window,cx|this.scan_qr(window,cx)))
-                            .child(div().size(px(if self.scanned.is_some(){58.}else{132.})).border_2().border_color(rgb(0x77777c)).bg(rgb(0x111112)).rounded(px(22.)).flex().items_center().justify_center().child(crate::icons::Icon::Qr.render().size(px(37.))))
-                            .child(div().text_center().text_size(px(14.)).text_color(rgb(settings::MUTED))
+                            .child(div().size(px(if self.scanned.is_some(){58.}else{132.})).border_2().border_color(rgb(p.muted)).bg(rgb(p.card)).rounded(px(22.)).flex().items_center().justify_center().child(crate::icons::Icon::Qr.render().size(px(37.)).text_color(rgb(p.text))))
+                            .child(div().text_center().text_size(px(14.)).text_color(rgb(p.muted))
                               .child(if self.scanned.is_some(){"Scan again"}else{"Scan the code from t3 pair or desktop Connections settings"})),
                     )
                 },
             )
             .map(|d|match &self.scanned{
                 Some(review)=>d.child(self.scan_review(review,cx)),
-                None=>d.child(label("Or enter it"))
-                 .child(div().flex_none().rounded(px(20.)).bg(rgb(settings::PANEL)).px_3().py_1()
+                None=>d.child(appearance::caption(p, "Or enter it"))
+                 .child(div().flex_none().rounded(px(20.)).bg(rgb(p.panel)).px_3().py_1()
                      .children([("Address",self.url.clone()),("Code",self.token.clone())].into_iter().map(|(name,input)|{
-                         div().flex().items_center().min_h(px(48.)).child(div().w(px(72.)).child(name)).child(div().flex_1().min_w_0().child(input))
+                         let edge = if input.focus_handle(cx).is_focused(window) { p.accent } else { p.panel };
+                         div().flex().items_center().min_h(px(48.)).child(div().w(px(72.)).child(name))
+                             .child(div().flex_1().min_w_0().px_3().rounded_lg().border_1().border_color(rgb(edge)).child(input))
                      })))
-                 .child(label("For machines on your local network or tailnet. The server keeps its own provider credentials."))
+                 .child(appearance::caption(p, "For machines on your local network or tailnet. The server keeps its own provider credentials."))
             })
             .child(div().text_color(rgb(color)).child(text))
     }
@@ -1301,10 +1305,10 @@ impl Render for App {
             let light = self.settings.prefs.appearance.is_light();
             if self.status_light.replace(light) != Some(light) {
                 window.defer(cx, move |_, _| {
-                    gpui_ios::ios::set_status_bar_style(if light {
-                        gpui_ios::StatusBarContentStyle::Dark
+                    gpui_platform_ios::ios::set_status_bar_style(if light {
+                        gpui_platform_ios::StatusBarContentStyle::Dark
                     } else {
-                        gpui_ios::StatusBarContentStyle::Light
+                        gpui_platform_ios::StatusBarContentStyle::Light
                     });
                 });
             }
@@ -1350,7 +1354,7 @@ mod tests {
         assert!(!file.exists());
         cx.set_global(TestServerFile(file.clone()));
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             App::new(commands.clone(), window, cx)
         });
@@ -1416,7 +1420,7 @@ mod tests {
         std::fs::write(&file, r#"["https://one.test","https://two.test","https://two.test","file:///invalid","https://bad.test/?pair","https://bad.test/#fragment"]"#).unwrap();
         cx.set_global(TestServerFile(file.clone()));
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| App::new(commands, window, cx));
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| App::new(commands, window, cx));
         for (owner, expected) in [(1, "https://one.test"), (2, "https://two.test")] {
             assert!(
                 matches!(calls.try_recv(), Ok((id, Command::Connect(target)))
@@ -1442,7 +1446,7 @@ mod tests {
     #[gpui::test]
     fn unsaved_session_is_not_offered_for_reconnect(cx: &mut gpui::TestAppContext) {
         let (commands, _) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| App::new(commands, window, cx));
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| App::new(commands, window, cx));
         draw(cx);
         tap(cx, "connect");
         view.update(cx, |app, cx| {
@@ -1461,9 +1465,10 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
-        cx.run_until_parked();
+        // Apply queued platform changes such as the phone-sized window resize before hit testing.
+        cx.run_until_parked_with_frame();
     }
 
     pub(super) fn tap(cx: &mut gpui::VisualTestContext, selector: &'static str) {
@@ -1478,10 +1483,9 @@ mod tests {
     }
 
     pub(super) fn advance_motion(cx: &mut gpui::VisualTestContext, millis: u64) {
-        cx.read(|app| app.background_executor().clone())
-            .advance_clock(std::time::Duration::from_millis(millis));
+        cx.advance_clock(std::time::Duration::from_millis(millis));
         cx.update(|window, cx| {
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         draw(cx);
     }
@@ -1490,7 +1494,7 @@ mod tests {
     fn swipe_back_keeps_the_thread_open_until_the_pop_finishes(cx: &mut gpui::TestAppContext) {
         use BackGesturePhase::*;
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(640.)));
             let mut app = App::new(commands, window, cx);
             app.environments
@@ -1550,7 +1554,7 @@ mod tests {
         cx.set_global(Trace::default());
         cx.set_global(NativeTabs);
         let (tx, _rx) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(tx, window, cx);
             let mut env = Environment::new(1, "https://one.test".into());
@@ -1639,7 +1643,7 @@ mod tests {
     fn settings_swipe_returns_one_level_and_respects_reduce_motion(cx: &mut gpui::TestAppContext) {
         use BackGesturePhase::*;
         let (commands, _) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(720.)));
             let mut app = App::new(commands, window, cx);
             app.environments
@@ -1696,7 +1700,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             App::new(commands, window, cx)
         });
@@ -1770,7 +1774,7 @@ mod tests {
     #[gpui::test]
     fn vertical_scroll_ignores_sideways_swipes(cx: &mut gpui::TestAppContext) {
         let (commands, _) = async_channel::unbounded();
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (_, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(500.)));
             let mut app = App::new(commands, window, cx);
             for id in 1..20 {
@@ -1811,7 +1815,7 @@ mod tests {
                     .collect(),
             )
         };
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(640.)));
             let mut app = App::new(commands, window, cx);
             app.environments
@@ -1869,7 +1873,7 @@ mod tests {
         use crate::net::{UsageRead, UsageReport};
         use serde_json::json;
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(320.), px(640.)));
             let mut app = App::new(commands, window, cx);
             for id in [1, 2] {
@@ -2140,7 +2144,7 @@ mod tests {
     #[gpui::test]
     fn cancelling_a_second_connection_drops_late_replies(cx: &mut gpui::TestAppContext) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             App::new(commands, window, cx)
         });
@@ -2201,7 +2205,7 @@ mod tests {
         shell.apply(&serde_json::json!({"kind":"snapshot","snapshot":{
             "projects":projects, "threads":threads
         }}));
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(commands, window, cx);
             app.environments
@@ -2378,7 +2382,7 @@ mod tests {
             "projects":[{"id":"p","title":"Project"}],
             "threads":[{"id":"a","projectId":"p","title":"First"}]
         }}));
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(commands, window, cx);
             for owner in [1, 2] {
@@ -2445,8 +2449,7 @@ mod tests {
             assert_eq!(app.environments[0].search_status, SearchStatus::Ready);
             assert_eq!(app.environments[1].search_status, SearchStatus::Pending);
         });
-        cx.read(|app| app.background_executor().clone())
-            .advance_clock(std::time::Duration::from_millis(121));
+        cx.advance_clock(std::time::Duration::from_millis(121));
         cx.run_until_parked();
         let Ok((
             2,
@@ -2534,7 +2537,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(320.), px(640.)));
             let mut app = App::new(commands, window, cx);
             app.environments
@@ -2642,7 +2645,7 @@ mod tests {
             "projects":[{"id":"p","title":"Shared"},{"id":"q","title":"Shared"}],
             "threads":[{"id":"a","projectId":"p","title":"First"},{"id":"b","projectId":"q","title":"Second"}]
         }}));
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(commands, window, cx);
             app.environments
@@ -2723,7 +2726,7 @@ mod tests {
         shell.apply(&serde_json::json!({"kind":"snapshot","snapshot":{
             "threads":[{"id":"a","title":"First"},{"id":"b","title":"Second"}]
         }}));
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(commands, window, cx);
             app.environments

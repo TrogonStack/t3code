@@ -1174,18 +1174,18 @@ mod tests {
         })
     }
 
-    fn open_panel_with<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_panel_with(
+        cx: &mut gpui::TestAppContext,
         environments: Vec<Environment>,
         catalogs: Vec<(&'static str, Catalog)>,
     ) -> (
         Entity<ScopedPanel>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
         async_channel::Receiver<Action>,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
@@ -1245,12 +1245,12 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) -> (
         Entity<ScopedPanel>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
         async_channel::Receiver<Action>,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
@@ -1426,7 +1426,7 @@ mod tests {
     fn worktree_location_draft_survives_blur_after_render_sync(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, ref mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(
@@ -1534,7 +1534,7 @@ mod tests {
     fn enabling_retention_focuses_an_unsaved_draft_and_enter_saves_it(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, cx, calls) = open_panel(cx);
+        let (panel, ref mut cx, calls) = open_panel(cx);
         let input = rule_input(&panel, cx, Rule::AfterDays);
 
         click(cx, "settings-worktree-cleanup-after-days-switch");
@@ -1550,7 +1550,7 @@ mod tests {
 
     #[gpui::test]
     fn escape_reverts_saved_and_unsaved_retention_drafts(cx: &mut gpui::TestAppContext) {
-        let (panel, cx, calls) = open_panel(cx);
+        let (panel, ref mut cx, calls) = open_panel(cx);
         let input = rule_input(&panel, cx, Rule::AfterDays);
         click(cx, "settings-worktree-cleanup-after-days-switch");
         set_text(cx, &input, "30");
@@ -1584,7 +1584,7 @@ mod tests {
 
     #[gpui::test]
     fn stepped_first_age_waits_for_commit_and_clamps(cx: &mut gpui::TestAppContext) {
-        let (panel, cx, calls) = open_panel(cx);
+        let (panel, ref mut cx, calls) = open_panel(cx);
         let input = rule_input(&panel, cx, Rule::AfterDays);
         click(cx, "settings-worktree-cleanup-after-days-switch");
         click(cx, "settings-worktree-cleanup-after-days-increment");
@@ -1604,7 +1604,7 @@ mod tests {
 
     #[gpui::test]
     fn settled_retention_accepts_zero(cx: &mut gpui::TestAppContext) {
-        let (panel, cx, calls) = open_panel(cx);
+        let (panel, ref mut cx, calls) = open_panel(cx);
         show_advanced(&panel, cx);
         let input = rule_input(&panel, cx, Rule::SettledDays);
         click(cx, "settings-worktree-cleanup-settled-days-switch");
@@ -1615,7 +1615,7 @@ mod tests {
 
     #[gpui::test]
     fn turning_the_switch_off_never_saves_the_edited_age(cx: &mut gpui::TestAppContext) {
-        let (panel, cx, calls) = open_panel(cx);
+        let (panel, ref mut cx, calls) = open_panel(cx);
         let input = rule_input(&panel, cx, Rule::AfterDays);
         click(cx, "settings-worktree-cleanup-after-days-switch");
         set_text(cx, &input, "30");
@@ -1650,7 +1650,7 @@ mod tests {
     fn leaving_the_row_saves_a_typed_first_age_but_discards_the_untouched_default(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, cx, calls) = open_panel(cx);
+        let (panel, ref mut cx, calls) = open_panel(cx);
         let input = rule_input(&panel, cx, Rule::AfterDays);
         click(cx, "settings-worktree-cleanup-after-days-switch");
         click(cx, "settings-branch-prefix-input");
@@ -1665,7 +1665,7 @@ mod tests {
 
     #[gpui::test]
     fn leaving_the_row_commits_the_edited_age(cx: &mut gpui::TestAppContext) {
-        let (panel, cx, calls) = open_panel(cx);
+        let (panel, ref mut cx, calls) = open_panel(cx);
         let input = rule_input(&panel, cx, Rule::AfterDays);
         click(cx, "settings-worktree-cleanup-after-days-switch");
         set_text(cx, &input, "30");
@@ -1681,7 +1681,7 @@ mod tests {
     fn worktree_location_is_mixed_and_writes_each_writable_machine(cx: &mut gpui::TestAppContext) {
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-location", Some(linked_actions));
-        let (panel, cx, calls) = open_panel_with(
+        let (panel, ref mut cx, calls) = open_panel_with(
             cx,
             vec![
                 environment("primary", true),
@@ -1743,7 +1743,7 @@ mod tests {
     fn retention_writes_preserve_each_machines_own_storage_settings(cx: &mut gpui::TestAppContext) {
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-retention", Some(linked_actions));
-        let (panel, cx, calls) = open_panel_with(
+        let (panel, ref mut cx, calls) = open_panel_with(
             cx,
             vec![
                 environment("primary", true),
@@ -1789,7 +1789,7 @@ mod tests {
         let (linked_actions, linked_calls) = async_channel::unbounded();
         let linked = "linked-cleanup-project";
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
-        let (panel, cx, calls) = open_panel_with(
+        let (panel, ref mut cx, calls) = open_panel_with(
             cx,
             vec![environment("primary", true), environment(linked, true)],
             vec![
@@ -1860,7 +1860,7 @@ mod tests {
     fn worktree_location_hides_when_a_connected_machine_lacks_it(cx: &mut gpui::TestAppContext) {
         let mut capabilities = all_capabilities();
         capabilities["worktreesDirectory"] = json!(false);
-        let (panel, cx, _calls) = open_panel_with(
+        let (panel, ref mut cx, _calls) = open_panel_with(
             cx,
             vec![environment("primary", true), environment("linked", true)],
             vec![
@@ -1890,7 +1890,7 @@ mod tests {
     fn mixed_storage_cleanup_support_shows_the_scope_notice(cx: &mut gpui::TestAppContext) {
         let mut capabilities = all_capabilities();
         capabilities["storageCleanup"] = json!(false);
-        let (_panel, cx, _calls) = open_panel_with(
+        let (_panel, ref mut cx, _calls) = open_panel_with(
             cx,
             vec![environment("primary", true), environment("linked", true)],
             vec![
@@ -1924,7 +1924,7 @@ mod tests {
     fn project_cleanup_notice_offers_all_environments(cx: &mut gpui::TestAppContext) {
         let mut capabilities = all_capabilities();
         capabilities["projectWorktreeCleanup"] = json!(false);
-        let (panel, cx, _calls) = open_panel_with(
+        let (panel, ref mut cx, _calls) = open_panel_with(
             cx,
             vec![environment("primary", true), environment("linked", true)],
             vec![
@@ -1972,7 +1972,7 @@ mod tests {
     fn settled_retention_requires_every_machine_and_reports_mixed_and_offline(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, cx, _calls) = open_panel_with(
+        let (panel, ref mut cx, _calls) = open_panel_with(
             cx,
             vec![
                 environment("primary", true),
@@ -2040,7 +2040,7 @@ mod tests {
         crate::environments::set_sender_for_test(linked, Some(linked_actions));
         let mut capabilities = all_capabilities();
         capabilities["storageCleanupRun"] = json!(false);
-        let (panel, cx, calls) = open_panel_with(
+        let (panel, ref mut cx, calls) = open_panel_with(
             cx,
             vec![environment("primary", true), environment(linked, true)],
             vec![
@@ -2104,7 +2104,7 @@ mod tests {
         linked.permission = PermissionState::Unknown;
         let (linked_actions, _linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("linked-permission", Some(linked_actions));
-        let (panel, cx, _calls) = open_panel_with(
+        let (panel, ref mut cx, _calls) = open_panel_with(
             cx,
             vec![environment("primary", true), linked],
             vec![

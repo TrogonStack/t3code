@@ -1220,7 +1220,7 @@ mod tests {
         };
         let (commands, _) = async_channel::unbounded();
         let source = "let label = \"hello world\"; ".repeat(5);
-        let (_, cx) = cx.add_window_view(|window, cx| {
+        let (_, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(640.)));
             let mut app = App::new(commands, window, cx);
             app.environments
@@ -1243,7 +1243,12 @@ mod tests {
         draw(cx);
         let height = cx.debug_bounds("message-code").unwrap().size.height;
         tap(cx, "copy-code");
-        assert_eq!(cx.read_from_clipboard().unwrap().text(), Some(source));
+        assert_eq!(
+            cx.read(|app| app.read_clipboard(gpui::ClipboardKind::Standard))
+                .unwrap()
+                .text(),
+            Some(source)
+        );
         tap(cx, "wrap-code");
         assert!(cx.debug_bounds("message-code").unwrap().size.height > height);
     }

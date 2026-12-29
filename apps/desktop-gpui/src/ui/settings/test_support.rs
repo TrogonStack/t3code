@@ -24,7 +24,7 @@ pub(super) fn draw(cx: &mut VisualTestContext) {
         window.activate_window();
         window.draw(cx).clear(cx);
     });
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 pub(super) fn click_target(cx: &mut VisualTestContext, selector: &'static str) {
@@ -33,7 +33,7 @@ pub(super) fn click_target(cx: &mut VisualTestContext, selector: &'static str) {
         .unwrap_or_else(|| panic!("{selector} is painted"))
         .center();
     cx.simulate_click(point, Modifiers::default());
-    cx.run_until_parked();
+    cx.run_until_parked_with_frame();
 }
 
 pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str) {

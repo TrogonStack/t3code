@@ -3222,7 +3222,10 @@ impl MaintenancePanel {
             .debug_selector(move || selector.clone())
             .child(tr("Copy command"))
             .on_click(cx.listener(move |_, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string(command.clone()),
+                );
             }))
             .into_any_element();
         let control = h_flex()
@@ -3652,15 +3655,15 @@ mod tests {
         }
     }
 
-    fn open_panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_panel(
+        cx: &mut gpui::TestAppContext,
         data: ScopeData,
         configs: Vec<(&str, Value)>,
         search: ScopeSearch,
     ) -> (
         Entity<MaintenancePanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         open_panel_with_configs(
             cx,
@@ -3673,19 +3676,19 @@ mod tests {
         )
     }
 
-    fn open_panel_with_configs<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn open_panel_with_configs(
+        cx: &mut gpui::TestAppContext,
         data: ScopeData,
         configs: Vec<(&str, Value)>,
         search: ScopeSearch,
     ) -> (
         Entity<MaintenancePanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(data, cx);
@@ -3706,7 +3709,7 @@ mod tests {
                 panel.set_active(true, cx);
             });
         });
-        draw(cx);
+        draw(&mut cx);
         (panel, calls, cx)
     }
 
@@ -3790,7 +3793,7 @@ mod tests {
         let (sender, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(LINKED, Some(sender));
         let permission = PermissionState::granted(ScopeRequirement::SettingsWrite);
-        let (panel, primary_calls, cx) = open_panel(
+        let (panel, primary_calls, ref mut cx) = open_panel(
             cx,
             data(vec![
                 environment("primary", permission.clone()),
@@ -3882,7 +3885,7 @@ mod tests {
             "primary",
             PermissionState::granted(ScopeRequirement::SettingsWrite),
         )]);
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data,
             vec![("primary", json!({}))],
@@ -3943,7 +3946,7 @@ mod tests {
             "primary",
             PermissionState::granted(ScopeRequirement::SettingsWrite),
         )]);
-        let (_panel, calls, cx) = open_panel(
+        let (_panel, calls, ref mut cx) = open_panel(
             cx,
             data,
             vec![("primary", advanced_settings())],
@@ -4017,7 +4020,7 @@ mod tests {
             "primary",
             PermissionState::granted(ScopeRequirement::SettingsWrite),
         )]);
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             data,
             vec![("primary", advanced_settings())],
@@ -4064,7 +4067,7 @@ mod tests {
             environment("primary", permission.clone()),
             environment("other", permission),
         ]);
-        let (panel, _calls, cx) = open_panel(
+        let (panel, _calls, ref mut cx) = open_panel(
             cx,
             mixed_data,
             vec![
@@ -4098,7 +4101,7 @@ mod tests {
         }
 
         let denied = data(vec![environment("primary", PermissionState::denied())]);
-        let (panel, calls, cx) = open_panel(
+        let (panel, calls, ref mut cx) = open_panel(
             cx,
             denied,
             vec![("primary", advanced_settings())],
@@ -4147,7 +4150,7 @@ mod tests {
         ]);
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("storage-linked", Some(linked_actions));
-        let (panel, calls, cx) = open_panel_with_configs(
+        let (panel, calls, ref mut cx) = open_panel_with_configs(
             cx,
             data,
             vec![
@@ -4275,7 +4278,7 @@ mod tests {
         ]);
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("cleanup-linked", Some(linked_actions));
-        let (panel, calls, cx) = open_panel_with_configs(
+        let (panel, calls, ref mut cx) = open_panel_with_configs(
             cx,
             data,
             vec![
@@ -4397,7 +4400,7 @@ mod tests {
         crate::environments::set_sender_for_test("database-linked", Some(linked_actions));
         let (denied_actions, denied_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test("database-denied", Some(denied_actions));
-        let (panel, calls, cx) = open_panel_with_configs(
+        let (panel, calls, ref mut cx) = open_panel_with_configs(
             cx,
             data,
             vec![
@@ -4566,7 +4569,9 @@ mod tests {
 
         click(cx, "settings-database-copy-database-linked");
         assert_eq!(
-            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
+            cx.update(|_, cx| cx
+                .read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())),
             Some("t3 doctor".to_owned())
         );
         click(cx, "settings-database-dismiss-database-linked");
@@ -4590,7 +4595,7 @@ mod tests {
             "primary",
             permission(&["settings:write", "orchestration:read"]),
         )]);
-        let (_panel, calls, cx) = open_panel_with_configs(
+        let (_panel, calls, ref mut cx) = open_panel_with_configs(
             cx,
             data,
             vec![(

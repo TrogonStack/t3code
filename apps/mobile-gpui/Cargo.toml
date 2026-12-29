@@ -2,6 +2,7 @@
 name = "t3-mobile-gpui"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 publish = false
 
 [lib]
@@ -17,8 +18,10 @@ default = []
 headless-screenshots = ["gpui_platform/test-support"]
 
 [dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14" }
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit"] }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", features = [
+  "font-kit",
+] }
 alacritty_terminal = "=0.26.0"
 async-channel = "2.5.0"
 base64 = "0.23"
@@ -81,7 +84,7 @@ opt-level = 1
 opt-level = 3
 
 [target.'cfg(target_os = "ios")'.dependencies]
-gpui_ios = { package = "gpui-pre-ios", version = "=0.3.14" }
+gpui_platform_ios = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72" }
 raw-window-handle = "0.6"
 security-framework = "3.7.0"
 
@@ -90,10 +93,6 @@ serde_json = "1.0.154"
 cc = "1"
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"] }
-
-[patch.crates-io]
-gpui-pre-bench-metrics = { path = "../desktop-gpui/test-support/gpui-pre-bench-metrics" }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", features = [
+  "test-support",
+] }

@@ -3323,12 +3323,9 @@ mod tests {
         }
     }
 
-    fn mount(
-        cx: &mut TestAppContext,
-        props: Props,
-    ) -> (Entity<DetailsCard>, &mut VisualTestContext) {
+    fn mount(cx: &mut TestAppContext, props: Props) -> (Entity<DetailsCard>, VisualTestContext) {
         cx.update(gpui_component::init);
-        let (card, cx) =
+        let (card, mut cx) =
             cx.add_window_view(|window, cx| DetailsCard::new(props.sender.clone(), window, cx));
         cx.update(|_, cx| card.update(cx, |card, cx| card.sync(props, cx)));
         (card, cx)
@@ -3337,9 +3334,9 @@ mod tests {
     fn draw(cx: &mut VisualTestContext) {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
@@ -3430,7 +3427,7 @@ mod tests {
     #[gpui::test]
     fn the_mounted_card_renders_every_available_section_in_order(cx: &mut TestAppContext) {
         let (actions, receiver) = async_channel::unbounded();
-        let (card, cx) = mount(
+        let (card, ref mut cx) = mount(
             cx,
             props(
                 actions,
@@ -3491,7 +3488,7 @@ mod tests {
         props.repositories.clear();
         props.relationships.clear();
         props.thread_details = ThreadDetails::default();
-        let (_card, cx) = mount(cx, props);
+        let (_card, ref mut cx) = mount(cx, props);
         draw(cx);
         assert!(cx.debug_bounds("details-environment").is_none());
         assert!(cx.debug_bounds("details-script-build").is_none());
@@ -3502,7 +3499,7 @@ mod tests {
     #[gpui::test]
     fn mounted_rows_emit_owning_actions(cx: &mut TestAppContext) {
         let (actions, receiver) = async_channel::unbounded();
-        let (card, cx) = mount(
+        let (card, ref mut cx) = mount(
             cx,
             props(
                 actions,
@@ -3597,7 +3594,7 @@ mod tests {
         let (actions, _) = async_channel::unbounded();
         let mut visible = props(actions, &["usage"]);
         visible.limits = Some(limits());
-        let (card, cx) = mount(cx, visible);
+        let (card, ref mut cx) = mount(cx, visible);
         draw(cx);
         assert!(cx.debug_bounds("details-usage-0").is_some());
 
@@ -3621,7 +3618,7 @@ mod tests {
         let (actions, _) = async_channel::unbounded();
         let mut props = props(actions, &["repositories", "servers"]);
         props.repositories = (0..6).map(repository).collect();
-        let (card, cx) = mount(cx, props);
+        let (card, ref mut cx) = mount(cx, props);
         cx.update(|_, cx| {
             card.update(cx, |card, _| {
                 card.servers = Load::Loaded((0..6).map(server).collect());
@@ -3646,7 +3643,7 @@ mod tests {
         let mut props = props(actions, &["repositories", "gitActions"]);
         props.repositories = (0..6).map(repository).collect();
         props.status = Some(detached_gitlab_status());
-        let (card, cx) = mount(cx, props);
+        let (card, ref mut cx) = mount(cx, props);
         cx.update(|_, cx| card.update(cx, |card, _| card.git_open = true));
         draw(cx);
         assert!(
@@ -3680,7 +3677,7 @@ mod tests {
         let _english = crate::localization::test_locale("en");
         let (actions, calls) = async_channel::unbounded();
         let props = props(actions, &["machineLoad"]);
-        let (card, cx) = mount(cx, props);
+        let (card, ref mut cx) = mount(cx, props);
         let calls = take_calls(&calls);
         feed(
             &card,
@@ -3753,7 +3750,7 @@ mod tests {
         props.environment_is_local = false;
         props.can_open_servers = false;
         props.can_stop_servers = true;
-        let (card, cx) = mount(cx, props);
+        let (card, ref mut cx) = mount(cx, props);
         let token = token_for(&take_calls(&calls), Call::SubscribeDiscoveredLocalServers);
         feed(
             &card,
@@ -3783,7 +3780,7 @@ mod tests {
         props.environment_is_local = false;
         props.can_open_servers = true;
         props.can_stop_servers = true;
-        let (card, cx) = mount(cx, props);
+        let (card, ref mut cx) = mount(cx, props);
         let token = token_for(&take_calls(&calls), Call::SubscribeDiscoveredLocalServers);
         feed(
             &card,
@@ -3822,7 +3819,7 @@ mod tests {
         props.environment_id = "linked".to_owned();
         props.environment_is_local = false;
         props.can_open_servers = true;
-        let (card, cx) = mount(cx, props);
+        let (card, ref mut cx) = mount(cx, props);
         let token = token_for(&take_calls(&calls), Call::SubscribeDiscoveredLocalServers);
         feed(
             &card,
@@ -3866,7 +3863,7 @@ mod tests {
         let mut first = props(first_actions, &["servers"]);
         first.environment_id = "environment-1".to_owned();
         first.live_generation = Some(1);
-        let (card, cx) = mount(cx, first);
+        let (card, ref mut cx) = mount(cx, first);
         let token = token_for(
             &take_calls(&first_calls),
             Call::SubscribeDiscoveredLocalServers,
@@ -3913,7 +3910,7 @@ mod tests {
         props.can_run_scripts = false;
         props.can_open_servers = false;
         props.can_stop_servers = false;
-        let (card, cx) = mount(cx, props);
+        let (card, ref mut cx) = mount(cx, props);
         feed_live(&card, cx, &receiver);
         let scripts = Rc::new(RefCell::new(Vec::new()));
         cx.update(|_, cx| {

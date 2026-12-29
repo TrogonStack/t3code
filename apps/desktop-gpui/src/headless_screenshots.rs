@@ -13,8 +13,7 @@ pub fn output_dir() -> Option<PathBuf> {
 }
 
 pub struct HeadlessHarness {
-    headless: gpui::HeadlessAppContext,
-    visual: VisualTestContext,
+    headless: gpui::TestAppContext,
     window: AnyWindowHandle,
     output_dir: PathBuf,
 }
@@ -25,48 +24,32 @@ impl HeadlessHarness {
         size: Size<Pixels>,
         build_content: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     ) -> Self {
-        // MacPlatform::new requires the main thread even in headless mode. Apple's text system
-        // does not, and is the same text backend that platform would provide.
-        #[cfg(target_os = "macos")]
-        let text_system = Arc::new(gpui_apple::AppleTextSystem::new());
-        #[cfg(not(target_os = "macos"))]
-        let text_system = gpui_platform::current_platform(true).text_system();
-        let mut headless = gpui::HeadlessAppContext::with_platform(
-            text_system,
-            Arc::new(crate::assets::AppAssets),
-            gpui_platform::current_headless_renderer,
-        );
+        let headless = gpui::TestAppContext::builder()
+            .with_text_system(gpui_platform::current_text_system())
+            .with_assets(Arc::new(crate::assets::AppAssets))
+            .with_renderer_factory(gpui_platform::current_headless_renderer)
+            .build();
         headless.update(|cx| {
             gpui_component::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
         });
         let window = headless
-            .open_window(size, |window, cx| {
+            .open_headless_window(size, |window, cx| {
                 let content = build_content(window, cx);
                 cx.new(|cx| Root::new(content, window, cx))
             })
             .expect("open headless GPUI window");
-        let window = AnyWindowHandle::from(window);
-
-        // VisualTestContext supplies semantic bounds and input dispatch, but its TestAppContext
-        // has no renderer. Point its public app/executor handles at the headless app instead.
-        let test_context = gpui::TestAppContext::single();
-        let mut visual = VisualTestContext::from_window(window, &test_context);
-        visual.cx.app = headless.app.clone();
-        visual.cx.background_executor = headless.background_executor.clone();
-        visual.cx.foreground_executor = headless.foreground_executor.clone();
-
+        headless.run_until_parked();
         Self {
             headless,
-            visual,
-            window,
+            window: window.into(),
             output_dir,
         }
     }
 
     pub fn visual_and_capture(&mut self) -> (VisualTestContext, Capture<'_>) {
         (
-            self.visual.clone(),
+            VisualTestContext::from_window(self.window, &self.headless),
             Capture {
                 headless: &mut self.headless,
                 window: self.window,
@@ -77,7 +60,7 @@ impl HeadlessHarness {
 }
 
 pub struct Capture<'a> {
-    headless: &'a mut gpui::HeadlessAppContext,
+    headless: &'a mut gpui::TestAppContext,
     window: AnyWindowHandle,
     output_dir: PathBuf,
 }
@@ -85,13 +68,25 @@ pub struct Capture<'a> {
 impl Capture<'_> {
     pub fn capture(&mut self, name: &str) -> PathBuf {
         std::fs::create_dir_all(&self.output_dir).expect("create screenshot directory");
+        self.headless.run_until_parked();
         let image = self
             .headless
             .capture_screenshot(self.window)
             .expect("render headless GPUI screenshot");
-        assert!(image.width() > 0 && image.height() > 0, "empty screenshot");
+        let size = image.size();
+        let mut rgba = image.into_bytes();
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
         let path = self.output_dir.join(format!("{name}.png"));
-        image.save(&path).expect("write screenshot PNG");
+        image::save_buffer(
+            &path,
+            &rgba,
+            size.width.into(),
+            size.height.into(),
+            image::ColorType::Rgba8,
+        )
+        .expect("write screenshot PNG");
         path
     }
 }

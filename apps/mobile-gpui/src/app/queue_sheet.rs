@@ -150,8 +150,7 @@ pub(super) fn stop_fling(position: Point<Pixels>, window: &Window, cx: &mut Cont
                 id: gpui::TouchId(u64::MAX),
                 phase,
                 position,
-                predicted_position: None,
-                force: None,
+                ..Default::default()
             };
             window.dispatch_event(gpui::PlatformInput::Touch(touch), cx);
         }

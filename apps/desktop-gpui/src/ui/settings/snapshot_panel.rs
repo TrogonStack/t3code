@@ -1922,7 +1922,7 @@ mod tests {
         cx.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
@@ -1931,25 +1931,21 @@ mod tests {
             .unwrap_or_else(|| panic!("{selector} is painted"))
             .center();
         cx.simulate_click(point, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         draw(cx);
     }
 
-    fn open<'a>(
-        cx: &'a mut TestAppContext,
+    fn open(
+        cx: &mut TestAppContext,
         settings: SnapShotSettings,
         permissions: Option<MacPermissions>,
-    ) -> (
-        Entity<SnapShotPanel>,
-        TestControls,
-        &'a mut VisualTestContext,
-    ) {
+    ) -> (Entity<SnapShotPanel>, TestControls, VisualTestContext) {
         cx.update(gpui_component::init);
         let controls = TestControls::new(settings, permissions);
         let effects = TestEffects {
             controls: controls.clone(),
         };
-        let (host, cx) = cx.add_window_view(|_, cx| {
+        let (host, mut cx) = cx.add_window_view(|_, cx| {
             let panel = cx.new(|cx| SnapShotPanel::with_effects(Box::new(effects), cx));
             Host { panel }
         });
@@ -1958,7 +1954,7 @@ mod tests {
             window.activate_window();
             window.draw(cx).clear(cx);
         });
-        draw(cx);
+        draw(&mut cx);
         (panel, controls, cx)
     }
 
@@ -1988,7 +1984,7 @@ mod tests {
     #[gpui::test]
     fn advanced_shows_and_toggles_the_macos_permission_detail(cx: &mut TestAppContext) {
         let permissions = Some(MacPermissions::default());
-        let (panel, controls, cx) = open(cx, SnapShotSettings::default(), permissions);
+        let (panel, controls, ref mut cx) = open(cx, SnapShotSettings::default(), permissions);
 
         click(cx, "snap-shot-enabled-switch");
         assert_eq!(
@@ -2034,7 +2030,7 @@ mod tests {
             enabled: true,
             ..SnapShotSettings::default()
         };
-        let (panel, controls, cx) = open(cx, settings, permissions);
+        let (panel, controls, ref mut cx) = open(cx, settings, permissions);
 
         click(cx, "snap-shot-setup");
         assert_eq!(
@@ -2064,7 +2060,7 @@ mod tests {
             screen_recording: false,
             accessibility: true,
         });
-        let (panel, controls, cx) = open(cx, SnapShotSettings::default(), permissions);
+        let (panel, controls, ref mut cx) = open(cx, SnapShotSettings::default(), permissions);
         click(cx, "snap-shot-enabled-switch");
         controls.send_refresh(permissions);
         draw(cx);

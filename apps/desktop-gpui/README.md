@@ -1,6 +1,6 @@
 # T3 Code desktop (GPUI)
 
-This native desktop client uses Rust and [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui). It can manage a local T3 server or attach to a running one. The native UI communicates with the server over the RPC WebSocket.
+This native desktop client uses Rust and [GPUI](https://github.com/zed-industries/gpui). It can manage a local T3 server or attach to a running one. The native UI communicates with the server over the RPC WebSocket.
 
 On the primary environment you can start and continue conversations, attach files, run project actions and inspect changes. Some workflows still require Electron. For example, the main composer cannot send to a linked conversation, and the native transcript omits pending agent approvals and questions.
 
@@ -91,7 +91,8 @@ Known gaps: typify cannot represent the success union of `orchestration.subscrib
 
 ## Notes
 
-- `gpui` and `gpui_platform` are the crates.io packages `gpui-pre` and `gpui-pre-platform`, pinned to the exact version `gpui-component` requires. Bump them together with `gpui-component` and `gpui-kit-assets`.
+- Run Cargo from the app directory so rustup selects the [shared GPUI toolchain](../rust-toolchain.toml). The pinned GPUI source needs Rust 1.100 or newer.
+- Keep the desktop and [mobile](../mobile-gpui/Cargo.toml) clients on the same Zed GPUI revision. The [Kit fork](https://github.com/TrogonStack/gpui-kit) lets `gpui-component` and `gpui-kit-assets` use that same revision. Before switching to published releases, verify raised Arabic marks on Apple platforms and run the headless screenshot tests.
 - macOS needs the Xcode Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`) and the `font-kit` feature, which is enabled.
 - Server spawning uses a unix pipe for fd 3, so it is macOS and Linux only for now.
 - The GPUI Desktop job runs on macOS for changes to the crate, its build and test inputs, or CI routing. It checks formatting, builds the native client, and runs the locked headless tests, including the generated wire check and Chromium preview tunnel fixture. To exercise the tunnel locally, set `T3CODE_GPUI_TEST_HEADLESS_SHELL` to a Chrome Headless Shell executable. The test skips its browser assertions when this variable is absent. CI does not launch the app or exercise live accounts, hardware, or release packaging.

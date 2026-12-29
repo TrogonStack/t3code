@@ -740,7 +740,10 @@ impl AppearancePanel {
                 this.export_notice = match outcome {
                     ThemeExport::Saved(name) => Some(format!("{name} saved.")),
                     ThemeExport::Copied(contents) => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(contents));
+                        cx.write_clipboard(
+                            gpui::ClipboardKind::Standard,
+                            ClipboardItem::new_string(contents),
+                        );
                         Some(format!("{id}.json copied to the clipboard."))
                     }
                     ThemeExport::Failed(message) => {
@@ -2343,11 +2346,9 @@ mod tests {
         }
     }
 
-    fn host(
-        cx: &mut gpui::TestAppContext,
-    ) -> (Entity<AppearancePanel>, &mut gpui::VisualTestContext) {
+    fn host(cx: &mut gpui::TestAppContext) -> (Entity<AppearancePanel>, gpui::VisualTestContext) {
         cx.update(gpui_component::init);
-        let (host, cx) = cx.add_window_view(|_, cx| fixture(cx));
+        let (host, mut cx) = cx.add_window_view(|_, cx| fixture(cx));
         cx.update(|window, _| {
             window.resize(gpui::size(px(1200.), px(1600.)));
         });
@@ -2416,7 +2417,7 @@ mod tests {
 
     #[gpui::test]
     fn custom_theme_cards_duplicate_and_save_a_copy(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         cx.update(|_, cx| panel.update(cx, |panel, _| panel.custom_themes = synthetic_library()));
         click(cx, "settings-theme-duplicate-rosewood");
         let editor = cx.update(|_, cx| editor_entity(&panel, cx));
@@ -2435,7 +2436,7 @@ mod tests {
 
     #[gpui::test]
     fn custom_theme_editor_renames_and_recolors_the_native_theme(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         cx.update(|_, cx| panel.update(cx, |panel, _| panel.custom_themes = synthetic_library()));
         click(cx, "settings-theme-edit-rosewood");
         let editor = cx.update(|_, cx| editor_entity(&panel, cx));
@@ -2465,7 +2466,7 @@ mod tests {
 
     #[gpui::test]
     fn import_dialog_installs_valid_json_and_reports_invalid_input(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         for (id, contents) in [
             (
                 "imported",
@@ -2545,8 +2546,8 @@ mod tests {
 
     fn choose_theme_files(cx: &mut gpui::VisualTestContext, paths: Vec<std::path::PathBuf>) {
         click(cx, "settings-theme-import-files");
-        assert!(cx.did_prompt_for_paths());
-        cx.simulate_path_prompt_response(move |options| {
+        assert!(cx.platform().did_prompt_for_paths());
+        cx.platform().simulate_path_prompt_response(move |options| {
             assert!(options.files);
             assert!(options.multiple);
             assert!(!options.directories);
@@ -2565,10 +2566,10 @@ mod tests {
     fn import_dialog_loads_a_chosen_theme_file_and_installs_it(cx: &mut gpui::TestAppContext) {
         let files = ThemeFiles::new("chosen");
         let path = files.write("cedar.json", theme_json("Cedar").as_bytes());
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         click(cx, "settings-add-theme");
         click(cx, "settings-theme-import-files");
-        cx.simulate_path_prompt_response(|_| None);
+        cx.platform().simulate_path_prompt_response(|_| None);
         cx.run_until_parked();
         cx.update(|_, cx| {
             let dialog = import_dialog(&panel, cx);
@@ -2604,7 +2605,7 @@ mod tests {
             "cedar.vsix",
             &crate::open_vsx_themes::tests::synthetic_package(),
         );
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         click(cx, "settings-add-theme");
         choose_theme_files(cx, vec![path]);
         cx.update(|_, cx| {
@@ -2627,7 +2628,7 @@ mod tests {
         let files = ThemeFiles::new("batch");
         let cedar = files.write("cedar.json", theme_json("Cedar").as_bytes());
         let birch = files.write("birch.json", theme_json("Birch").as_bytes());
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         click(cx, "settings-add-theme");
         choose_theme_files(cx, vec![cedar, birch]);
         cx.update(|_, cx| {
@@ -2648,7 +2649,7 @@ mod tests {
             "huge.json",
             crate::settings_themes::MAX_THEME_FILE_BYTES as u64 + 1,
         );
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         click(cx, "settings-add-theme");
         choose_theme_files(cx, vec![path]);
         cx.update(|_, cx| {
@@ -2667,7 +2668,7 @@ mod tests {
     #[gpui::test]
     fn import_dialog_reports_an_unreadable_theme_pick(cx: &mut gpui::TestAppContext) {
         let files = ThemeFiles::new("unreadable");
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         click(cx, "settings-add-theme");
         choose_theme_files(cx, vec![files.dir.clone()]);
         cx.update(|_, cx| {
@@ -2685,7 +2686,7 @@ mod tests {
     fn theme_cards_cover_builtin_maintainer_environment_and_custom_groups(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         let published = crate::settings_themes::parse_environment_theme(&serde_json::json!({
             "id": "environment-synth",
             "name": "Environment Synth",
@@ -2772,7 +2773,7 @@ mod tests {
 
     #[gpui::test]
     fn custom_theme_editor_rejects_an_invalid_color(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         cx.update(|_, cx| panel.update(cx, |panel, _| panel.custom_themes = synthetic_library()));
         click(cx, "settings-theme-edit-rosewood");
         let editor = cx.update(|_, cx| editor_entity(&panel, cx));
@@ -2792,7 +2793,7 @@ mod tests {
 
     #[gpui::test]
     fn custom_theme_export_saves_the_versioned_file(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         cx.update(|_, cx| panel.update(cx, |panel, _| panel.custom_themes = synthetic_library()));
         let expected = cx.update(|_, cx| {
             let theme = panel
@@ -2843,12 +2844,18 @@ mod tests {
     }
 
     fn clipboard_text(cx: &mut gpui::VisualTestContext) -> Option<String> {
-        cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+        cx.update(|_, cx| {
+            cx.read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text())
+        })
     }
 
     fn choose_export(cx: &mut gpui::VisualTestContext, path: Option<std::path::PathBuf>) {
-        assert!(cx.did_prompt_for_new_path(), "export opens a save panel");
-        cx.simulate_new_path_selection(move |directory| {
+        assert!(
+            cx.platform().did_prompt_for_new_path(),
+            "export opens a save panel"
+        );
+        cx.platform().simulate_new_path_selection(move |directory| {
             assert!(
                 directory.is_dir(),
                 "save panel starts in an existing directory"
@@ -2860,7 +2867,7 @@ mod tests {
 
     #[gpui::test]
     fn remove_confirmation_deletes_the_theme_and_clears_its_halves(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         cx.update(|_, cx| {
             panel.update(cx, |panel, _| {
                 panel.custom_themes = synthetic_library();
@@ -2933,7 +2940,7 @@ mod tests {
 
     #[gpui::test]
     fn html_preview_width_selects_and_resets(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         click(cx, "settings-html-preview-width");
         click(cx, "settings-html-preview-width-2");
         assert_eq!(
@@ -2953,7 +2960,7 @@ mod tests {
 
     #[gpui::test]
     fn thread_details_emits_native_toggle_and_order_events(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         click(cx, "settings-thread-details");
         click(cx, "settings-thread-item-0");
         assert!(!cx.update(|_, cx| panel.read(cx).settings.item_on(&THREAD_ITEMS[0])));
@@ -2965,13 +2972,13 @@ mod tests {
 
     #[gpui::test]
     fn sidebar_customize_dialog_edits_the_native_layout(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         exercise_sidebar_customize(&panel, cx, || {});
     }
 
     #[gpui::test]
     fn customize_preview_and_drag_edit_the_native_layout(cx: &mut gpui::TestAppContext) {
-        let (panel, cx) = host(cx);
+        let (panel, ref mut cx) = host(cx);
         click(cx, "settings-sidebar-row-customize");
         assert!(cx.debug_bounds("sidebar-preview-row-0").is_some());
         assert!(cx.debug_bounds("sidebar-preview-width").is_some());

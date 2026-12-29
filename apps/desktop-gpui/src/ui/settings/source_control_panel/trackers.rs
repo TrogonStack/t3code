@@ -1670,13 +1670,13 @@ mod tests {
         })
     }
 
-    fn open_panel<'a>(
-        cx: &'a mut TestAppContext,
+    fn open_panel(
+        cx: &mut TestAppContext,
         permission: PermissionState,
     ) -> (
         Entity<SourceControlPanel>,
         async_channel::Receiver<Action>,
-        &'a mut VisualTestContext,
+        VisualTestContext,
     ) {
         open_panel_with(
             cx,
@@ -1685,18 +1685,18 @@ mod tests {
         )
     }
 
-    fn open_panel_with<'a>(
-        cx: &'a mut TestAppContext,
+    fn open_panel_with(
+        cx: &mut TestAppContext,
         data: ScopeData,
         search: ScopeSearch,
     ) -> (
         Entity<SourceControlPanel>,
         async_channel::Receiver<Action>,
-        &'a mut VisualTestContext,
+        VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(data, cx);
@@ -1720,7 +1720,7 @@ mod tests {
         });
         let panel = cx.update(|_, cx| host.read(cx).panel.clone());
         cx.simulate_resize(gpui::size(px(1200.), px(1800.)));
-        draw(cx);
+        draw(&mut cx);
         (panel, calls, cx)
     }
 
@@ -1729,7 +1729,7 @@ mod tests {
             window.activate_window();
             window.draw(cx).clear(cx);
         });
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
@@ -1738,7 +1738,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{selector} is painted"))
             .center();
         cx.simulate_click(point, Modifiers::default());
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         draw(cx);
     }
 
@@ -1791,7 +1791,7 @@ mod tests {
     #[gpui::test]
     fn issue_tracker_rows_retry_credentials_and_disconnect(cx: &mut TestAppContext) {
         let permission = tracker_writer();
-        let (panel, calls, cx) = open_panel(cx, permission);
+        let (panel, calls, ref mut cx) = open_panel(cx, permission);
         let (list_token, payload) = take_call(&calls, Call::IssueTrackersList);
         assert_eq!(payload, json!({}));
 
@@ -1824,7 +1824,7 @@ mod tests {
         click(cx, "issue-tracker-toggle-linear-first");
         click(cx, "issue-tracker-help-linear-first");
         assert_eq!(
-            cx.opened_url().as_deref(),
+            cx.platform().opened_url().as_deref(),
             Some("https://linear.example/credentials"),
         );
         assert!(
@@ -1878,7 +1878,7 @@ mod tests {
     #[gpui::test]
     fn issue_tracker_binding_multiselect_binds_and_unbinds(cx: &mut TestAppContext) {
         let permission = tracker_writer();
-        let (panel, calls, cx) = open_panel(cx, permission);
+        let (panel, calls, ref mut cx) = open_panel(cx, permission);
         let (list_token, _) = take_call(&calls, Call::IssueTrackersList);
         let linear = tracker(
             "linear",
@@ -1962,7 +1962,7 @@ mod tests {
     #[gpui::test]
     fn issue_tracker_add_account_uses_the_add_account_rpc(cx: &mut TestAppContext) {
         let permission = tracker_writer();
-        let (panel, calls, cx) = open_panel(cx, permission);
+        let (panel, calls, ref mut cx) = open_panel(cx, permission);
         let (list_token, _) = take_call(&calls, Call::IssueTrackersList);
         let linear = tracker("linear", None, true, Some("Ada"), &[("ENG", "Engineering")]);
         cx.update(|_, cx| {
@@ -2048,7 +2048,7 @@ mod tests {
 
     #[gpui::test]
     fn issue_tracker_denial_and_stale_replies_leave_state_untouched(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = open_panel(cx, PermissionState::denied());
+        let (panel, calls, ref mut cx) = open_panel(cx, PermissionState::denied());
         assert!(!std::iter::from_fn(|| calls.try_recv().ok()).any(|action| {
             matches!(
                 action,
@@ -2066,6 +2066,7 @@ mod tests {
                 cx,
             );
         });
+        draw(cx);
         let (first_token, _) = take_call(&calls, Call::IssueTrackersList);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -2109,8 +2110,7 @@ mod tests {
                 account_id: None,
             })
         ));
-        let before = calls.try_recv().is_err();
-        assert!(before);
+        assert!(calls.try_recv().is_err());
 
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -2149,7 +2149,7 @@ mod tests {
             permission: tracker_writer(),
         });
         data.projects[0].environments.push(linked.to_owned());
-        let (panel, primary_calls, cx) =
+        let (panel, primary_calls, ref mut cx) =
             open_panel_with(cx, data, ScopeSearch::default().select_environment(linked));
         let (linked_token, _) = take_call(&linked_calls, Call::IssueTrackersList);
         let linked_tracker = tracker("linear", None, true, Some("Linked"), &[]);
@@ -2251,7 +2251,7 @@ mod tests {
     #[gpui::test]
     fn issue_tracker_labels_follow_a_runtime_language_switch(cx: &mut TestAppContext) {
         let _english = crate::localization::test_locale("en");
-        let (panel, calls, cx) = open_panel(cx, tracker_writer());
+        let (panel, calls, ref mut cx) = open_panel(cx, tracker_writer());
         let (list_token, _) = take_call(&calls, Call::IssueTrackersList);
         let jira = tracker("jira", None, true, None, &[]);
         cx.update(|_, cx| {

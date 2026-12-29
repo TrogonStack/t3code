@@ -15,7 +15,7 @@ mod tests {
         let path = std::env::temp_dir().join(crate::compose::new_id().unwrap());
         std::fs::write(&path, b"draft").unwrap();
         let text = "📋 [note](t3-context://v1/file/item) [log](t3-context://v1/terminal/log)";
-        let (view,cx)=cx.add_window_view(|window,cx|{
+        let (view,ref mut cx)=cx.add_window_view(|window,cx|{
             window.resize(gpui::size(px(390.),px(844.)));
             let mut app=App::new(tx,window,cx);
             let mut env=Environment::new(1,"https://example.test".into());

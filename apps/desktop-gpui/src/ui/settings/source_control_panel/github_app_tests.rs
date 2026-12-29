@@ -55,7 +55,7 @@ fn github_app_sign_in_copies_cancels_retries_and_preserves_manual_credentials(
     let linked = "linked-github-app";
     let (sender, calls) = async_channel::unbounded();
     crate::environments::set_sender_for_test(linked, Some(sender));
-    let (panel, primary, cx) = open(
+    let (panel, primary, ref mut cx) = open(
         cx,
         scope(
             vec![
@@ -226,7 +226,7 @@ fn github_app_sign_in_copies_cancels_retries_and_preserves_manual_credentials(
 #[gpui::test]
 fn github_and_host_labels_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
     let _english = crate::localization::test_locale("en");
-    let (panel, primary, cx) = open(
+    let (panel, primary, ref mut cx) = open(
         cx,
         scope(
             vec![environment(PRIMARY, "Primary", read_write())],
@@ -275,7 +275,7 @@ fn github_app_sign_in_requires_permission_and_discards_a_revoked_attempt(
             Vec::new(),
         )
     };
-    let (panel, calls, cx) = open(cx, read_only(), config(json!({})), HashMap::new());
+    let (panel, calls, ref mut cx) = open(cx, read_only(), config(json!({})), HashMap::new());
     let (scan, _) = expect_call(&calls, Call::DiscoverSourceControl);
     answer(&panel, cx, scan, discovery(true));
     answer_empty_trackers(&panel, cx, &calls);

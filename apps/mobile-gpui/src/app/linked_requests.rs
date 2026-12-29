@@ -80,7 +80,7 @@ fn svg_mark(ink: u32, stroke: f32) -> gpui::Img {
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#{ink:06x}" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round"><path fill="{fill}" d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0"/><path d="M12 9v4M12 16h.01"/></svg>"##
     );
     gpui::img(Arc::new(gpui::Image::from_bytes(
-        gpui::ImageFormat::Svg,
+        gpui::ImageFormat::SVG,
         svg.into_bytes(),
     )))
 }
@@ -460,9 +460,10 @@ impl App {
             return;
         };
         match item {
-            "request-copy" => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.url.clone()))
-            }
+            "request-copy" => cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                gpui::ClipboardItem::new_string(link.url.clone()),
+            ),
             "request-browser" => cx.open_url(&link.url),
             "request-watch" => {
                 let action = Action::WatchRequest {

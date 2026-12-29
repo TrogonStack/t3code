@@ -527,7 +527,7 @@ mod tests {
     #[gpui::test]
     fn dictation_lands_in_the_draft_it_was_spoken_for(cx: &mut gpui::TestAppContext) {
         let (commands, _calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(commands, window, cx);
             let mut shell = crate::shell_model::Shell::default();

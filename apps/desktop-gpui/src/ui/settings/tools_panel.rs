@@ -1585,17 +1585,17 @@ fn decode_data_url(icon: &str) -> Option<Arc<Image>> {
     }
     let bytes = STANDARD.decode(data).ok()?;
     let format = if header.contains("svg") {
-        ImageFormat::Svg
+        ImageFormat::SVG
     } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
-        ImageFormat::Png
+        ImageFormat::PNG
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        ImageFormat::Jpeg
+        ImageFormat::JPEG
     } else if bytes.starts_with(b"GIF8") {
-        ImageFormat::Gif
+        ImageFormat::GIF
     } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        ImageFormat::Webp
+        ImageFormat::WEBP
     } else if bytes.starts_with(&[0, 0, 1, 0]) {
-        ImageFormat::Ico
+        ImageFormat::ICO
     } else {
         return None;
     };
@@ -1637,26 +1637,26 @@ mod tests {
         }
     }
 
-    fn panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn panel(
+        cx: &mut gpui::TestAppContext,
         data: ScopeData,
     ) -> (
         Entity<ToolsPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         let (panel, _actions, calls, cx) = panel_with_actions(cx, data);
         (panel, calls, cx)
     }
 
-    fn panel_with_actions<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn panel_with_actions(
+        cx: &mut gpui::TestAppContext,
         data: ScopeData,
     ) -> (
         Entity<ToolsPanel>,
         ActionSender,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
@@ -1766,11 +1766,11 @@ mod tests {
     ) -> (
         Entity<ToolsPanel>,
         async_channel::Receiver<Action>,
-        &mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(data, cx);
@@ -1799,7 +1799,7 @@ mod tests {
     fn tool_editor_saves_from_the_native_overlay_and_retries_a_failed_write(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = panel_with_overlay(cx, scope(edit_permissions(), false));
+        let (panel, calls, ref mut cx) = panel_with_overlay(cx, scope(edit_permissions(), false));
         activate(&panel, cx);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -1870,7 +1870,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let linked = "linked-tools-oauth";
-        let (panel, primary_calls, cx) = panel_with_overlay(
+        let (panel, primary_calls, ref mut cx) = panel_with_overlay(
             cx,
             scope_with(vec![
                 environment("primary", true, edit_permissions()),
@@ -1990,7 +1990,7 @@ mod tests {
     fn removing_an_http_server_requires_sign_out_before_the_settings_write(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx, scope(edit_permissions(), false));
+        let (panel, calls, ref mut cx) = panel(cx, scope(edit_permissions(), false));
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.set_config(
@@ -2066,7 +2066,7 @@ mod tests {
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
             false,
         );
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
         activate(&panel, cx);
 
         let (_, call) = next_call(&calls);
@@ -2084,7 +2084,7 @@ mod tests {
     #[gpui::test]
     fn a_gateway_response_drives_groups_notes_and_gateway_off_state(cx: &mut gpui::TestAppContext) {
         let data = scope(read_and(ScopeRequirement::ProvidersManage), false);
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
         activate(&panel, cx);
         let (mcp_token, _) = next_call(&calls);
         let (agent_token, agent_call) = next_call(&calls);
@@ -2139,7 +2139,7 @@ mod tests {
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
             false,
         );
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
         activate(&panel, cx);
         let (token, _) = next_call(&calls);
 
@@ -2162,7 +2162,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let data = scope(read_and(ScopeRequirement::ProvidersManage), false);
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
         activate(&panel, cx);
         let (mcp_token, _) = next_call(&calls);
         let (agent_token, _) = next_call(&calls);
@@ -2219,7 +2219,7 @@ mod tests {
             ])),
             true,
         );
-        let (panel, _calls, cx) = panel(cx, data);
+        let (panel, _calls, ref mut cx) = panel(cx, data);
         let policy: ManagedPolicy = serde_json::from_value(json!({
             "organization": "Example Org",
             "lockedSettings": ["mcpServers.linear"]
@@ -2257,7 +2257,7 @@ mod tests {
     #[gpui::test]
     fn read_only_users_do_not_get_the_managed_notice(cx: &mut gpui::TestAppContext) {
         let data = scope(PermissionState::denied(), true);
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
         activate(&panel, cx);
         assert!(calls.try_recv().is_err());
         let policy: ManagedPolicy = serde_json::from_value(json!({
@@ -2281,7 +2281,7 @@ mod tests {
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
             false,
         );
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
         activate(&panel, cx);
         let (first, _) = next_call(&calls);
         cx.update(|_, cx| {
@@ -2334,7 +2334,7 @@ mod tests {
                 PermissionState::granted(ScopeRequirement::OrchestrationRead),
             ),
         ]);
-        let (panel, actions, calls, cx) = panel_with_actions(cx, data);
+        let (panel, actions, calls, ref mut cx) = panel_with_actions(cx, data);
         crate::environments::set_sender_for_test(linked, Some(actions));
         activate(&panel, cx);
         let config_token = token_of(&drain_calls(&calls), Call::GetConfig);
@@ -2365,7 +2365,7 @@ mod tests {
             environment("primary", true, read_and(ScopeRequirement::ProvidersManage)),
             environment(linked, true, read_and(ScopeRequirement::ProvidersManage)),
         ]);
-        let (panel, actions, calls, cx) = panel_with_actions(cx, data);
+        let (panel, actions, calls, ref mut cx) = panel_with_actions(cx, data);
         crate::environments::set_sender_for_test(linked, Some(actions));
         activate(&panel, cx);
         let config_token = token_of(&drain_calls(&calls), Call::GetConfig);
@@ -2515,7 +2515,7 @@ mod tests {
                 PermissionState::granted(ScopeRequirement::OrchestrationRead),
             ),
         ]);
-        let (panel, actions, calls, cx) = panel_with_actions(cx, data);
+        let (panel, actions, calls, ref mut cx) = panel_with_actions(cx, data);
         crate::environments::set_sender_for_test(linked, Some(actions));
         activate(&panel, cx);
         let config_token = token_of(&drain_calls(&calls), Call::GetConfig);
@@ -2616,7 +2616,7 @@ mod tests {
                 PermissionState::granted(ScopeRequirement::OrchestrationRead),
             ),
         ]);
-        let (panel, actions, calls, cx) = panel_with_actions(cx, data);
+        let (panel, actions, calls, ref mut cx) = panel_with_actions(cx, data);
         crate::environments::set_sender_for_test(linked, Some(actions));
         activate(&panel, cx);
         let config_token = token_of(&drain_calls(&calls), Call::GetConfig);
@@ -2671,7 +2671,7 @@ mod tests {
                 PermissionState::granted(ScopeRequirement::OrchestrationRead),
             ),
         ]);
-        let (panel, actions, calls, cx) = panel_with_actions(cx, data);
+        let (panel, actions, calls, ref mut cx) = panel_with_actions(cx, data);
         crate::environments::set_sender_for_test(linked, Some(actions));
         activate(&panel, cx);
         let primary_mcp = token_of(&drain_calls(&calls), Call::McpGatewayServers);

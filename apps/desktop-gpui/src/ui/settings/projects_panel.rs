@@ -2838,8 +2838,8 @@ mod tests {
         ))
     }
 
-    fn linked_panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn linked_panel(
+        cx: &mut gpui::TestAppContext,
         environment_id: &str,
         project_key: &str,
         permission: PermissionState,
@@ -2848,13 +2848,13 @@ mod tests {
         Entity<ProjectsPanel>,
         async_channel::Receiver<Action>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, primary_calls) = async_channel::unbounded();
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(environment_id, Some(linked_actions));
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
             Host(cx.new(|cx| ProjectsPanel::new(actions.clone(), scope, window, cx)))
         });
@@ -2962,16 +2962,16 @@ mod tests {
         });
     }
 
-    pub(super) fn panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    pub(super) fn panel(
+        cx: &mut gpui::TestAppContext,
     ) -> (
         Entity<ProjectsPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
             Host(cx.new(|cx| ProjectsPanel::new(actions.clone(), scope, window, cx)))
         });
@@ -3028,25 +3028,25 @@ mod tests {
                 scope.select_project("repo", cx);
             });
         });
+        draw(&mut cx);
         (panel, calls, cx)
     }
 
     pub(super) fn draw(cx: &mut gpui::VisualTestContext) {
         test_support::draw(cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
     }
 
     fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
-        test_support::click_target(cx, selector);
-        draw(cx);
+        test_support::click(cx, selector);
     }
 
     #[gpui::test]
     fn unavailable_environment_can_be_cleared_without_deselecting_the_project(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         let (_, initial) = expect_call(&calls, Call::ReadFile);
         assert_eq!(initial["cwd"], "/work/target");
         let (_, sibling) = expect_call(&calls, Call::ReadFile);
@@ -3082,7 +3082,7 @@ mod tests {
     fn import_menu_reads_the_representative_checkout_and_saves_each_checkout(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         let entry = entry();
         assert!(cx.update(|_, cx| panel.read(cx).actions_mixed(&entry, cx)));
         assert!(cx.debug_bounds("project-actions-mixed").is_some());
@@ -3240,7 +3240,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let environment_id = "linked-import";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "linked-only",
@@ -3326,7 +3326,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let environment_id = "linked-mixed";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -3418,7 +3418,7 @@ mod tests {
     #[gpui::test]
     fn a_stale_read_does_not_replace_the_selected_linked_checkout(cx: &mut gpui::TestAppContext) {
         let environment_id = "linked-stale";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -3496,7 +3496,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let environment_id = "linked-config-refresh";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -3554,7 +3554,7 @@ mod tests {
     #[gpui::test]
     fn read_only_and_offline_linked_checkouts_cannot_import(cx: &mut gpui::TestAppContext) {
         let environment_id = "linked-read-only";
-        let (panel, _primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, _primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -3591,7 +3591,7 @@ mod tests {
         crate::environments::set_sender_for_test(environment_id, None);
 
         let environment_id = "linked-offline";
-        let (panel, _primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, _primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -3607,7 +3607,7 @@ mod tests {
     #[gpui::test]
     fn linked_invalid_and_truncated_files_keep_their_status(cx: &mut gpui::TestAppContext) {
         let environment_id = "linked-invalid";
-        let (panel, _primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, _primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -3694,7 +3694,7 @@ mod tests {
     fn workspace_select_uses_each_checkouts_own_file_and_keeps_precedence(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         let target = take_root(&calls, "/work/target");
         let other = take_root(&calls, "/work/other");
         answer(&panel, cx, target, file_mode("worktree"));
@@ -3810,7 +3810,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let environment_id = "linked-workspace-fanout";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -3931,7 +3931,7 @@ mod tests {
     fn workspace_select_ignores_stale_and_failed_reads_and_blocks_read_only_and_offline(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         let stale_target = take_root(&calls, "/work/target");
         let stale_other = take_root(&calls, "/work/other");
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.reload(cx)));
@@ -3949,7 +3949,7 @@ mod tests {
         let _ = stale_target;
 
         let environment_id = "linked-workspace-readonly";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -3980,7 +3980,7 @@ mod tests {
         crate::environments::set_sender_for_test(environment_id, None);
 
         let environment_id = "linked-workspace-offline";
-        let (panel, _primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, _primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -4123,17 +4123,17 @@ mod tests {
         entry
     }
 
-    fn workspace_panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn workspace_panel(
+        cx: &mut gpui::TestAppContext,
         permissions: &[&str],
     ) -> (
         Entity<ProjectsPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
             Host(cx.new(|cx| ProjectsPanel::new(actions.clone(), scope, window, cx)))
         });
@@ -4191,7 +4191,8 @@ mod tests {
 
     #[gpui::test]
     fn repositories_show_disk_state_suggestions_and_scope_writes(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        let (panel, calls, ref mut cx) =
+            workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
         draw(cx);
         let (list_token, payload) = expect_any_call(&calls, Call::WorkspaceListFolders);
         assert_eq!(payload, json!({ "projectId": TARGET_ID }));
@@ -4262,7 +4263,8 @@ mod tests {
     fn add_folder_dialog_browses_validates_and_ignores_stale_replies(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        let (panel, calls, ref mut cx) =
+            workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
         draw(cx);
         let (list_token, _) = expect_any_call(&calls, Call::WorkspaceListFolders);
         let (scan_token, _) = expect_any_call(&calls, Call::WorkspaceScanFolders);
@@ -4350,7 +4352,8 @@ mod tests {
 
     #[gpui::test]
     fn folder_browse_drops_the_listing_when_read_access_is_revoked(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        let (panel, calls, ref mut cx) =
+            workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
         draw(cx);
         let (list, _) = expect_any_call(&calls, Call::WorkspaceListFolders);
         let (scan, _) = expect_any_call(&calls, Call::WorkspaceScanFolders);
@@ -4385,7 +4388,8 @@ mod tests {
 
     #[gpui::test]
     fn worktree_layout_approves_revokes_and_refreshes(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = workspace_panel(cx, &["filesystem:read", "terminal:operate"]);
+        let (panel, calls, ref mut cx) =
+            workspace_panel(cx, &["filesystem:read", "terminal:operate"]);
         let set_policy = |cx: &mut gpui::VisualTestContext, allowed: bool| {
             cx.update(|_, cx| {
                 panel.update(cx, |panel, cx| {
@@ -4474,7 +4478,8 @@ mod tests {
 
     #[gpui::test]
     fn worktree_layout_error_retries_and_ignores_stale_events(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        let (panel, calls, ref mut cx) =
+            workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
         draw(cx);
         let (list_token, _) = expect_any_call(&calls, Call::WorkspaceListFolders);
         let (scan_token, _) = expect_any_call(&calls, Call::WorkspaceScanFolders);
@@ -4525,7 +4530,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let environment_id = "linked-workspace";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -4586,7 +4591,7 @@ mod tests {
 
     #[gpui::test]
     fn no_project_shows_actions_and_still_selects_a_project(cx: &mut gpui::TestAppContext) {
-        let (panel, _calls, cx) = panel(cx);
+        let (panel, _calls, ref mut cx) = panel(cx);
         set_search(&panel, cx, ScopeSearch::default());
         draw(cx);
 
@@ -4604,7 +4609,7 @@ mod tests {
 
     #[gpui::test]
     fn no_project_actions_write_the_environment_default(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         set_search(&panel, cx, ScopeSearch::default());
         draw(cx);
         while calls.try_recv().is_ok() {}
@@ -4639,7 +4644,7 @@ mod tests {
     #[gpui::test]
     fn no_project_actions_preserve_each_environments_defaults(cx: &mut gpui::TestAppContext) {
         let environment_id = "linked-scope-actions";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -4714,7 +4719,7 @@ mod tests {
     #[gpui::test]
     fn shared_settings_note_follows_every_checkouts_write_access(cx: &mut gpui::TestAppContext) {
         let environment_id = "linked-permission";
-        let (panel, _primary_calls, _linked_calls, cx) = linked_panel(
+        let (panel, _primary_calls, _linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -4775,7 +4780,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let environment_id = "linked-checkouts";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -4856,7 +4861,7 @@ mod tests {
     #[gpui::test]
     fn danger_removes_only_the_selected_environments_checkouts(cx: &mut gpui::TestAppContext) {
         let environment_id = "linked-project-danger";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -4966,7 +4971,7 @@ mod tests {
     fn project_instructions_save_trim_retry_and_keep_the_other_checkout(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         resize(cx);
         draw(cx);
         assert!(cx.debug_bounds("project-instructions-input-0").is_none());
@@ -5126,7 +5131,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let environment_id = "linked-instructions";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -5404,7 +5409,7 @@ mod tests {
                 .all(|entry| { !listed.contains(&entry.scope_key()) })
         );
 
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
         cx.update(|_, cx| {
             install_scope(&panel, cx, entries, None, None, operate());
@@ -5470,12 +5475,13 @@ mod tests {
             window.focus(&name.read(cx).focus_handle(cx), cx);
             name.update(cx, |state, cx| state.set_value("Draft", window, cx));
         });
+        draw(cx);
         cx.update(|_, cx| {
             scope.update(cx, |scope, cx| scope.select_project(folder.scope_key(), cx));
         });
         draw(cx);
         cx.update(|window, cx| window.blur(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(project_mutates(&calls).is_empty());
         assert_ne!(
             cx.update(|_, cx| panel.read(cx).name.read(cx).value().to_string()),
@@ -5545,7 +5551,7 @@ mod tests {
         ids.sort_unstable();
         assert_eq!(ids, ["scratch-new", "scratch-old"]);
         cx.update(|window, cx| window.blur(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(project_mutates(&calls).is_empty());
         for (token, _) in &reset {
             fail(&panel, cx, *token);
@@ -5579,7 +5585,7 @@ mod tests {
         });
         draw(cx);
         cx.update(|window, cx| window.blur(cx));
-        cx.run_until_parked();
+        cx.run_until_parked_with_frame();
         assert!(project_mutates(&calls).is_empty());
         assert!(cx.update(|_, cx| {
             panel
@@ -5668,7 +5674,7 @@ mod tests {
         let (linked_actions, linked_calls) = async_channel::unbounded();
         crate::environments::set_sender_for_test(linked_id, Some(linked_actions));
         cx.update(gpui_component::init);
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, ref mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| ScopeBar::new(window, cx));
             Host(cx.new(|cx| ProjectsPanel::new(actions.clone(), scope, window, cx)))
         });
@@ -5798,7 +5804,7 @@ mod tests {
     fn open_project_conversation_scopes_the_request_and_reports_pending_failure_and_the_thread(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         resize(cx);
         draw(cx);
         let _ = expect_call(&calls, Call::ReadFile);
@@ -5931,7 +5937,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let environment_id = "linked-conversation";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -6018,7 +6024,7 @@ mod tests {
     fn choosing_an_icon_updates_every_scoped_checkout_and_a_failure_settles(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         grant_primary_operate(&panel, cx);
         draw(cx);
         let _ = take_calls(&calls);
@@ -6066,7 +6072,7 @@ mod tests {
 
     #[gpui::test]
     fn resetting_an_icon_clears_every_scoped_checkout(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         grant_primary_operate(&panel, cx);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -6094,7 +6100,7 @@ mod tests {
     #[gpui::test]
     fn a_linked_icon_choice_updates_only_that_connection(cx: &mut gpui::TestAppContext) {
         let environment_id = "linked-icon";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -6137,7 +6143,7 @@ mod tests {
     #[gpui::test]
     fn a_read_only_linked_project_cannot_choose_an_icon(cx: &mut gpui::TestAppContext) {
         let environment_id = "linked-icon-readonly";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "linked-only",
@@ -6163,7 +6169,7 @@ mod tests {
 
     #[gpui::test]
     fn choose_file_reads_the_image_then_updates_every_checkout(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         resize(cx);
         cx.update(|_, cx| {
             let scope = panel.read(cx).scope.clone();
@@ -6245,7 +6251,7 @@ mod tests {
     fn native_file_selection_validates_on_the_local_owner_before_saving(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx);
+        let (panel, calls, ref mut cx) = panel(cx);
         resize(cx);
         let scope = cx.update(|_, cx| panel.read(cx).scope.clone());
         let editable = grants(&["orchestration:operate", "filesystem:read"]);
@@ -6267,8 +6273,8 @@ mod tests {
         });
 
         let respond = |cx: &mut gpui::VisualTestContext, path: Option<&'static str>| {
-            assert!(cx.did_prompt_for_paths());
-            cx.simulate_path_prompt_response(move |options| {
+            assert!(cx.platform().did_prompt_for_paths());
+            cx.platform().simulate_path_prompt_response(move |options| {
                 assert!(options.files && !options.directories && !options.multiple);
                 path.map(|path| vec![path.into()])
             });
@@ -6324,7 +6330,8 @@ mod tests {
 
     #[gpui::test]
     fn choose_file_reports_type_and_size_without_saving(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        let (panel, calls, ref mut cx) =
+            workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
         resize(cx);
         draw(cx);
         let _ = take_calls(&calls);
@@ -6353,7 +6360,7 @@ mod tests {
 
     #[gpui::test]
     fn choose_file_needs_file_access_and_project_permission(cx: &mut gpui::TestAppContext) {
-        let (_panel, calls, cx) = workspace_panel(cx, &["orchestration:operate"]);
+        let (_panel, calls, ref mut cx) = workspace_panel(cx, &["orchestration:operate"]);
         resize(cx);
         draw(cx);
         let _ = take_calls(&calls);
@@ -6366,7 +6373,7 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("project-file-picker").is_none());
 
-        let (_panel, calls, cx) = workspace_panel(cx, &["filesystem:read"]);
+        let (_panel, calls, ref mut cx) = workspace_panel(cx, &["filesystem:read"]);
         resize(cx);
         draw(cx);
         let _ = take_calls(&calls);
@@ -6378,7 +6385,7 @@ mod tests {
     #[gpui::test]
     fn choose_file_on_a_remote_checkout_uses_that_environment(cx: &mut gpui::TestAppContext) {
         let environment_id = "linked-files";
-        let (panel, primary_calls, linked_calls, cx) = linked_panel(
+        let (panel, primary_calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",
@@ -6392,7 +6399,7 @@ mod tests {
 
         click(cx, "project-file-choose");
         assert!(cx.debug_bounds("project-file-native").is_none());
-        assert!(!cx.did_prompt_for_paths());
+        assert!(!cx.platform().did_prompt_for_paths());
         let (search, payload) = expect_any_call(&linked_calls, Call::SearchEntries);
         assert_eq!(payload["cwd"], "/srv/repo");
         assert_eq!(payload["imageOnly"], true);
@@ -6475,7 +6482,7 @@ mod tests {
     fn welcome_row_opens_the_selected_environment_and_deselects_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, _calls, cx) = panel(cx);
+        let (panel, _calls, ref mut cx) = panel(cx);
         set_search(&panel, cx, ScopeSearch::default());
         draw(cx);
 
@@ -6504,7 +6511,8 @@ mod tests {
 
     #[gpui::test]
     fn choose_file_shows_a_search_failure(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
+        let (panel, calls, ref mut cx) =
+            workspace_panel(cx, &["orchestration:operate", "filesystem:read"]);
         resize(cx);
         draw(cx);
         let _ = take_calls(&calls);
@@ -6549,7 +6557,8 @@ mod tests {
     ) {
         use super::super::model_chips::{ChipHost, Slot};
 
-        let (panel, calls, cx) = workspace_panel(cx, &["orchestration:read", "settings:write"]);
+        let (panel, calls, ref mut cx) =
+            workspace_panel(cx, &["orchestration:read", "settings:write"]);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.config = SourceControlConfig::from_settings(&json!({
@@ -6618,7 +6627,7 @@ mod tests {
         use super::super::model_chips::{ChipHost, Slot};
 
         let environment_id = "linked-project-model";
-        let (panel, calls, linked_calls, cx) = linked_panel(
+        let (panel, calls, linked_calls, ref mut cx) = linked_panel(
             cx,
             environment_id,
             "repo",

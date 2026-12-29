@@ -755,7 +755,7 @@ mod tests {
         };
         let text = "draft\n[log](t3-context://v1/terminal/log)";
         let (commands, requests) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             let mut app = App::new(commands, window, cx);
             let mut env = server(1);
             env.info = info("env");
@@ -782,8 +782,7 @@ mod tests {
             app
         });
         cx.run_until_parked();
-        cx.read(|app| app.background_executor().clone())
-            .advance_clock(std::time::Duration::from_millis(300));
+        cx.advance_clock(std::time::Duration::from_millis(300));
         cx.run_until_parked();
         assert!(slot.restore().unwrap().is_some());
         assert!(Slot::list(&base).unwrap().is_empty());
@@ -859,7 +858,7 @@ mod tests {
         let expected = Slot::list(&base).unwrap();
         assert_eq!(expected.len(), 2);
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             let mut app = App::new(commands, window, cx);
             let mut env = Environment::new(1, base.clone());
             env.status = Status::Connected;

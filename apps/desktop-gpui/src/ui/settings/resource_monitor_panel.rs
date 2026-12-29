@@ -2110,13 +2110,13 @@ mod tests {
         }
     }
 
-    fn panel<'a>(
-        cx: &'a mut TestAppContext,
+    fn panel(
+        cx: &mut TestAppContext,
         data: ScopeData,
     ) -> (
         Entity<ResourceMonitorPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
@@ -2220,7 +2220,7 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
     }
@@ -2238,7 +2238,7 @@ mod tests {
     fn activation_reads_native_snapshots_and_history_for_the_selected_environment(
         cx: &mut TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx, scope());
+        let (panel, calls, ref mut cx) = panel(cx, scope());
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
 
         let (snapshot_token, snapshot_call, snapshot_payload) = next_call(&calls);
@@ -2259,7 +2259,7 @@ mod tests {
 
     #[gpui::test]
     fn denied_diagnostics_access_never_sends_requests(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, scope_with(permission(&["orchestration:read"])));
+        let (panel, calls, ref mut cx) = panel(cx, scope_with(permission(&["orchestration:read"])));
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
 
         assert!(calls.try_recv().is_err());
@@ -2269,7 +2269,7 @@ mod tests {
 
     #[gpui::test]
     fn late_permission_grant_starts_the_reads(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, scope_with(PermissionState::Unknown));
+        let (panel, calls, ref mut cx) = panel(cx, scope_with(PermissionState::Unknown));
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         assert!(calls.try_recv().is_err());
 
@@ -2289,7 +2289,7 @@ mod tests {
     fn refresh_restarts_the_native_subscription_and_retains_the_last_sample(
         cx: &mut TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx, scope());
+        let (panel, calls, ref mut cx) = panel(cx, scope());
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (snapshot_token, _, _) = next_call(&calls);
         let (history_token, _, _) = next_call(&calls);
@@ -2323,7 +2323,7 @@ mod tests {
 
     #[gpui::test]
     fn history_period_selection_and_refresh_use_their_own_contract(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, scope());
+        let (panel, calls, ref mut cx) = panel(cx, scope());
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (snapshot_token, _, _) = next_call(&calls);
         let (history_token, _, _) = next_call(&calls);
@@ -2349,7 +2349,7 @@ mod tests {
 
     #[gpui::test]
     fn retry_uses_the_maintain_permission_and_accepts_a_mock_result(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, scope());
+        let (panel, calls, ref mut cx) = panel(cx, scope());
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (snapshot_token, _, _) = next_call(&calls);
         let (_, _, _) = next_call(&calls);
@@ -2391,7 +2391,7 @@ mod tests {
 
     #[gpui::test]
     fn retry_is_not_available_without_maintain_permission(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, scope_with(diagnostics_permission()));
+        let (panel, calls, ref mut cx) = panel(cx, scope_with(diagnostics_permission()));
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (snapshot_token, _, _) = next_call(&calls);
         let (_, _, _) = next_call(&calls);
@@ -2409,7 +2409,7 @@ mod tests {
     fn unsupported_native_telemetry_and_missing_desktop_power_are_explicit(
         cx: &mut TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx, scope());
+        let (panel, calls, ref mut cx) = panel(cx, scope());
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (snapshot_token, _, _) = next_call(&calls);
         let (history_token, _, _) = next_call(&calls);
@@ -2449,7 +2449,7 @@ mod tests {
     fn failed_native_refresh_keeps_the_previous_sample_and_reports_the_error(
         cx: &mut TestAppContext,
     ) {
-        let (panel, calls, cx) = panel(cx, scope());
+        let (panel, calls, ref mut cx) = panel(cx, scope());
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (snapshot_token, _, _) = next_call(&calls);
         let (history_token, _, _) = next_call(&calls);
@@ -2487,7 +2487,7 @@ mod tests {
 
     #[gpui::test]
     fn failed_history_refresh_keeps_the_previous_window(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, scope());
+        let (panel, calls, ref mut cx) = panel(cx, scope());
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (snapshot_token, _, _) = next_call(&calls);
         let (history_token, _, _) = next_call(&calls);
@@ -2519,7 +2519,7 @@ mod tests {
 
     #[gpui::test]
     fn process_tree_expands_and_collapses_from_the_native_snapshot(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, scope());
+        let (panel, calls, ref mut cx) = panel(cx, scope());
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (snapshot_token, _, _) = next_call(&calls);
         let (history_token, _, _) = next_call(&calls);
@@ -2541,7 +2541,7 @@ mod tests {
 
     #[gpui::test]
     fn signal_actions_send_identity_checked_mock_rpcs_only(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, scope());
+        let (panel, calls, ref mut cx) = panel(cx, scope());
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (snapshot_token, _, _) = next_call(&calls);
         let (history_token, _, _) = next_call(&calls);
@@ -2586,7 +2586,7 @@ mod tests {
 
     #[gpui::test]
     fn signal_controls_are_disabled_without_maintain_permission(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, scope_with(diagnostics_permission()));
+        let (panel, calls, ref mut cx) = panel(cx, scope_with(diagnostics_permission()));
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (snapshot_token, _, _) = next_call(&calls);
         let (history_token, _, _) = next_call(&calls);
@@ -2606,7 +2606,7 @@ mod tests {
     fn sigkill_requires_the_confirmation_dialog_before_any_mock_rpc(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (dialog, cx) =
+        let (dialog, ref mut cx) =
             cx.add_window_view(|window, cx| super::super::SettingsDialog::new(actions, window, cx));
         cx.update(|window, cx| {
             dialog.update(cx, |dialog, cx| {

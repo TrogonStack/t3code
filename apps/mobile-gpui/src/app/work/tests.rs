@@ -5,7 +5,7 @@ use serde_json::json;
 #[gpui::test]
 fn the_same_rows_stay_when_work_opens_and_new_entries_arrive(cx: &mut gpui::TestAppContext) {
     let (tx, _rx) = async_channel::unbounded();
-    let (view, cx) = cx.add_window_view(|window, cx| App::new(tx, window, cx));
+    let (view, ref mut cx) = cx.add_window_view(|window, cx| App::new(tx, window, cx));
     view.update(cx, |app, cx| {
         let mut entries = Vec::new();
         for (id, kind, ty) in [

@@ -171,60 +171,45 @@ impl MainView {
             .popout_title(&environment, &thread_id)
             .unwrap_or_else(|| "Thread".to_owned());
         let view = cx.entity();
-        let key = next_subscription();
-        let main_window = self.notification_window;
-        // Opening a window draws it immediately. Do that after this `MainView` update returns,
-        // or the new root would try to lease the same entity twice.
-        cx.defer(move |cx| {
-            let main = view.read(cx);
-            if !main.thread_popout_menu_available_for(&environment)
-                || main.is_thread_popped_out(&environment, &thread_id)
-            {
-                return;
-            }
-            let Some(sender) = main.popout_action_sender(&environment) else {
-                return;
-            };
-            let Ok(composer) = main_window.update(cx, |_, window, cx| {
-                cx.new(|cx| TextareaState::new(window, cx))
-            }) else {
-                return;
-            };
-            let window_title = title.clone();
-            let bounds = Bounds::centered(None, size(px(720.), px(820.)), cx);
-            let opened = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(360.), px(420.))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some(window_title.into()),
-                        ..TitleBar::title_bar_options()
-                    }),
-                    ..TitleBar::window_options()
-                },
-                {
-                    let view = view.clone();
-                    move |window, cx| {
-                        let view = view.clone();
-                        cx.new(|cx| Root::new(view, window, cx))
-                    }
-                },
-            );
-            let Ok(handle) = opened else {
+        let bounds = Bounds::centered(None, size(px(720.), px(820.)), cx);
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(360.), px(420.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title.clone().into()),
+                    ..TitleBar::title_bar_options()
+                }),
+                ..TitleBar::window_options()
+            },
+            move |window, cx| cx.new(|cx| Root::new(view, window, cx)),
+        );
+        cx.spawn(async move |view, cx| {
+            let Ok(handle) = opening.await else {
                 return;
             };
             let popout_window: AnyWindowHandle = handle.into();
-            let _ = view.update(cx, |this, cx| {
-                if sender
+            let attached = view.update(cx, |this, cx| {
+                // Access or the set of open windows can change while GPUI opens the window.
+                if !this.thread_popout_menu_available_for(&environment)
+                    || this.is_thread_popped_out(&environment, &thread_id)
+                {
+                    return None;
+                }
+                let sender = this.popout_action_sender(&environment)?;
+                let composer = this
+                    .notification_window
+                    .update(cx, |_, window, cx| {
+                        cx.new(|cx| TextareaState::new(window, cx))
+                    })
+                    .ok()?;
+                let key = next_subscription();
+                sender
                     .try_send(Action::SubscribeThread {
                         key,
                         thread_id: Some(thread_id.clone()),
                     })
-                    .is_err()
-                {
-                    let _ = popout_window.update(cx, |_, window, _| window.remove_window());
-                    return;
-                }
+                    .ok()?;
                 this.popouts.push(Popout {
                     key,
                     environment,
@@ -239,8 +224,13 @@ impl MainView {
                     error: None,
                 });
                 cx.notify();
+                Some(())
             });
-        });
+            if !matches!(attached, Ok(Some(()))) {
+                let _ = popout_window.update(cx, |_, window, _| window.remove_window());
+            }
+        })
+        .detach();
     }
 
     /// Closes the thread's window, which returns the thread to the main window.

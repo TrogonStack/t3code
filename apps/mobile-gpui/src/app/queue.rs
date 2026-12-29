@@ -507,7 +507,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (commands, requests) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(commands, window, cx);
             let mut env = Environment::new(2, "https://second.test".into());

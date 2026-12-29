@@ -527,7 +527,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(320.), px(844.)));
             let mut app = App::new(commands, window, cx);
             for owner in [1, 2] {
@@ -566,7 +566,7 @@ mod tests {
     #[gpui::test]
     fn providers_refresh_only_the_selected_readable_environment(cx: &mut gpui::TestAppContext) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             let mut app = App::new(commands, window, cx);
             for owner in [1, 2] {

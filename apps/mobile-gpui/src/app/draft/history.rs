@@ -176,7 +176,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (tx, _rx) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             let mut app = App::new(tx, window, cx);
             app.screen = Screen::New {
                 owner: 1,

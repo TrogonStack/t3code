@@ -85,14 +85,11 @@ pub(crate) const MEDIUM: gpui::FontWeight = gpui::FontWeight(510.);
 pub(crate) const HEAVY: gpui::FontWeight = gpui::FontWeight(760.);
 
 pub fn run() {
-    // gpui's iOS run returns once launch finishes and drops the closure, so the runtime must outlive it.
-    let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("tokio runtime"),
-    ));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
     let (command_tx, command_rx) = async_channel::unbounded();
     let (update_tx, update_rx) = async_channel::unbounded();
     runtime.spawn(net::run(command_rx, update_tx));
@@ -106,35 +103,34 @@ pub fn run() {
         let _ = opened.try_send(());
     });
     application.run(move |cx| {
-        let window = cx
-            .open_window(WindowOptions::default(), |window, cx| {
-                cx.new(|cx| app::App::new(command_tx, window, cx))
-            })
-            .unwrap();
-        let view = window.entity(cx).unwrap().downgrade();
-        #[cfg(target_os = "ios")]
-        {
-            let view = view.clone();
-            cx.spawn(async move |cx| {
-                while incoming.recv().await.is_ok() {
-                    if view.update(cx, |app, cx| app.refresh_shares(cx)).is_err() {
-                        break;
+        cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(|cx| {
+                let app = app::App::new(command_tx, window, cx);
+                #[cfg(target_os = "ios")]
+                cx.spawn(async move |view, cx| {
+                    while incoming.recv().await.is_ok() {
+                        if view.update(cx, |app, cx| app.refresh_shares(cx)).is_err() {
+                            break;
+                        }
                     }
-                }
+                })
+                .detach();
+                cx.spawn(async move |view, cx| {
+                    while let Ok((owner, update)) = update_rx.recv().await {
+                        if view
+                            .update(cx, |app, cx| app.apply(owner, update, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                app
             })
-            .detach();
-        }
-        cx.spawn(async move |cx| {
-            while let Ok((owner, update)) = update_rx.recv().await {
-                if view
-                    .update(cx, |app, cx| app.apply(owner, update, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
         })
-        .detach();
+        .detach_and_log_err(cx);
         cx.activate(true);
     });
+    drop(runtime);
 }

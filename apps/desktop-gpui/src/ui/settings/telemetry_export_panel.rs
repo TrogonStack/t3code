@@ -945,13 +945,13 @@ mod tests {
         })
     }
 
-    fn panel<'a>(
-        cx: &'a mut TestAppContext,
+    fn panel(
+        cx: &mut TestAppContext,
         permission: PermissionState,
     ) -> (
         Entity<TelemetryExportPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
@@ -1028,7 +1028,7 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
     }
@@ -1037,7 +1037,7 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
         let point = cx
@@ -1050,12 +1050,12 @@ mod tests {
 
     #[gpui::test]
     fn reads_config_and_renders_all_three_endpoint_rows(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, read_write());
+        let (panel, calls, ref mut cx) = panel(cx, read_write());
         load(&panel, &calls, cx);
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
 
@@ -1075,7 +1075,7 @@ mod tests {
 
     #[gpui::test]
     fn test_uses_the_signal_payload_and_renders_the_mock_status(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, read_write());
+        let (panel, calls, ref mut cx) = panel(cx, read_write());
         load(&panel, &calls, cx);
         click(cx, "telemetry-metrics-test");
         let (token, call, payload) = next_call(&calls);
@@ -1104,7 +1104,7 @@ mod tests {
 
     #[gpui::test]
     fn stale_test_replies_cannot_overwrite_a_new_attempt(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, read_write());
+        let (panel, calls, ref mut cx) = panel(cx, read_write());
         load(&panel, &calls, cx);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -1151,7 +1151,7 @@ mod tests {
 
     #[gpui::test]
     fn save_sends_only_the_changed_endpoint_and_applies_the_mock_reply(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, read_write());
+        let (panel, calls, ref mut cx) = panel(cx, read_write());
         load(&panel, &calls, cx);
         cx.update(|window, cx| {
             panel.update(cx, |panel, cx| {
@@ -1212,7 +1212,7 @@ mod tests {
 
     #[gpui::test]
     fn discard_restores_saved_values_and_rechecks_them(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, read_write());
+        let (panel, calls, ref mut cx) = panel(cx, read_write());
         load(&panel, &calls, cx);
         cx.update(|window, cx| {
             panel.update(cx, |panel, cx| {
@@ -1245,7 +1245,7 @@ mod tests {
             ScopeRequirement::DiagnosticsRead,
             ScopeRequirement::OrchestrationRead,
         ]);
-        let (panel, calls, cx) = panel(cx, permission);
+        let (panel, calls, ref mut cx) = panel(cx, permission);
         load(&panel, &calls, cx);
         let (can_edit, can_check, changed) = cx.update(|_, cx| {
             let panel = panel.read(cx);
@@ -1271,7 +1271,7 @@ mod tests {
             ScopeRequirement::DiagnosticsRead,
             ScopeRequirement::SettingsWrite,
         ]);
-        let (panel, calls, cx) = panel(cx, permission);
+        let (panel, calls, ref mut cx) = panel(cx, permission);
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         assert!(calls.try_recv().is_err());
         let access = cx.update(|_, cx| panel.read(cx).access);
@@ -1283,7 +1283,7 @@ mod tests {
     #[gpui::test]
     fn a_late_config_reply_after_permission_loss_is_ignored(cx: &mut TestAppContext) {
         let permission = read_write();
-        let (panel, calls, cx) = panel(cx, permission);
+        let (panel, calls, ref mut cx) = panel(cx, permission);
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (token, call, _) = next_call(&calls);
         assert_eq!(call, Call::GetConfig);
@@ -1305,7 +1305,7 @@ mod tests {
 
     #[gpui::test]
     fn a_late_write_reply_after_an_environment_switch_is_ignored(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, read_write());
+        let (panel, calls, ref mut cx) = panel(cx, read_write());
         load(&panel, &calls, cx);
         cx.update(|window, cx| {
             panel.update(cx, |panel, cx| {
@@ -1355,7 +1355,7 @@ mod tests {
 
     #[gpui::test]
     fn configured_endpoints_are_checked_once_after_the_config_reply(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, read_write());
+        let (panel, calls, ref mut cx) = panel(cx, read_write());
         cx.update(|_, cx| panel.update(cx, |panel, cx| panel.set_active(true, cx)));
         let (token, call, _) = next_call(&calls);
         assert_eq!(call, Call::GetConfig);
@@ -1379,12 +1379,12 @@ mod tests {
     fn a_server_without_the_check_capability_hides_the_test_buttons(cx: &mut TestAppContext) {
         let mut config = config();
         config["environment"]["capabilities"]["otlpEndpointCheck"] = json!(false);
-        let (panel, calls, cx) = panel(cx, read_write());
+        let (panel, calls, ref mut cx) = panel(cx, read_write());
         load_with_config(&panel, &calls, cx, config);
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
 
@@ -1403,7 +1403,7 @@ mod tests {
 
     #[gpui::test]
     fn a_write_reply_after_settings_write_is_revoked_is_ignored(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, read_write());
+        let (panel, calls, ref mut cx) = panel(cx, read_write());
         load(&panel, &calls, cx);
         cx.update(|window, cx| {
             panel.update(cx, |panel, cx| {
@@ -1443,7 +1443,7 @@ mod tests {
 
     #[gpui::test]
     fn a_failed_save_keeps_the_draft_and_reports_the_error(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(cx, read_write());
+        let (panel, calls, ref mut cx) = panel(cx, read_write());
         load(&panel, &calls, cx);
         cx.update(|window, cx| {
             panel.update(cx, |panel, cx| {

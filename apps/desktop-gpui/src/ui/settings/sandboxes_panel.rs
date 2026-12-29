@@ -953,7 +953,7 @@ impl SandboxesPanel {
             .size(px(16.))
             .text_color(theme.muted_foreground);
         let chevron = if open {
-            chevron.rotate(gpui::percentage(0.25))
+            chevron.rotate(gpui::turns(0.25))
         } else {
             chevron
         };
@@ -1053,7 +1053,7 @@ impl SandboxesPanel {
             cx.listener(move |this, _, _, cx| this.toggle_reservation_details(&id, &thread, cx));
         let chevron = Icon::new(Icons::ChevronRight).size(px(12.));
         let chevron = if open {
-            chevron.rotate(gpui::percentage(0.25))
+            chevron.rotate(gpui::turns(0.25))
         } else {
             chevron
         };
@@ -1305,17 +1305,17 @@ mod tests {
         }
     }
 
-    fn panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn panel(
+        cx: &mut gpui::TestAppContext,
         data: ScopeData,
     ) -> (
         gpui::Entity<SandboxesPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(data, cx);
@@ -1461,7 +1461,7 @@ mod tests {
             true,
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
 
         assert!(matches!(
             calls.try_recv(),
@@ -1480,7 +1480,7 @@ mod tests {
     fn inventory_waits_while_read_scope_is_unknown(cx: &mut gpui::TestAppContext) {
         let data = scope(true, PermissionState::Unknown);
         let environment = data.environments[0].clone();
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
 
         assert!(calls.try_recv().is_err());
         let support = cx.update(|_, cx| panel.read(cx).loads["primary"].support.clone());
@@ -1500,7 +1500,7 @@ mod tests {
     fn inventory_shows_denial_only_for_a_known_missing_scope(cx: &mut gpui::TestAppContext) {
         let data = scope(true, PermissionState::denied());
         let environment = data.environments[0].clone();
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
 
         assert!(calls.try_recv().is_err());
         let support = cx.update(|_, cx| panel.read(cx).loads["primary"].support.clone());
@@ -1523,7 +1523,7 @@ mod tests {
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
         let environment = data.environments[0].clone();
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
 
         assert!(calls.try_recv().is_err());
         let view = cx.update(|_, cx| {
@@ -1543,7 +1543,7 @@ mod tests {
             true,
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
-        let (panel, _calls, cx) = panel(cx, data);
+        let (panel, _calls, ref mut cx) = panel(cx, data);
 
         seed(
             &panel,
@@ -1597,7 +1597,7 @@ mod tests {
             true,
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
         let first_config = expect_config(&calls);
         settle(&panel, cx, first_config, CallEvent::Done(config(true)));
         let first_inventory = expect_inventory(&calls);
@@ -1665,7 +1665,7 @@ mod tests {
             true,
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
-        let (panel, _calls, cx) = panel(cx, data);
+        let (panel, _calls, ref mut cx) = panel(cx, data);
         seed(
             &panel,
             cx,
@@ -1725,7 +1725,7 @@ mod tests {
             ],
             projects: Vec::new(),
         };
-        let (panel, _calls, cx) = panel(cx, data);
+        let (panel, _calls, ref mut cx) = panel(cx, data);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel
@@ -1815,7 +1815,7 @@ mod tests {
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
         let environment = data.environments[0].clone();
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
         let token = expect_config(&calls);
         settle(&panel, cx, token, CallEvent::Done(config(false)));
 
@@ -1860,7 +1860,7 @@ mod tests {
             true,
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
-        let (panel, _calls, cx) = panel(cx, data);
+        let (panel, _calls, ref mut cx) = panel(cx, data);
         seed(
             &panel,
             cx,
@@ -1901,7 +1901,7 @@ mod tests {
             false,
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
-        let (_panel_view, _calls, cx) = panel(cx, data);
+        let (_panel_view, _calls, ref mut cx) = panel(cx, data);
         draw(cx);
         assert!(cx.debug_bounds("sandbox-offline-primary").is_some());
 
@@ -1909,7 +1909,7 @@ mod tests {
             true,
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
-        let (panel_view, _calls, cx) = panel(cx, data);
+        let (panel_view, _calls, ref mut cx) = panel(cx, data);
         for (support, inventory, selector) in [
             (
                 Support::Checking,
@@ -1963,11 +1963,11 @@ mod tests {
         );
         assert!(cx.debug_bounds("sandbox-no-reservations-primary").is_some());
 
-        let (_panel_view, _calls, cx) = panel(cx, ScopeData::default());
+        let (_panel_view, _calls, ref mut cx) = panel(cx, ScopeData::default());
         draw(cx);
         assert!(cx.debug_bounds("sandbox-environments-loading").is_some());
 
-        let (_panel_view, _calls, cx) = panel(
+        let (_panel_view, _calls, ref mut cx) = panel(
             cx,
             ScopeData {
                 ready: true,
@@ -1987,7 +1987,7 @@ mod tests {
             true,
             PermissionState::granted(ScopeRequirement::OrchestrationRead),
         );
-        let (panel, calls, cx) = panel(cx, data);
+        let (panel, calls, ref mut cx) = panel(cx, data);
         let config_token = expect_config(&calls);
         settle(
             &panel,

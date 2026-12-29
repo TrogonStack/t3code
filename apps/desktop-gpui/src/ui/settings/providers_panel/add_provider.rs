@@ -919,7 +919,10 @@ impl ProvidersPanel {
             )
         });
         if copy {
-            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string(url.clone()),
+            );
         }
         if consent {
             let Some(state) = auth.state.as_ref() else {

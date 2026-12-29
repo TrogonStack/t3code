@@ -1250,7 +1250,10 @@ impl DiagnosticsPanel {
                 {
                     return;
                 }
-                cx.write_to_clipboard(ClipboardItem::new_string(trace.clone()));
+                cx.write_clipboard(
+                    gpui::ClipboardKind::Standard,
+                    ClipboardItem::new_string(trace.clone()),
+                );
                 cx.emit(Notice {
                     title: tr("Copied trace ID"),
                     description: None,
@@ -2699,14 +2702,14 @@ mod tests {
         })
     }
 
-    fn panel<'a>(
-        cx: &'a mut TestAppContext,
+    fn panel(
+        cx: &mut TestAppContext,
         data: ScopeData,
         search: ScopeSearch,
     ) -> (
         Entity<DiagnosticsPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
@@ -2722,18 +2725,18 @@ mod tests {
         (panel, calls, cx)
     }
 
-    fn host<'a>(
-        cx: &'a mut TestAppContext,
+    fn host(
+        cx: &mut TestAppContext,
         data: ScopeData,
         search: ScopeSearch,
     ) -> (
         Entity<DiagnosticsPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (host, cx) = cx.add_window_view(|window, cx| {
+        let (host, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(data, cx);
@@ -2798,7 +2801,7 @@ mod tests {
 
     #[gpui::test]
     fn reads_the_selected_environment_with_all_diagnostics_rpcs(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             scope(vec![environment(
                 "primary",
@@ -2820,7 +2823,7 @@ mod tests {
 
     #[gpui::test]
     fn denied_diagnostics_access_never_sends_the_rpc(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             scope(vec![environment(
                 "primary",
@@ -2844,7 +2847,7 @@ mod tests {
 
     #[gpui::test]
     fn drops_a_trace_response_after_access_is_revoked(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             scope(vec![environment(
                 "primary",
@@ -2875,7 +2878,7 @@ mod tests {
 
     #[gpui::test]
     fn a_late_permission_grant_starts_the_read(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             scope(vec![environment("primary", PermissionState::Unknown)]),
             ScopeSearch {
@@ -2910,7 +2913,7 @@ mod tests {
 
     #[gpui::test]
     fn refresh_retains_the_last_success_until_the_new_result_arrives(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             scope(vec![environment(
                 "primary",
@@ -2963,7 +2966,7 @@ mod tests {
 
     #[gpui::test]
     fn renders_trace_tables_and_handles_copy_and_log_expansion(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             scope(vec![environment(
                 "primary",
@@ -2988,7 +2991,7 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
 
@@ -3011,7 +3014,9 @@ mod tests {
             .center();
         cx.simulate_click(copy, gpui::Modifiers::default());
         assert_eq!(
-            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            cx.update(|_, cx| cx
+                .read_clipboard(gpui::ClipboardKind::Standard)
+                .and_then(|item| item.text()))
                 .as_deref(),
             Some("0123456789012345678901234567890123456789")
         );
@@ -3028,7 +3033,7 @@ mod tests {
 
     #[gpui::test]
     fn failed_refresh_keeps_the_previous_result_and_reports_the_error(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             scope(vec![environment(
                 "primary",
@@ -3067,7 +3072,7 @@ mod tests {
 
     #[gpui::test]
     fn switching_environment_drops_the_previous_trace_data(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             scope(vec![
                 environment(
@@ -3120,7 +3125,7 @@ mod tests {
 
     #[gpui::test]
     fn expansion_toggles_one_key_at_a_time(cx: &mut TestAppContext) {
-        let (panel, _calls, cx) = panel(
+        let (panel, _calls, ref mut cx) = panel(
             cx,
             scope(vec![environment(
                 "primary",
@@ -3138,16 +3143,16 @@ mod tests {
         assert!(!cx.update(|_, cx| panel.read(cx).expanded.contains("message")));
     }
 
-    fn ready_panel<'a>(
-        cx: &'a mut TestAppContext,
+    fn ready_panel(
+        cx: &mut TestAppContext,
         scopes: &[ScopeRequirement],
     ) -> (
         Entity<DiagnosticsPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
         (u64, u64, u64),
     ) {
-        let (panel, calls, cx) = host(
+        let (panel, calls, mut cx) = host(
             cx,
             scope(vec![environment("primary", permission(scopes))]),
             ScopeSearch {
@@ -3162,7 +3167,7 @@ mod tests {
 
     #[gpui::test]
     fn renders_live_processes_and_resource_history(cx: &mut TestAppContext) {
-        let (panel, _calls, cx, (trace, processes, resources)) =
+        let (panel, _calls, ref mut cx, (trace, processes, resources)) =
             ready_panel(cx, &[ScopeRequirement::DiagnosticsRead]);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -3196,7 +3201,7 @@ mod tests {
 
     #[gpui::test]
     fn process_refresh_retains_data_and_sends_the_process_rpc(cx: &mut TestAppContext) {
-        let (panel, calls, cx, (_, processes, _)) =
+        let (panel, calls, ref mut cx, (_, processes, _)) =
             ready_panel(cx, &[ScopeRequirement::DiagnosticsRead]);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -3229,7 +3234,7 @@ mod tests {
 
     #[gpui::test]
     fn resource_period_selection_and_refresh_use_the_selected_window(cx: &mut TestAppContext) {
-        let (panel, calls, cx, (_, _, resources)) =
+        let (panel, calls, ref mut cx, (_, _, resources)) =
             ready_panel(cx, &[ScopeRequirement::DiagnosticsRead]);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -3265,7 +3270,7 @@ mod tests {
 
     #[gpui::test]
     fn readonly_diagnostics_can_render_but_never_signal(cx: &mut TestAppContext) {
-        let (panel, calls, cx, (_, processes, _)) =
+        let (panel, calls, ref mut cx, (_, processes, _)) =
             ready_panel(cx, &[ScopeRequirement::DiagnosticsRead]);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -3282,7 +3287,7 @@ mod tests {
 
     #[gpui::test]
     fn sigint_sends_the_mock_signal_without_confirmation(cx: &mut TestAppContext) {
-        let (panel, calls, cx, (_, processes, _)) = ready_panel(
+        let (panel, calls, ref mut cx, (_, processes, _)) = ready_panel(
             cx,
             &[
                 ScopeRequirement::DiagnosticsRead,
@@ -3324,7 +3329,7 @@ mod tests {
 
     #[gpui::test]
     fn sigkill_needs_confirmation_and_reports_a_stale_process(cx: &mut TestAppContext) {
-        let (panel, calls, cx, (_, processes, _)) = ready_panel(
+        let (panel, calls, ref mut cx, (_, processes, _)) = ready_panel(
             cx,
             &[
                 ScopeRequirement::DiagnosticsRead,
@@ -3391,7 +3396,7 @@ mod tests {
 
     #[gpui::test]
     fn failed_process_and_resource_refreshes_keep_previous_data(cx: &mut TestAppContext) {
-        let (panel, calls, cx, (_, processes, resources)) =
+        let (panel, calls, ref mut cx, (_, processes, resources)) =
             ready_panel(cx, &[ScopeRequirement::DiagnosticsRead]);
         cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
@@ -3452,7 +3457,7 @@ mod tests {
     fn stale_process_and_resource_responses_do_not_leak_across_environments(
         cx: &mut TestAppContext,
     ) {
-        let (panel, calls, cx) = host(
+        let (panel, calls, ref mut cx) = host(
             cx,
             scope(vec![
                 environment("primary", permission(&[ScopeRequirement::DiagnosticsRead])),
@@ -3534,7 +3539,7 @@ mod tests {
         cx.update(|window, cx| {
             window.activate_window();
             window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
+            window.run_next_frame_callbacks(cx);
         });
         cx.run_until_parked();
         let point = cx
@@ -3568,7 +3573,7 @@ mod tests {
 
     #[gpui::test]
     fn clicking_open_logs_asks_that_server_to_open_its_folder(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             scope(vec![environment("primary", operate_permission())]),
             machine("primary"),
@@ -3633,7 +3638,7 @@ mod tests {
 
     #[gpui::test]
     fn a_linked_environment_does_not_open_the_attached_servers_logs(cx: &mut TestAppContext) {
-        let (panel, primary, cx) = panel(
+        let (panel, primary, ref mut cx) = panel(
             cx,
             scope(vec![
                 environment("primary", operate_permission()),
@@ -3688,7 +3693,7 @@ mod tests {
 
     #[gpui::test]
     fn open_logs_does_not_launch_without_operate_scope_or_an_editor(cx: &mut TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             scope(vec![environment(
                 "primary",

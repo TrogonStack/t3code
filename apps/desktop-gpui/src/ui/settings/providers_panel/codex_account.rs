@@ -2377,7 +2377,7 @@ mod tests {
     fn codex_account_row_connects_saved_accounts_and_completes_callbacks(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants()));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants()));
         seed_managed(
             &panel,
             cx,
@@ -2453,7 +2453,7 @@ mod tests {
 
     #[gpui::test]
     fn codex_account_row_updates_changes_and_disconnects(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants()));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants()));
         seed_managed(
             &panel,
             cx,
@@ -2500,7 +2500,7 @@ mod tests {
 
     #[gpui::test]
     fn codex_account_disconnect_sends_scoped_logout(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants()));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants()));
         seed_managed(
             &panel,
             cx,
@@ -2531,7 +2531,7 @@ mod tests {
 
     #[gpui::test]
     fn codex_account_can_switch_to_the_existing_cli(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants()));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants()));
         seed_managed(
             &panel,
             cx,
@@ -2570,7 +2570,7 @@ mod tests {
     fn add_codex_account_dialog_creates_managed_instance_and_starts_setup(
         cx: &mut gpui::TestAppContext,
     ) {
-        let (panel, calls, cx) = open_with_overlay(cx, scope(grants()));
+        let (panel, calls, ref mut cx) = open_with_overlay(cx, scope(grants()));
         seed_managed(
             &panel,
             cx,
@@ -2653,7 +2653,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let linked = "linked-codex";
-        let (panel, primary_calls, cx) = open_with_overlay(
+        let (panel, primary_calls, ref mut cx) = open_with_overlay(
             cx,
             scope_data(vec![
                 environment("primary", grants()),
@@ -2729,7 +2729,7 @@ mod tests {
         assert!(cx.debug_bounds("provider-codex-open-codex").is_some());
         click(cx, "provider-codex-open-codex");
         assert_eq!(
-            cx.opened_url().as_deref(),
+            cx.platform().opened_url().as_deref(),
             Some("https://auth.example.com/authorize")
         );
 

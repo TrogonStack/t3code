@@ -1172,7 +1172,7 @@ mod tests {
     #[gpui::test]
     fn mentions_follow_the_newest_search(cx: &mut gpui::TestAppContext) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             let mut app = App::new(commands, window, cx);
             let mut env = Environment::new(1, "https://example.test".into());
             env.status = Status::Connected;
@@ -1194,7 +1194,7 @@ mod tests {
         draw(cx);
         tap(cx, "message-input");
         let searched = |cx: &mut gpui::VisualTestContext| {
-            cx.executor().advance_clock(Duration::from_millis(201));
+            cx.advance_clock(Duration::from_millis(201));
             cx.run_until_parked();
             let mut asked = Vec::new();
             while let Ok((_, command)) = calls.try_recv() {

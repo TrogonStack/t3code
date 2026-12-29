@@ -163,7 +163,10 @@ impl App {
         let Some(made) = &self.panels.guest.made else {
             return;
         };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(made.url.clone()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            gpui::ClipboardItem::new_string(made.url.clone()),
+        );
         crate::phone::outcome(true);
         self.panels.guest.copied = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED).await;

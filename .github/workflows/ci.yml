@@ -731,10 +731,7 @@ jobs:
             third-party-licenses/spdx
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: stable
-          components: rustfmt
+        run: rustup toolchain install --no-self-update
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -781,14 +778,21 @@ jobs:
             .cargo
             apps/mobile-gpui
             apps/desktop-gpui/src
-            apps/desktop-gpui/test-support
             apps/desktop-gpui/tests/fixtures
+            apps/mobile/assets
+            apps/mobile/modules/t3-highlights
+            apps/mobile/src/i18n/translations
+            apps/mobile/src/lib
+            apps/mobile-nitro/ios/ReactNitro/Assets.xcassets/T3Wordmark.imageset
+            apps/mobile-nitro/src/assets/fonts
+            apps/mobile-nitro/src/features/modelPicker/icons
+            apps/mobile-nitro/src/ui/icons
+            packages/client-runtime/src/device
+            packages/shared/src
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: stable
-          targets: aarch64-apple-ios-sim
+        working-directory: apps/mobile-gpui
+        run: rustup toolchain install --no-self-update --target aarch64-apple-ios-sim
 
       - name: Ensure Xcode can compile Metal shaders
         run: |

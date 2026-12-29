@@ -82,6 +82,22 @@ describe("check:changed", () => {
       }),
   );
 
+  it("runs the GPUI jobs that consume each changed input", () => {
+    const packages = readWorkspace();
+    for (const [file, desktop, mobile] of [
+      ["apps/rust-toolchain.toml", true, true],
+      ["apps/desktop-gpui/src/terminal_screen.rs", true, true],
+      ["apps/desktop-gpui/src/main.rs", true, false],
+      ["apps/mobile/src/i18n/translations/ja.json", false, true],
+      ["packages/client-runtime/src/device/stream.ts", false, true],
+      ["apps/desktop-gpui/README.md", false, false],
+    ] as const) {
+      const { outputs } = decide([file], packages, false);
+      assert.strictEqual(outputs.desktop_gpui, desktop, file);
+      assert.strictEqual(outputs.mobile_gpui, mobile, file);
+    }
+  });
+
   it("opens the built desktop app only for startup, settlement, and sidebar changes", () => {
     const packages = readWorkspace();
     const launches = (file: string) => decide([file], packages, false).outputs.desktop_launch;

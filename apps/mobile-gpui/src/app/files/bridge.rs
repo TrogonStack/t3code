@@ -261,7 +261,7 @@ pub(super) async fn poster(address: Rc<CString>, longest: f32) -> Option<gpui::I
         )
     }
     let bytes = image.recv().await.ok()?;
-    Some(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes))
+    Some(gpui::Image::from_bytes(gpui::ImageFormat::PNG, bytes))
 }
 
 #[cfg(any(not(target_os = "ios"), test))]

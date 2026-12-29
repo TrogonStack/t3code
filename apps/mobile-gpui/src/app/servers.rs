@@ -162,6 +162,12 @@ impl App {
     }
 
     pub(super) fn saved_servers(&self, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
+        let (panel, link) = if self.screen == Screen::Connect {
+            let p = self.settings.prefs.appearance.palette();
+            (p.panel, p.link)
+        } else {
+            (PANEL, 0x87baff)
+        };
         let mut rows = Vec::new();
         for (index, base) in self.servers.known.iter().enumerate() {
             if self.environments.iter().any(|env| &env.base == base) {
@@ -179,9 +185,9 @@ impl App {
                     .items_center()
                     .gap_2()
                     .rounded_lg()
-                    .bg(rgb(PANEL))
+                    .bg(rgb(panel))
                     .child(div().min_w_0().flex_1().truncate().child(base.clone()))
-                    .child(div().text_color(rgb(0x87baff)).child("Reconnect"))
+                    .child(div().text_color(rgb(link)).child("Reconnect"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.dismiss_virtual_keyboard();
                         window.blur(cx);
@@ -206,7 +212,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(390.), px(844.)));
             App::new(commands, window, cx)
         });

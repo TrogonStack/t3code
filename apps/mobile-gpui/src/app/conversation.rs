@@ -905,7 +905,7 @@ fn numeric_day(pattern: &str, year: &str, month: &str, day: &str) -> String {
 }
 
 pub(super) fn tabular() -> gpui::FontFeatures {
-    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+    gpui::FontFeatures::new([(gpui::FontFeatureTag::expect_valid(*b"tnum"), 1)])
 }
 
 pub(super) const BUBBLE_PART: f32 = 0.85;

@@ -1977,14 +1977,14 @@ mod tests {
         }
     }
 
-    fn panel<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn panel(
+        cx: &mut gpui::TestAppContext,
         path: Option<&str>,
         editors: &[&str],
     ) -> (
         gpui::Entity<KeybindingsPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         panel_with_permission(
             cx,
@@ -1994,19 +1994,19 @@ mod tests {
         )
     }
 
-    fn panel_with_permission<'a>(
-        cx: &'a mut gpui::TestAppContext,
+    fn panel_with_permission(
+        cx: &mut gpui::TestAppContext,
         path: Option<&str>,
         editors: &[&str],
         permission: PermissionState,
     ) -> (
         gpui::Entity<KeybindingsPanel>,
         async_channel::Receiver<Action>,
-        &'a mut gpui::VisualTestContext,
+        gpui::VisualTestContext,
     ) {
         cx.update(gpui_component::init);
         let (actions, calls) = async_channel::unbounded();
-        let (panel, cx) = cx.add_window_view(|window, cx| {
+        let (panel, mut cx) = cx.add_window_view(|window, cx| {
             let scope = cx.new(|cx| {
                 let mut bar = ScopeBar::new(window, cx);
                 bar.set_data(scope(true, permission), cx);
@@ -2049,7 +2049,8 @@ mod tests {
     #[gpui::test]
     fn keybindings_follow_a_runtime_language_switch(cx: &mut gpui::TestAppContext) {
         let _english = crate::localization::test_locale("en");
-        let (panel, _calls, cx) = panel(cx, Some("/fixture/.t3/keybindings.json"), &["zed"]);
+        let (panel, _calls, ref mut cx) =
+            panel(cx, Some("/fixture/.t3/keybindings.json"), &["zed"]);
         let draw = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 window.activate_window();
@@ -2076,7 +2077,7 @@ mod tests {
 
     #[gpui::test]
     fn open_button_dispatches_the_preferred_editor_and_config_path(cx: &mut gpui::TestAppContext) {
-        let (_panel, calls, cx) = panel(
+        let (_panel, calls, ref mut cx) = panel(
             cx,
             Some("/home/user/.t3/keybindings.json"),
             &["zed", "cursor"],
@@ -2097,7 +2098,7 @@ mod tests {
 
     #[gpui::test]
     fn open_button_is_inert_without_an_available_editor(cx: &mut gpui::TestAppContext) {
-        let (_panel, calls, cx) = panel(cx, Some("/home/user/.t3/keybindings.json"), &[]);
+        let (_panel, calls, ref mut cx) = panel(cx, Some("/home/user/.t3/keybindings.json"), &[]);
         click_open(cx);
 
         assert!(calls.try_recv().is_err());
@@ -2105,7 +2106,7 @@ mod tests {
 
     #[gpui::test]
     fn open_button_is_inert_without_a_config_path(cx: &mut gpui::TestAppContext) {
-        let (_panel, calls, cx) = panel(cx, None, &["cursor"]);
+        let (_panel, calls, ref mut cx) = panel(cx, None, &["cursor"]);
         click_open(cx);
 
         assert!(calls.try_recv().is_err());
@@ -2113,7 +2114,7 @@ mod tests {
 
     #[gpui::test]
     fn open_button_is_inert_when_operate_scope_is_denied(cx: &mut gpui::TestAppContext) {
-        let (_panel, calls, cx) = panel_with_permission(
+        let (_panel, calls, ref mut cx) = panel_with_permission(
             cx,
             Some("/home/user/.t3/keybindings.json"),
             &["cursor"],
@@ -2126,7 +2127,7 @@ mod tests {
 
     #[gpui::test]
     fn open_button_waits_while_operate_scope_is_unknown(cx: &mut gpui::TestAppContext) {
-        let (_panel, calls, cx) = panel_with_permission(
+        let (_panel, calls, ref mut cx) = panel_with_permission(
             cx,
             Some("/home/user/.t3/keybindings.json"),
             &["cursor"],
@@ -2139,7 +2140,7 @@ mod tests {
 
     #[gpui::test]
     fn open_button_uses_the_selected_editor(cx: &mut gpui::TestAppContext) {
-        let (panel, calls, cx) = panel(
+        let (panel, calls, ref mut cx) = panel(
             cx,
             Some("/home/user/.t3/keybindings.json"),
             &["cursor", "zed"],
@@ -2164,7 +2165,8 @@ mod tests {
 
     #[gpui::test]
     fn open_failure_reports_the_server_message(cx: &mut gpui::TestAppContext) {
-        let (panel, _calls, cx) = panel(cx, Some("/home/user/.t3/keybindings.json"), &["cursor"]);
+        let (panel, _calls, ref mut cx) =
+            panel(cx, Some("/home/user/.t3/keybindings.json"), &["cursor"]);
         let error = cx.update(|_, cx| {
             panel.update(cx, |panel, cx| {
                 panel.pending.insert(1, Pending::OpenFile);

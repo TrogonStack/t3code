@@ -353,7 +353,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let (commands, calls) = async_channel::unbounded();
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (view, ref mut cx) = cx.add_window_view(|window, cx| {
             window.resize(gpui::size(px(375.), px(812.)));
             let mut app = App::new(commands, window, cx);
             for id in [1, 2] {
@@ -438,18 +438,18 @@ mod tests {
         update(cx, 1, native("A"));
         assert!(view.read_with(cx, |app, _| app.usage.account.revealed));
         tap(cx, "usage-reset-0");
-        assert!(cx.has_pending_prompt() && calls.is_empty());
-        cx.simulate_prompt_answer("Cancel");
+        assert!(cx.platform().has_pending_prompt() && calls.is_empty());
+        cx.platform().simulate_prompt_answer("Cancel");
         draw(cx);
         assert!(calls.is_empty());
         tap(cx, "usage-reset-0");
         update(cx, 2, source("after"));
-        cx.simulate_prompt_answer("Use credit");
+        cx.platform().simulate_prompt_answer("Use credit");
         draw(cx);
         assert!(calls.is_empty());
         assert!(cx.debug_bounds("usage-reset-status").is_some());
         tap(cx, "usage-reset-0");
-        cx.simulate_prompt_answer("Use credit");
+        cx.platform().simulate_prompt_answer("Use credit");
         draw(cx);
         let (
             2,
@@ -472,7 +472,7 @@ mod tests {
             ("hub", "one", "after")
         );
         tap(cx, "usage-reset-0");
-        assert!(!cx.has_pending_prompt() && calls.is_empty());
+        assert!(!cx.platform().has_pending_prompt() && calls.is_empty());
         view.update(cx, |app, cx| {
             app.apply(
                 2,
@@ -493,7 +493,7 @@ mod tests {
         view.update(cx, |app, cx| {
             app.apply(2, Update::Failed("Disconnected".into()), cx)
         });
-        cx.simulate_prompt_answer("Use credit");
+        cx.platform().simulate_prompt_answer("Use credit");
         draw(cx);
         assert!(
             calls.is_empty(),
@@ -501,8 +501,14 @@ mod tests {
         );
         assert!(cx.debug_bounds("usage-reset-0").is_none());
         tap(cx, "usage-reset-1");
-        assert!(cx.pending_prompt().unwrap().1.contains("Weekly window"));
-        cx.simulate_prompt_answer("Use credit");
+        assert!(
+            cx.platform()
+                .pending_prompt()
+                .unwrap()
+                .1
+                .contains("Weekly window")
+        );
+        cx.platform().simulate_prompt_answer("Use credit");
         draw(cx);
         assert!(
             matches!(calls.try_recv(), Ok((1, Command::ResetCredit { epoch: 11,
@@ -533,7 +539,7 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("usage-reset-denied").is_some());
         tap(cx, "usage-reset-1");
-        assert!(!cx.has_pending_prompt() && calls.is_empty());
+        assert!(!cx.platform().has_pending_prompt() && calls.is_empty());
 
         // The same instance can switch workspaces without changing its email.
         let mut switched = native("A");

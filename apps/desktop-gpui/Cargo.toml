@@ -2,6 +2,7 @@
 name = "t3-desktop-gpui"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.100"
 license = "MIT"
 publish = false
 
@@ -17,10 +18,12 @@ bytes = "1"
 cpal = "0.15.3"
 futures-util = "0.3.34"
 getrandom = "0.4.3"
-gpui = { package = "gpui-pre", version = "=0.3.14" }
-gpui-component = "=0.11.0"
-gpui-kit-assets = "=0.11.0"
-gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit"] }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72" }
+gpui-component = { git = "https://github.com/TrogonStack/gpui-kit", rev = "cd4ea27d554f7b57150efc747c55415e984a238b" }
+gpui-kit-assets = { git = "https://github.com/TrogonStack/gpui-kit", rev = "cd4ea27d554f7b57150efc747c55415e984a238b" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", features = [
+  "font-kit",
+] }
 hex = "0.4.3"
 hmac = "0.13.0"
 http-body = "1"
@@ -65,18 +68,14 @@ lto = "thin"
 strip = true
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+gpui = { git = "https://github.com/zed-industries/gpui", rev = "dae5f99965b8da7f845223060411f6ad9058de72", features = [
+  "test-support",
+] }
 http-body-util = "0.1"
 prettyplease = "0.3.0"
 schemars = "0.8"
 syn = "3.0.9"
 typify = "0.10.0-alpha.3"
-
-[patch.crates-io]
-gpui-pre-bench-metrics = { path = "test-support/gpui-pre-bench-metrics" }
-
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_apple = { package = "gpui-pre-apple", version = "=0.3.14", features = ["font-kit"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
