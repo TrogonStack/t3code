@@ -115,18 +115,13 @@ export const makeSweep = Effect.gen(function* () {
   const activity = yield* DelegatedTaskActivity.DelegatedTaskActivity;
   const due = DueHint.make();
 
-  const cancelQueuedWakes = Effect.fnUntraced(function* (
-    parentThreadId: ThreadId,
-    taskId: string,
-    keep?: MessageId,
-  ) {
+  const cancelQueuedWakes = Effect.fnUntraced(function* (parentThreadId: ThreadId, taskId: string) {
     const { runs } = yield* projections.getThreadRecords(parentThreadId, ["runs"], {
       runStatuses: ["queued"],
     });
     const prefix = stallWakePrefix(taskId);
     for (const run of runs) {
       if (run.status !== "queued" || !run.userMessageId?.startsWith(prefix)) continue;
-      if (run.userMessageId === keep) continue;
       yield* orchestrator.dispatch({
         type: "queued-run.cancel",
         commandId: CommandId.make(`server:delegated-task-stall-cancel:${run.userMessageId}`),
@@ -296,12 +291,14 @@ export const makeSweep = Effect.gen(function* () {
     if (dueAtMs > nowMs) return { acted, dueAtMs };
 
     const label = reportLabel(task.title?.trim() || task.prompt);
-    const messageId = ids[episode - 1]!;
+    // This wake replaces any earlier one still queued. Cancelling first means a failure here is
+    // retried by the next sweep, since this episode is not sent yet.
+    if (episode > 1) yield* cancelQueuedWakes(task.threadId, task.id);
     yield* orchestrator.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:delegated-task-stall:${wakeKey(task, scope, episode)}`),
       threadId: task.threadId,
-      messageId,
+      messageId: ids[episode - 1]!,
       text: stallWakeText(task, evaluation, nowMs),
       notification: {
         source: {
@@ -317,8 +314,6 @@ export const makeSweep = Effect.gen(function* () {
       createdBy: "agent",
       creationSource: "server",
     });
-    // This wake replaces any earlier one still waiting for the parent's turn to end.
-    if (episode > 1) yield* cancelQueuedWakes(task.threadId, task.id, messageId);
     return { acted: true, dueAtMs: Infinity };
   });
 

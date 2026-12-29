@@ -45,6 +45,7 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
     const cancelled = yield* Deferred.make<void>();
     const messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
     let row = initial;
+    let cancelFails = false;
     let parentThread: object = { creationSource: "web", lineage: { relationshipToParent: null } };
     let evaluation: DelegatedTaskActivity.DelegatedTaskEvaluation = {
       state: "quiet",
@@ -90,6 +91,13 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
         streamDomainEvents: Stream.fromQueue(events),
         dispatch: (command) =>
           Effect.gen(function* () {
+            if (cancelFails && command.type === "queued-run.cancel") {
+              return yield* new Orchestrator.OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: "the store is busy",
+              });
+            }
             commands.push(command);
             if (command.type === "queued-run.cancel") yield* Deferred.succeed(cancelled, undefined);
             if (command.type === "message.dispatch") {
@@ -122,6 +130,9 @@ const makeHarness = (initial: OrchestrationV2Subagent) =>
       },
       setRow: (next: OrchestrationV2Subagent) => {
         row = next;
+      },
+      setCancelFails: (next: boolean) => {
+        cancelFails = next;
       },
       setParentThread: (next: object) => {
         parentThread = next;
@@ -182,8 +193,9 @@ it.effect("wakes once per episode with backoff, caps at three, and cancels on re
     } as OrchestrationV2Subagent);
     h.setEvaluation({ state: "active", lastProgressAtMs: T0 + 600 * MIN });
     yield* h.sweep;
+    // The second and third wakes each replaced the one before.
     const cancels = h.commands.filter((command) => command.type === "queued-run.cancel");
-    assert.equal(cancels.length, 1);
+    assert.equal(cancels.length, 3);
     assert.isFalse(
       h.commands.some((command) =>
         ["subagent.stop", "run.interrupt", "thread.stop"].includes(command.type),
@@ -209,11 +221,15 @@ it.effect("wakes the parent of a quiet provider-native subagent", () =>
     const wake = h.wakes()[0];
     assert.include(wake?.type === "message.dispatch" ? wake.text : "", "do not work on it");
 
-    // Replacing older wakes keeps the newest, which the harness lists as queued.
+    // The next wake waits until the one it replaces is off the queue.
     yield* h.at(45);
+    h.setCancelFails(true);
+    yield* h.sweep;
+    assert.equal(h.wakes().length, 1);
+    h.setCancelFails(false);
     yield* h.sweep;
     assert.equal(h.wakes().length, 2);
-    assert.isFalse(h.commands.some((command) => command.type === "queued-run.cancel"));
+    assert.equal(h.commands.filter((command) => command.type === "queued-run.cancel").length, 1);
 
     // A native subagent cannot receive messages, so its own children wake nobody.
     const nested = yield* makeHarness(native);
