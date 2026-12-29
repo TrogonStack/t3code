@@ -1,11 +1,13 @@
 import {
   keyedSandboxProfiles,
   presentSandboxService,
+  type SandboxServiceSection,
 } from "@t3tools/client-runtime/sandbox-service";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import { T, useGT, useMessages } from "gt-react-native";
+import type { ReactNode } from "react";
 import { View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -27,7 +29,7 @@ export function SandboxServices(props: {
   ) : (
     <View className="gap-1 border-t border-border-subtle px-4 py-4">
       <Text className="text-base font-t3-semibold text-foreground">
-        <T>Sandboxing</T>
+        <T>Sandboxes</T>
       </Text>
       <Text className="text-sm text-foreground-muted">
         {denied ? gt`Permission required` : gt`Checking access…`}
@@ -45,7 +47,6 @@ function SandboxStatus({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const formatTime = useMessageTimeFormatter();
   const serviceSupported = capabilities.sandboxServiceStatus === true;
   const inventorySupported = capabilities.sandboxInventory === true;
   const input = { environmentId, input: {} };
@@ -57,29 +58,26 @@ function SandboxStatus({
   );
   const status = statusQuery.error === null ? statusQuery.data : null;
   const inventory = !serviceSupported && inventoryQuery.error === null ? inventoryQuery.data : null;
-  const service = presentSandboxService({ broker: null, inventory, status }, m);
+  const { sandboxes, workspaces } = presentSandboxService({ broker: null, inventory, status }, m);
   const query = serviceSupported ? statusQuery : inventoryQuery;
   const failed = query.error !== null;
   const pending =
     (serviceSupported || inventorySupported) &&
     (query.isPending || (query.data === null && query.error === null));
   return (
-    <View className="gap-4 border-t border-border-subtle px-4 py-4">
-      <View className="gap-1">
-        <Text className="text-base font-t3-semibold text-foreground">{service.name}</Text>
-        <Text className="text-sm text-foreground-muted">{service.description}</Text>
-      </View>
-      <View className="gap-1">
-        <Text
-          className={
-            failed || service.tone === "warning"
-              ? "text-sm font-t3-medium text-warning-foreground"
-              : "text-sm font-t3-medium text-foreground"
-          }
-        >
-          {failed ? gt`Details unavailable` : pending ? gt`Checking…` : service.statusLabel}
-        </Text>
-        <Text className="text-sm text-foreground-muted">{service.summary}</Text>
+    <>
+      <SandboxServiceSectionView
+        section={sandboxes}
+        {...(failed
+          ? { status: gt`Details unavailable` }
+          : pending
+            ? { status: gt`Checking…` }
+            : {})}
+        warning={failed}
+      >
+        {sandboxes.setupHint !== null ? (
+          <Text className="text-sm text-foreground-muted">{sandboxes.setupHint}</Text>
+        ) : null}
         {!serviceSupported ? (
           <Text className="text-sm text-foreground-muted">
             <T>
@@ -88,25 +86,67 @@ function SandboxStatus({
             </T>
           </Text>
         ) : null}
-        {service.issues.map((issue) => (
+        {failed ? (
+          <Text className="text-sm text-danger-foreground">
+            {serviceSupported
+              ? gt`Could not check sandbox service connections.`
+              : gt`Could not load managed workspace inventory.`}
+          </Text>
+        ) : null}
+        {(serviceSupported || inventorySupported) && sandboxes.setupHint === null ? (
+          <SettingsRow
+            icon="arrow.clockwise"
+            label={serviceSupported ? gt`Check connections` : gt`Refresh inventory`}
+            disabled={pending}
+            onPress={query.refresh}
+          />
+        ) : null}
+      </SandboxServiceSectionView>
+      {workspaces !== null ? <SandboxServiceSectionView section={workspaces} /> : null}
+      {sandboxes.setupHint === null || workspaces !== null ? (
+        <Text className="px-4 pb-4 text-sm text-foreground-muted">
+          <T>Manage these in Settings, Sandboxes on the desktop or web app.</T>
+        </Text>
+      ) : null}
+    </>
+  );
+}
+
+function SandboxServiceSectionView({
+  section,
+  status,
+  warning = false,
+  children,
+}: {
+  readonly section: SandboxServiceSection;
+  readonly status?: string;
+  readonly warning?: boolean;
+  readonly children?: ReactNode;
+}) {
+  const formatTime = useMessageTimeFormatter();
+  return (
+    <View className="gap-4 border-t border-border-subtle px-4 py-4">
+      <View className="gap-1">
+        <Text className="text-base font-t3-semibold text-foreground">{section.name}</Text>
+        <Text className="text-sm text-foreground-muted">{section.description}</Text>
+      </View>
+      <View className="gap-1">
+        <Text
+          className={
+            warning || section.tone === "warning"
+              ? "text-sm font-t3-medium text-warning-foreground"
+              : "text-sm font-t3-medium text-foreground"
+          }
+        >
+          {status ?? section.statusLabel}
+        </Text>
+        {section.issues.map((issue) => (
           <Text key={issue} className="text-sm text-warning-foreground">
             {issue}
           </Text>
         ))}
       </View>
-      {failed ? (
-        <Text className="text-sm text-danger-foreground">
-          {serviceSupported
-            ? gt`Could not check sandbox service connections.`
-            : gt`Could not load managed workspace inventory.`}
-        </Text>
-      ) : null}
-      {!serviceSupported && !inventorySupported ? (
-        <Text className="text-sm text-foreground-muted">
-          <T>Workspace pool inventory is not reported by this server.</T>
-        </Text>
-      ) : null}
-      {keyedSandboxProfiles(service.profiles).map(({ key, profile }) => (
+      {keyedSandboxProfiles(section.profiles).map(({ key, profile }) => (
         <View key={key} className="gap-3 rounded-xl border border-border-subtle p-3">
           <View className="gap-1">
             <Text className="text-base font-t3-medium text-foreground">
@@ -141,7 +181,7 @@ function SandboxStatus({
           ))}
         </View>
       ))}
-      {service.details.map((detail) => (
+      {section.details.map((detail) => (
         <View key={detail.label} className="gap-1">
           <Text className="text-xs text-foreground-muted">{detail.label}</Text>
           <Text selectable className="text-sm text-foreground">
@@ -149,20 +189,7 @@ function SandboxStatus({
           </Text>
         </View>
       ))}
-      {serviceSupported || inventorySupported ? (
-        <SettingsRow
-          icon="arrow.clockwise"
-          label={serviceSupported ? gt`Check connections` : gt`Refresh inventory`}
-          disabled={pending}
-          onPress={query.refresh}
-        />
-      ) : null}
-      <Text className="text-sm text-foreground-muted">
-        <T>
-          Manage sandbox resources and workspace pools in Settings, Sandboxes on this environment's
-          desktop or web app.
-        </T>
-      </Text>
+      {children}
     </View>
   );
 }

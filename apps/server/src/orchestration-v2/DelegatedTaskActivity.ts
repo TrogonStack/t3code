@@ -6,7 +6,10 @@ import {
   type OrchestrationV2DelegatedTaskActivity,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  isStuckSubagentTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -236,6 +239,8 @@ const make = Effect.gen(function* () {
     let holdsWork = child.activeRunId !== null || child.activityRunStatus != null;
     let needsUserActionSinceMs: number | undefined;
     for (const background of child.pendingBackgroundTasks ?? []) {
+      // This sweep's own mark; counting it would turn the quiet it reports into a question.
+      if (isStuckSubagentTask(background)) continue;
       if (background.needsUserAction === true) {
         const askedMs =
           background.needsUserActionAt === undefined

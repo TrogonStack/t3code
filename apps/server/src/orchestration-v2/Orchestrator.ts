@@ -3213,6 +3213,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return true;
   });
 
+  /**
+   * A parent blocked on its own subagents never ends its turn, so a queued notice about a stuck one
+   * would wait for that very subagent. Such a turn has no work of its own for a steer to interrupt.
+   */
+  const waitsOnlyOnSubagents = Effect.fnUntraced(function* (
+    projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runtimeRequests">,
+    run: OrchestrationV2Run,
+  ) {
+    if (projection.runtimeRequests.some((request) => request.status === "pending")) return false;
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+    const threshold = Duration.toMillis(settings.delegatedTaskStallThreshold);
+    const own = yield* projectionStore.getRunOwnActivity(projection.thread.id, run.id);
+    const lastOwnAt = own.lastItemAt ?? run.startedAt ?? run.requestedAt;
+    const now = yield* DateTime.now;
+    return (
+      threshold > 0 &&
+      !own.toolOpen &&
+      DateTime.toEpochMillis(now) - DateTime.toEpochMillis(lastOwnAt) >= threshold
+    );
+  });
+
   const changesProviderThread = (
     thread: OrchestrationV2AppThread,
     next: OrchestrationV2ProviderThread,
@@ -10074,7 +10095,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         dispatchMode = { type: "queue_after_active" };
       }
     }
-    // Deliver background results under the thread lock. Never interrupt or restart a turn for one.
+    // Deliver background results under the thread lock. Never restart a turn for one, or interrupt
+    // work of its own.
     const noticeKind = command.notification?.source.kind;
     const goalNotice =
       command.creationSource === "server" &&
@@ -10125,7 +10147,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (
           Option.isSome(session) &&
           session.value.providerSession.capabilities.turns.supportsActiveSteering &&
-          session.value.providerSession.capabilities.turns.activeSteeringInterruptsTools !== true &&
+          (session.value.providerSession.capabilities.turns.activeSteeringInterruptsTools !==
+            true ||
+            (noticeKind === "delegated_task" &&
+              command.notification?.outcome === "updated" &&
+              (yield* waitsOnlyOnSubagents(projection, active).pipe(mapDispatchError(command))))) &&
           // Only a steer receipt proves the model read a launch notice; elsewhere it queues.
           (!launchNotice || session.value.reportsSteerAcceptance) &&
           !(yield* stopReachedRun(command, command.threadId, active.id))

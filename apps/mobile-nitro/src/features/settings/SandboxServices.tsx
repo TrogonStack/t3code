@@ -2,6 +2,7 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   keyedSandboxProfiles,
   presentSandboxService,
+  type SandboxServiceSection,
 } from "@t3tools/client-runtime/sandbox-service";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { type EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -41,7 +42,7 @@ export function SandboxServices(props: {
     <SandboxStatus {...props} />
   ) : (
     <TextBlock
-      title={m(msg("Sandboxing"))}
+      title={m(msg("Sandboxes"))}
       lines={[denied ? m(msg("Permission required")) : m(msg("Checking access…"))]}
     />
   );
@@ -66,25 +67,23 @@ function SandboxStatus({
   );
   const status = statusQuery.failed ? null : statusQuery.data;
   const inventory = serviceSupported ? null : inventoryQuery.data;
-  const service = presentSandboxService({ broker: null, inventory, status }, m);
+  const { sandboxes, workspaces } = presentSandboxService({ broker: null, inventory, status }, m);
   const query = serviceSupported ? statusQuery : inventoryQuery;
   const pending =
     (serviceSupported || inventorySupported) &&
     (query.pending || (query.data === null && !query.failed));
   return (
     <>
-      <TextBlock title={service.name} lines={[service.description]} />
-      <TextBlock
-        title={
-          query.failed
-            ? m(msg("Details unavailable"))
-            : pending
-              ? m(msg("Checking…"))
-              : service.statusLabel
-        }
-        lines={[service.summary, ...service.issues]}
-        {...(query.failed || service.tone === "warning" ? { tone: "danger" as const } : {})}
+      <SandboxSectionBlocks
+        section={sandboxes}
+        {...(query.failed
+          ? { status: m(msg("Details unavailable")) }
+          : pending
+            ? { status: m(msg("Checking…")) }
+            : {})}
+        warning={query.failed}
       />
+      {sandboxes.setupHint !== null ? <TextBlock lines={[sandboxes.setupHint]} /> : null}
       {!serviceSupported ? (
         <TextBlock
           lines={[
@@ -106,10 +105,43 @@ function SandboxStatus({
           tone="danger"
         />
       ) : null}
-      {!serviceSupported && !inventorySupported ? (
-        <TextBlock lines={[m(msg("Workspace pool inventory is not reported by this server."))]} />
+      {(serviceSupported || inventorySupported) && sandboxes.setupHint === null ? (
+        <ActionRow
+          icon="arrow.clockwise"
+          title={serviceSupported ? m(msg("Check connections")) : m(msg("Refresh inventory"))}
+          disabled={pending}
+          onPress={query.refresh}
+        />
       ) : null}
-      {keyedSandboxProfiles(service.profiles).map(({ key, profile }) => (
+      {workspaces !== null ? <SandboxSectionBlocks section={workspaces} /> : null}
+      {sandboxes.setupHint === null || workspaces !== null ? (
+        <TextBlock
+          lines={[m(msg("Manage these in Settings, Sandboxes on the desktop or web app."))]}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function SandboxSectionBlocks({
+  section,
+  status,
+  warning = false,
+}: {
+  readonly section: SandboxServiceSection;
+  readonly status?: string;
+  readonly warning?: boolean;
+}) {
+  const m = useMessages();
+  return (
+    <>
+      <TextBlock title={section.name} lines={[section.description]} />
+      <TextBlock
+        title={status ?? section.statusLabel}
+        lines={section.issues}
+        {...(warning || section.tone === "warning" ? { tone: "danger" as const } : {})}
+      />
+      {keyedSandboxProfiles(section.profiles).map(({ key, profile }) => (
         <TextBlock
           key={key}
           title={profile.providerLabel}
@@ -123,26 +155,9 @@ function SandboxStatus({
           {...(profile.tone === "warning" ? { tone: "danger" as const } : {})}
         />
       ))}
-      {service.details.map((detail) => (
+      {section.details.map((detail) => (
         <TextBlock key={detail.label} title={detail.label} lines={[detail.value]} />
       ))}
-      {serviceSupported || inventorySupported ? (
-        <ActionRow
-          icon="arrow.clockwise"
-          title={serviceSupported ? m(msg("Check connections")) : m(msg("Refresh inventory"))}
-          disabled={pending}
-          onPress={query.refresh}
-        />
-      ) : null}
-      <TextBlock
-        lines={[
-          m(
-            msg(
-              "Manage sandbox resources and workspace pools in Settings, Sandboxes on this environment's desktop or web app.",
-            ),
-          ),
-        ]}
-      />
     </>
   );
 }

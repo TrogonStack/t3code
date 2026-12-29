@@ -114,6 +114,7 @@ import {
   deriveBlockedOnThreadWait,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
+  withStuckSubagent,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -1301,6 +1302,19 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
   ) => Effect.Effect<
     Pick<ProjectionProviderControlContext, "run" | "providerThread" | "providerTurn">,
+    ProjectionStoreV2Error
+  >;
+  /** The run's own latest item and open work, leaving out the subagents it waits on. */
+  readonly getRunOwnActivity: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<
+    {
+      readonly lastItemAt: DateTime.Utc | undefined;
+      /** Like `lastItemAt`, without messages and alerts sent to the agent. */
+      readonly lastWorkAt: DateTime.Utc | undefined;
+      readonly toolOpen: boolean;
+    },
     ProjectionStoreV2Error
   >;
   readonly getThreadProviderContext: (
@@ -2598,7 +2612,18 @@ function withWorkActivity(
   workActivity: OrchestrationV2ThreadShell["workActivity"],
 ): OrchestrationV2ThreadShell {
   return workActivity !== undefined && matchesActivityRun(shell, workActivity)
-    ? { ...shell, workActivity }
+    ? {
+        ...shell,
+        workActivity,
+        ...(workActivity.stuckSubagent === undefined
+          ? {}
+          : {
+              pendingBackgroundTasks: withStuckSubagent(
+                shell.pendingBackgroundTasks,
+                workActivity.stuckSubagent,
+              ),
+            }),
+      }
     : shell;
 }
 
@@ -9698,6 +9723,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
+    const getRunOwnActivity: ProjectionStoreV2Shape["getRunOwnActivity"] = (threadId, runId) =>
+      sql<{
+        readonly last_item_at: string | null;
+        readonly last_work_at: string | null;
+        readonly tool_open: number | null;
+      }>`
+        SELECT MAX(updated_at) AS last_item_at,
+          MAX(CASE WHEN type NOT IN ('user_message', 'notification') THEN updated_at END)
+            AS last_work_at,
+          MAX(type NOT IN ('assistant_message', 'reasoning')
+            AND status IN ('pending', 'running', 'waiting')) AS tool_open
+        FROM orchestration_v2_projection_turn_items
+          INDEXED BY orchestration_v2_projection_turn_items_thread_run_idx
+        WHERE thread_id = ${threadId} AND run_id = ${runId} AND type <> 'subagent'
+      `.pipe(
+        Effect.map(([row]) => ({
+          lastItemAt: row?.last_item_at == null ? undefined : DateTime.makeUnsafe(row.last_item_at),
+          lastWorkAt: row?.last_work_at == null ? undefined : DateTime.makeUnsafe(row.last_work_at),
+          toolOpen: row?.tool_open === 1,
+        })),
+        Effect.mapError(controlReadError(threadId)),
+      );
+
     const getThreadProviderContext: ProjectionStoreV2Shape["getThreadProviderContext"] = (
       threadId,
       targetInstanceId,
@@ -14872,7 +14920,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               latestRunBackgroundWake: state.latestRunBackgroundWake,
               latestRunQuiet: state.latestRunQuiet,
               pendingRuntimeRequest: state.pendingRuntimeRequest,
-              pendingBackgroundTasks: state.pendingBackgroundTasks,
+              pendingBackgroundTasks: withStuckSubagent(
+                state.pendingBackgroundTasks,
+                state.thread.workActivity !== undefined &&
+                  matchesActivityRun(state, state.thread.workActivity)
+                  ? state.thread.workActivity.stuckSubagent
+                  : undefined,
+              ),
               runningSubagentCount: state.runningSubagentCount,
             })),
           ),
@@ -15519,6 +15573,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getInheritedBackgroundTurnItems: readOnReader(getInheritedBackgroundTurnItems),
       getRuntimeRecoveryProjection: readOnReader(getRuntimeRecoveryProjection),
       getRunningTurnContext: readOnReader(getRunningTurnContext),
+      getRunOwnActivity: readOnReader(getRunOwnActivity),
       getThreadProviderContext: readOnReader(getThreadProviderContext),
       getRuntimeResponseContext: readOnReader(getRuntimeResponseContext),
       getCheckpointContext: readOnReader(getCheckpointContext),

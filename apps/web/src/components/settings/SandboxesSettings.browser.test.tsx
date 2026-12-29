@@ -110,7 +110,7 @@ describe("SandboxesSettings", () => {
     await expect.element(screen.getByText("/workspaces/pool/slots/1")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Details", exact: true }));
     await expect.element(screen.getByText("/workspaces/pool/slots/1")).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: /Workspace pools managed by/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Workspace pools on/ }));
     await expect.element(screen.getByText("Sandbox connection profile")).toBeVisible();
     server.inventory = {
       ...server.inventory!,

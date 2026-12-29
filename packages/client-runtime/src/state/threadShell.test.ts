@@ -27,6 +27,7 @@ import { applyShellStreamEvent } from "./shellReducer.ts";
 import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
+import { withShellUserWaits } from "./threadExecution.ts";
 import { resolveThreadListRowStatus, resolveThreadListStatus } from "./threadStatus.ts";
 import {
   childThreadInputsTitle,
@@ -666,6 +667,24 @@ describe("v2 thread shell lists", () => {
     expect(isThreadWorking(login)).toBe(false);
     // No question to answer, so the list says it needs you rather than asking for input.
     expect(resolveThreadListStatus(login)).toBe("action");
+    // The server marks a stuck subagent this way during a live run, which must not read as Working.
+    const running = {
+      ...v2ThreadShell,
+      status: "running" as const,
+      activeRunId: RunId.make("live-run"),
+      latestRunId: RunId.make("live-run"),
+    };
+    expect(resolveThreadListStatus(presentThreadShell(environmentId, running))).toBe("working");
+    const stuck = presentThreadShell(environmentId, {
+      ...running,
+      pendingBackgroundTasks: [
+        { taskId: "stuck-subagent:node", kind: "subagent", needsUserAction: true },
+      ],
+    });
+    expect(resolveThreadListStatus(stuck)).toBe("action");
+    expect(withShellUserWaits(stuck, []).map((task) => task.taskId)).toEqual([
+      "stuck-subagent:node",
+    ]);
 
     // A snoozed wait stays snoozed after an unrelated run ends; only a fresh mark wakes it,
     // even behind an older open question.

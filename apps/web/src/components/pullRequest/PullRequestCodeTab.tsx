@@ -504,6 +504,7 @@ function PullRequestCodeTab({
   onFixFinding,
   onAddToChat,
   onAddToAgentSelection,
+  agentIsDefault = false,
   onRefresh,
   refreshToken = 0,
   backgroundRefreshToken = 0,
@@ -524,6 +525,8 @@ function PullRequestCodeTab({
   /** Absent where there is no composer beside the panel to add a conversation to. */
   onAddToChat?: (subject: PullRequestChatSubject) => void;
   onAddToAgentSelection?: (input: PullRequestAgentSelectionInput) => void;
+  /** Submits line comments to the agent rather than the review, for a panel beside a thread. */
+  agentIsDefault?: boolean;
   onRefresh: () => void;
   refreshToken?: number;
   backgroundRefreshToken?: number;
@@ -1506,8 +1509,27 @@ function PullRequestCodeTab({
   // Derived below the last hook: a value used on both sides of one would keep the compiler from
   // caching this renderer, and a new one redraws every file's conversations.
   const reviewKey = pullRequestReviewKey(reference);
+  const submitsToAgent =
+    onAddToAgentSelection !== undefined && (agentIsDefault || !canCommentOnLines);
   const renderAnnotation = (...[annotation]: CodeViewAnnotationArgs<ReviewAnnotationGroup>) => {
     const { draft } = annotation.metadata;
+    const addToAgent = (request: string) => {
+      if (!draft || !onAddToAgentSelection) return;
+      finishSelection(draft, request, (comment) => onAddToAgentSelection({ comment, request }));
+    };
+    const addToReview = (body: string) => {
+      if (!draft) return;
+      addComment(reviewKey, {
+        id: nextPendingReviewCommentId(),
+        path: draft.path,
+        ...(draft.oldPath === null ? {} : { oldPath: draft.oldPath }),
+        ...(draft.startPosition === undefined ? {} : { startPosition: draft.startPosition }),
+        position: draft.position,
+        body,
+      });
+      setDraft(null);
+      setSelectedLines(null);
+    };
     return (
       // Folded resolved conversations alone add no row, so the code reads straight through.
       <div className="relative font-sans text-foreground has-[>:not([data-resolved-threads])]:py-1">
@@ -1551,44 +1573,19 @@ function PullRequestCodeTab({
             kind="draft"
             rangeLabel={`${draft.path}:${getReviewPositionAnchor(draft.position).line}`}
             completionScope={canCommentOnLines ? completionScope : null}
-            submitLabel={canCommentOnLines ? gt`Add to review` : gt`Add to agent`}
+            submitLabel={submitsToAgent ? gt`Add to agent` : gt`Add to review`}
             {...(canCommentOnLines && onAddToAgentSelection
               ? {
-                  secondaryAction: {
-                    label: gt`Add to agent`,
-                    onAction: (text: string) =>
-                      finishSelection(draft, text, (comment) =>
-                        onAddToAgentSelection({ comment, request: text }),
-                      ),
-                  },
+                  secondaryAction: submitsToAgent
+                    ? { label: gt`Add to review`, onAction: addToReview }
+                    : { label: gt`Add to agent`, onAction: addToAgent },
                 }
               : {})}
             onCancel={() => {
               setDraft(null);
               setSelectedLines(null);
             }}
-            onComment={(body) => {
-              if (!canCommentOnLines) {
-                if (onAddToAgentSelection) {
-                  finishSelection(draft, body, (comment) =>
-                    onAddToAgentSelection({ comment, request: body }),
-                  );
-                }
-                return;
-              }
-              addComment(reviewKey, {
-                id: nextPendingReviewCommentId(),
-                path: draft.path,
-                ...(draft.oldPath === null ? {} : { oldPath: draft.oldPath }),
-                ...(draft.startPosition === undefined
-                  ? {}
-                  : { startPosition: draft.startPosition }),
-                position: draft.position,
-                body,
-              });
-              setDraft(null);
-              setSelectedLines(null);
-            }}
+            onComment={submitsToAgent ? addToAgent : addToReview}
           />
         ) : null}
       </div>

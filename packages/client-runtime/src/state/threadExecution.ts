@@ -33,6 +33,7 @@ import {
   backgroundWorkHoldsCompletion,
   derivePendingBackgroundWork,
   isPullRequestWatchTask,
+  isStuckSubagentTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
   DEFAULT_VARIANT_CHOICE_ID,
@@ -947,6 +948,15 @@ export function shellPendingBackgroundTasks(
   return shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued"
     ? shell.pendingBackgroundTasks
     : null;
+}
+
+/** The detail's background work, plus what only the shell knows needs the user during a live run. */
+export function withShellUserWaits(
+  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks"> | null,
+  tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+): ReadonlyArray<OrchestrationV2PendingBackgroundTask> {
+  const stuck = (shell?.pendingBackgroundTasks ?? []).filter(isStuckSubagentTask);
+  return stuck.length === 0 ? tasks : [...stuck, ...tasks];
 }
 
 /**
