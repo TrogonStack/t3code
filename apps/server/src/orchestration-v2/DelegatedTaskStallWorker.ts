@@ -1,5 +1,6 @@
 import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  isProviderNativeSubagentThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
@@ -20,16 +21,25 @@ import * as DelegatedTaskProcessEvidence from "./DelegatedTaskProcessEvidence.ts
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
-/** Wakes per child run; later ones back off to 2x then 4x the threshold after the previous. */
+/** Wakes per child run, or per start of a provider-native child; later ones back off to 2x then 4x the threshold after the previous. */
 const MAX_STALL_WAKES = 3;
 // The row records activity on a transition, and progress at most this often while active.
 const ACTIVITY_REFRESH_MS = 60_000;
 
-const wakeKey = (task: OrchestrationV2Subagent, childRunId: string, episode: number) =>
-  `${task.id}:${childRunId}:${episode}`;
-const stallWakeMessageId = (task: OrchestrationV2Subagent, childRunId: string, n: number) =>
-  MessageId.make(`message:delegated-task-stall:${wakeKey(task, childRunId, n)}`);
+const wakeKey = (task: OrchestrationV2Subagent, scope: string, episode: number) =>
+  `${task.id}:${scope}:${episode}`;
+const stallWakeMessageId = (task: OrchestrationV2Subagent, scope: string, n: number) =>
+  MessageId.make(`message:delegated-task-stall:${wakeKey(task, scope, n)}`);
 const stallWakePrefix = (taskId: string) => `message:delegated-task-stall:${taskId}:`;
+
+// A provider-native child has no run of its own, so each start is its own set of wakes.
+const wakeScope = (
+  task: OrchestrationV2Subagent,
+  evaluation: DelegatedTaskActivity.DelegatedTaskEvaluation,
+) =>
+  task.origin === "app_owned"
+    ? evaluation.childRunId
+    : `native-${task.startedAt === null ? 0 : DateTime.toEpochMillis(task.startedAt)}`;
 
 const minutes = (ms: number) => Math.max(1, Math.round(ms / 60_000));
 
@@ -75,7 +85,9 @@ function stallWakeText(
       break;
   }
   lines.push(
-    "Nothing was cancelled or interrupted, and the task may still finish on its own. Inspect it with task_status or t3_thread_read, message the child with t3_thread_send, cancel it with task_cancel only if inspection shows it is stuck, or ask the user how to proceed. Elapsed time alone is not a reason to cancel.",
+    task.origin === "provider_native"
+      ? "Nothing was cancelled or interrupted, and the subagent may still finish on its own. It is your provider's own subagent, so task_status, task_cancel and t3_thread_send do not work on it. Read it with t3_thread_read. If it is stuck, stop it with your own subagent tools if they allow it, continue its work yourself, or tell the user it is stuck. Elapsed time alone is not a reason to stop it."
+      : "Nothing was cancelled or interrupted, and the task may still finish on its own. Inspect it with task_status or t3_thread_read, message the child with t3_thread_send, cancel it with task_cancel only if inspection shows it is stuck, or ask the user how to proceed. Elapsed time alone is not a reason to cancel.",
   );
   return lines.join("\n");
 }
@@ -138,7 +150,6 @@ export const makeSweep = Effect.gen(function* () {
           return due.invalidate;
         return Effect.void;
       }
-      if (event.payload.origin !== "app_owned") return due.invalidate;
       const task = event.payload;
       // A settled task cannot be nudged, so a wake still queued for it is stale.
       const settled = ["completed", "failed", "cancelled", "interrupted"].includes(task.status);
@@ -240,9 +251,6 @@ export const makeSweep = Effect.gen(function* () {
       });
     }
 
-    // Provider-native agents are controlled by their provider, never by a T3 wake.
-    if (task.origin !== "app_owned") return { acted, dueAtMs: nextBoundary };
-
     if (task.activity?.state === "quiet" && evaluation.state !== "quiet") {
       acted = true;
       yield* cancelQueuedWakes(task.threadId, task.id);
@@ -252,15 +260,21 @@ export const makeSweep = Effect.gen(function* () {
     if (threshold === null) return { acted, dueAtMs: Infinity };
     // The next possible change is the quiet boundary; quiet tasks wait for their next wake.
     let dueAtMs = nextBoundary;
-    if (evaluation.state !== "quiet" || !evaluation.open || evaluation.childRunId === null) {
+    const scope = wakeScope(task, evaluation);
+    if (evaluation.state !== "quiet" || !evaluation.open || scope === null) {
       return { acted, dueAtMs };
     }
     const parent = yield* projections.findThread(task.threadId);
-    if (parent === null || parent.archivedAt !== null || parent.deletedAt !== null) {
+    if (
+      parent === null ||
+      parent.archivedAt !== null ||
+      parent.deletedAt !== null ||
+      isProviderNativeSubagentThread(parent)
+    ) {
       return { acted, dueAtMs: Infinity };
     }
     const ids = Array.from({ length: MAX_STALL_WAKES }, (_, index) =>
-      stallWakeMessageId(task, evaluation.childRunId!, index + 1),
+      stallWakeMessageId(task, scope, index + 1),
     );
     const existing = yield* projections.getMessagesById(task.threadId, ids);
     const delivered = ids.filter((id) => existing.has(id)).length;
@@ -277,11 +291,12 @@ export const makeSweep = Effect.gen(function* () {
     if (dueAtMs > nowMs) return { acted, dueAtMs };
 
     const label = reportLabel(task.title?.trim() || task.prompt);
+    // This wake replaces any earlier one still queued. Cancelling first means a failure here is
+    // retried by the next sweep, since this episode is not sent yet.
+    if (episode > 1) yield* cancelQueuedWakes(task.threadId, task.id);
     yield* orchestrator.dispatch({
       type: "message.dispatch",
-      commandId: CommandId.make(
-        `server:delegated-task-stall:${wakeKey(task, evaluation.childRunId, episode)}`,
-      ),
+      commandId: CommandId.make(`server:delegated-task-stall:${wakeKey(task, scope, episode)}`),
       threadId: task.threadId,
       messageId: ids[episode - 1]!,
       text: stallWakeText(task, evaluation, nowMs),

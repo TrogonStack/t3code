@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  NodeId,
   RuntimeRequestId,
   ScheduledTaskId,
   TurnItemId,
@@ -131,6 +132,57 @@ describe("Spec: Steering & Completion Races", () => {
       Story.runningTurn(caller, "coordinate"),
       Story.when(launchNotice("completed")),
       Story.runs(caller, ["running", "queued"]),
+    );
+  });
+
+  describe("a quiet-subagent alert where steering interrupts tools", () => {
+    const parent = Thread.ref("quiet-alert-parent");
+    const alert = Thread.queue(parent, "subagent is quiet", {
+      createdBy: "agent",
+      creationSource: "server",
+      notification: {
+        source: { kind: "delegated_task", taskIds: [NodeId.make("node:quiet")] },
+        outcome: "updated",
+        summary: "Subagent has gone quiet",
+      },
+    });
+    const interrupting = Story.make({
+      name: "quiet-alert",
+      providers: {
+        codex: {
+          driver: "codex",
+          capabilities: { turns: { activeSteeringInterruptsTools: true } },
+        },
+      },
+    });
+
+    it.effect("reaches a turn that has only been waiting", () =>
+      interrupting(
+        Story.runningTurn(parent, "coordinate"),
+        Story.advance("20 minutes"),
+        Story.when(alert),
+        Story.call(Provider.steerTurn, { threadId: parent, text: "subagent is quiet" }),
+        Story.succeed(Provider.steerTurn),
+        Story.runs(parent, ["running"]),
+      ),
+    );
+
+    it.effect("queues behind a turn that was just active", () =>
+      interrupting(
+        Story.runningTurn(parent, "coordinate"),
+        Story.when(alert),
+        Story.runs(parent, ["running", "queued"]),
+      ),
+    );
+
+    it.effect("queues behind the parent's own running command", () =>
+      interrupting(
+        Story.runningTurn(parent, "coordinate"),
+        Story.emit(Provider.commandItem(parent, { id: "item:own", command: "cargo test" })),
+        Story.advance("20 minutes"),
+        Story.when(alert),
+        Story.runs(parent, ["running", "queued"]),
+      ),
     );
   });
 
