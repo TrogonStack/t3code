@@ -242,6 +242,7 @@
     "./sourceUpdate": "./src/sourceUpdate.ts"
   },
   "dependencies": {
+    "@lezer/markdown": "1.8.3",
     "@nats-io/nats-core": "3.5.0",
     "@noble/ciphers": "2.4.0",
     "@noble/curves": "catalog:",

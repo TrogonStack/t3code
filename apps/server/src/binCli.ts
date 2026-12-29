@@ -448,8 +448,8 @@ export function runCli() {
 
   HostProcess.Platform.pipe(
     Effect.map((platform) => {
-      const lookup = keepOutboundFetchOnHttp1(platform);
-      trustSystemCertificates(undefined, lookup);
+      keepOutboundFetchOnHttp1(platform);
+      trustSystemCertificates();
     }),
     Effect.andThen(maybeOfferInstall),
     // The offer handles its own errors; even an unexpected defect must not stop the command.

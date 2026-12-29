@@ -413,7 +413,7 @@ function PartySection(props: {
         key="method"
         label={m(msg("Sign in with"))}
         value={natsSignInMethodLabel(draft.method, m)}
-        chevron="down"
+        chevron="menu"
         disabled={disabled}
         menu={
           <MenuOverlay
@@ -450,7 +450,7 @@ function PartySection(props: {
           key="source"
           label={m(msg({ context: "where a secret value comes from" })`Source`)}
           value={source?.label ?? valueLabel}
-          chevron="down"
+          chevron="menu"
           disabled={disabled}
           menu={
             <MenuOverlay
