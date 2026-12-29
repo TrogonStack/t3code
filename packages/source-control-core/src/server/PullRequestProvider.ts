@@ -86,6 +86,8 @@ export interface ProviderChangeRequestWatchFingerprint {
   readonly includesCheckState?: boolean;
   /** True carries complete remark state; false requires activity reads; absent is unspecified. */
   readonly includesRemarkState?: boolean;
+  /** A retry outside the page of check IDs can leave the status unchanged. */
+  readonly checksTruncated?: boolean;
   /** True when `status` changes with every check and mergeability change, so pending work needs no detail read. */
   readonly coversDetail?: boolean;
 }
