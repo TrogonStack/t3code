@@ -16,6 +16,7 @@ import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as DelegatedTaskActivity from "./DelegatedTaskActivity.ts";
 import * as DelegatedTaskProcessEvidence from "./DelegatedTaskProcessEvidence.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -40,6 +41,10 @@ const wakeScope = (
   task.origin === "app_owned"
     ? evaluation.childRunId
     : `native-${task.startedAt === null ? 0 : DateTime.toEpochMillis(task.startedAt)}`;
+
+type StuckSubagent = NonNullable<
+  NonNullable<OrchestrationV2ThreadShell["workActivity"]>["stuckSubagent"]
+>;
 
 const minutes = (ms: number) => Math.max(1, Math.round(ms / 60_000));
 
@@ -108,11 +113,21 @@ const sameActivity = (
       previous.evidence.detectedAt === next.evidence.detectedAt)) &&
   previous.reason === next.reason;
 
+interface SweepState {
+  readonly observed: Array<{
+    readonly thread: OrchestrationV2ThreadShell;
+    readonly evaluation: DelegatedTaskActivity.DelegatedTaskEvaluation;
+  }>;
+  /** The longest-ignored stuck child of each parent. */
+  readonly stuck: Map<ThreadId, StuckSubagent>;
+}
+
 export const makeSweep = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const settings = yield* ServerSettings.ServerSettingsService;
   const activity = yield* DelegatedTaskActivity.DelegatedTaskActivity;
+  const outputs = yield* CommandOutputHub.CommandOutputHub;
   const due = DueHint.make();
 
   const cancelQueuedWakes = Effect.fnUntraced(function* (parentThreadId: ThreadId, taskId: string) {
@@ -173,12 +188,15 @@ export const makeSweep = Effect.gen(function* () {
     thread: OrchestrationV2ThreadShell,
     evaluation: DelegatedTaskActivity.DelegatedTaskEvaluation,
     nowMs: number,
+    stuckSubagent: StuckSubagent | undefined,
   ) {
     const previous = thread.workActivity;
     if (
       thread.activityRunStatus == null ||
       (previous !== undefined &&
         sameActivity(previous, evaluation) &&
+        previous.stuckSubagent?.subagentId === stuckSubagent?.subagentId &&
+        previous.stuckSubagent?.since === stuckSubagent?.since &&
         evaluation.lastProgressAtMs - Date.parse(previous.lastProgressAt) < ACTIVITY_REFRESH_MS)
     )
       return;
@@ -198,14 +216,34 @@ export const makeSweep = Effect.gen(function* () {
         progressSource: evaluation.progressSource,
         since: DateTime.formatIso(DateTime.makeUnsafe(evaluation.sinceMs)),
         lastProgressAt: DateTime.formatIso(DateTime.makeUnsafe(evaluation.lastProgressAtMs)),
+        ...(stuckSubagent === undefined ? {} : { stuckSubagent }),
       },
     });
+  });
+
+  /** When a parent that was told of a quiet child and does no work of its own needs the user. */
+  const ignoredSinceMs = Effect.fnUntraced(function* (
+    parentThreadId: ThreadId,
+    toldAtMs: number,
+    threshold: number,
+  ) {
+    const { run } = yield* projections.getRunningTurnContext(parentThreadId);
+    // An idle parent starts a turn for the wake, so it is never the one that is blocked.
+    if (run === undefined) return Infinity;
+    const own = yield* projections.getRunOwnActivity(parentThreadId, run.id);
+    const output = yield* outputs.latestOutput(parentThreadId, 0);
+    const lastWorkMs = Math.max(
+      DateTime.toEpochMillis(own.lastWorkAt ?? run.startedAt ?? run.requestedAt),
+      output?.atMs ?? 0,
+    );
+    return Math.max(toldAtMs, lastWorkMs) + threshold;
   });
 
   const sweepThread = Effect.fnUntraced(function* (
     threadId: ThreadId,
     shell: OrchestrationV2ThreadShell | undefined,
     nowMs: number,
+    sweep: SweepState,
     task?: OrchestrationV2Subagent,
   ) {
     // A delegate may still have background work after its foreground run ends.
@@ -213,11 +251,7 @@ export const makeSweep = Effect.gen(function* () {
     if (thread === null) return { acted: false, dueAtMs: Infinity };
     const evaluation = yield* activity.evaluate(thread, task);
     if (evaluation === undefined) return { acted: false, dueAtMs: Infinity };
-    yield* recordThread(thread, evaluation, nowMs).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("recording thread activity failed", { threadId, cause }),
-      ),
-    );
+    sweep.observed.push({ thread, evaluation });
     const nextBoundary =
       evaluation.thresholdMs === null ||
       evaluation.state === "quiet" ||
@@ -278,6 +312,23 @@ export const makeSweep = Effect.gen(function* () {
     );
     const existing = yield* projections.getMessagesById(task.threadId, ids);
     const delivered = ids.filter((id) => existing.has(id)).length;
+    const told = existing.get(ids[0]!);
+    if (told !== undefined) {
+      const sinceMs = yield* ignoredSinceMs(
+        task.threadId,
+        DateTime.toEpochMillis(told.createdAt),
+        threshold,
+      );
+      const earlier = sweep.stuck.get(task.threadId);
+      if (sinceMs <= nowMs && (earlier === undefined || sinceMs < Date.parse(earlier.since))) {
+        sweep.stuck.set(task.threadId, {
+          subagentId: task.id,
+          childThreadId: threadId,
+          title: task.title?.trim() || reportLabel(task.prompt) || task.id,
+          since: DateTime.formatIso(DateTime.makeUnsafe(sinceMs)),
+        });
+      }
+    }
     if (delivered >= MAX_STALL_WAKES) return { acted, dueAtMs: Infinity };
     const episode = delivered + 1;
     const previous = delivered === 0 ? undefined : existing.get(ids[delivered - 1]!);
@@ -343,10 +394,11 @@ export const makeSweep = Effect.gen(function* () {
         if (thread.activityRunStatus != null) live.set(thread.id, thread);
       }
     }
+    const state: SweepState = { observed: [], stuck: new Map() };
     let acted = snapshot === undefined || open === undefined;
     let dueAtMs = open?.length === 0 && live.size === 0 ? Infinity : nowMs + ACTIVITY_REFRESH_MS;
     const inspect = Effect.fnUntraced(function* (id: ThreadId, task?: OrchestrationV2Subagent) {
-      const result = yield* sweepThread(id, live.get(id), nowMs, task).pipe(
+      const result = yield* sweepThread(id, live.get(id), nowMs, state, task).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("checking thread activity failed", { threadId: id, cause }).pipe(
             Effect.as({ acted: true, dueAtMs: Infinity }),
@@ -362,6 +414,14 @@ export const makeSweep = Effect.gen(function* () {
       live.delete(task.childThreadId);
     }
     for (const id of live.keys()) yield* inspect(id);
+    // A parent's record waits until every child was read, because a stuck child marks its parent.
+    for (const { thread, evaluation } of state.observed) {
+      yield* recordThread(thread, evaluation, nowMs, state.stuck.get(thread.id)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("recording thread activity failed", { threadId: thread.id, cause }),
+        ),
+      );
+    }
     // A sweep that acted, or failed to, re-checks on the next tick.
     if (acted) return;
     yield* due.record(readVersion, dueAtMs, nowMs);

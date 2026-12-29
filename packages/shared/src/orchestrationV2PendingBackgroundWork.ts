@@ -105,6 +105,33 @@ export function backgroundWorkNeedsUserAction(
   return tasks.some((task) => task.needsUserAction === true);
 }
 
+const STUCK_SUBAGENT_TASK_ID = "stuck-subagent:";
+
+export const isStuckSubagentTask = (task: Pick<PendingBackgroundWorkTask, "taskId">) =>
+  task.taskId.startsWith(STUCK_SUBAGENT_TASK_ID);
+
+/**
+ * A stuck subagent shown as work that needs the user, which every client already lists and alerts
+ * for. It names no provider instance, so nothing treats it as a subagent that may still call tools.
+ */
+export function withStuckSubagent(
+  tasks: ReadonlyArray<PendingBackgroundWorkTask> | undefined,
+  stuck: NonNullable<OrchestrationV2ThreadShell["workActivity"]>["stuckSubagent"],
+): ReadonlyArray<PendingBackgroundWorkTask> | undefined {
+  if (stuck === undefined) return tasks;
+  return [
+    ...(tasks ?? []),
+    {
+      kind: "subagent",
+      taskId: `${STUCK_SUBAGENT_TASK_ID}${stuck.subagentId}`,
+      childThreadId: stuck.childThreadId,
+      description: stuck.title,
+      needsUserAction: true,
+      needsUserActionAt: stuck.since,
+    },
+  ];
+}
+
 // Commands and monitors are as often a dev server or its watchdog as a wait, so they hold
 // only when the agent marks them awaited.
 function backgroundWorkKindHoldsCompletion(kind: PendingBackgroundWorkTask["kind"]): boolean {

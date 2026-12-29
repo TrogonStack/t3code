@@ -42,6 +42,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
+import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -1649,6 +1650,40 @@ it.effect("thread observations stay with their live run and never advance its cl
     );
     assert.deepEqual(projection.runs, [parentRun]);
     assert.lengthOf(projection.messages, 1);
+
+    // A stuck subagent asks for the user on every client, and through push, only while marked.
+    yield* orchestrator.dispatch({
+      ...record,
+      commandId: CommandId.make("mark-stuck-subagent"),
+      workActivity: {
+        ...workActivity,
+        stuckSubagent: {
+          subagentId: NodeId.make("node:stuck"),
+          childThreadId: ThreadId.make("thread:stuck"),
+          title: "Port tests",
+          since: at,
+        },
+      },
+    });
+    const awareness = Effect.map(
+      store.getAgentAwarenessSnapshot(threadId),
+      ({ threads }) =>
+        projectThreadAwarenessV2({
+          environmentId: EnvironmentId.make("env"),
+          project: { title: "Project" },
+          thread: threads.find((thread) => thread.id === threadId)!,
+        })?.phase,
+    );
+    const marked = (yield* store.getThreadShell(threadId))!;
+    assert.deepInclude(marked.pendingBackgroundTasks?.at(-1), {
+      kind: "subagent",
+      childThreadId: ThreadId.make("thread:stuck"),
+      needsUserAction: true,
+    });
+    assert.equal(yield* awareness, "waiting_for_input");
+    yield* orchestrator.dispatch({ ...record, commandId: CommandId.make("clear-stuck-subagent") });
+    assert.deepEqual(yield* store.getThreadShell(threadId), current);
+    assert.equal(yield* awareness, "starting");
 
     const now = yield* DateTime.now;
     const sink = yield* EventSink.EventSinkV2;

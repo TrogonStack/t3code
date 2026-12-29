@@ -146,6 +146,7 @@ import {
   presentProviderStarting,
   pendingProviderStartup,
   shellPendingBackgroundTasks,
+  withShellUserWaits,
   limitRecoveryOwnsSnooze,
   threadLimitNoticeResetAt,
 } from "@t3tools/client-runtime/state/thread-execution";
@@ -1854,7 +1855,8 @@ export default function ChatView(props: ChatViewProps) {
     shellBackgroundTasks === null ? routeThreadDetailRef : null,
     selectPendingBackgroundTasks,
   );
-  const pendingBackgroundTasks = shellBackgroundTasks ?? projectedBackgroundTasks;
+  const pendingBackgroundTasks =
+    shellBackgroundTasks ?? withShellUserWaits(serverThreadShell, projectedBackgroundTasks);
   // The background work line shows each task's own item, so it follows the items while it shows.
   const backgroundWorkTurnItems =
     useQuietThreadProjection(pendingBackgroundTasks.length > 0 ? routeThreadDetailRef : null)

@@ -267,14 +267,24 @@ it.effect("a run's own activity leaves out the subagents it waits on", () =>
       Effect.map((own) => ({
         at: own.lastItemAt === undefined ? undefined : DateTime.formatIso(own.lastItemAt),
         toolOpen: own.toolOpen,
+        workedAt: own.lastWorkAt === undefined ? undefined : DateTime.formatIso(own.lastWorkAt),
       })),
     );
     yield* item("own:done", "command_execution", "completed", 1);
     yield* item("own:text", "reasoning", "running", 2);
     yield* item("child", "subagent", "running", 5);
-    assert.deepEqual(yield* read, { at: "2030-01-01T00:02:00.000Z", toolOpen: false });
+    yield* item("own:alert", "notification", "completed", 4);
+    assert.deepEqual(yield* read, {
+      at: "2030-01-01T00:04:00.000Z",
+      toolOpen: false,
+      workedAt: "2030-01-01T00:02:00.000Z",
+    });
     yield* item("own:tool", "command_execution", "running", 3);
-    assert.deepEqual(yield* read, { at: "2030-01-01T00:03:00.000Z", toolOpen: true });
+    assert.deepEqual(yield* read, {
+      at: "2030-01-01T00:04:00.000Z",
+      toolOpen: true,
+      workedAt: "2030-01-01T00:03:00.000Z",
+    });
   }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
 );
 
