@@ -1,5 +1,6 @@
-// oxlint-disable effecttsgo/global-fetch, effecttsgo/global-timers, effecttsgo/global-date -- This browser and WebView transport runs without an Effect runtime.
+// oxlint-disable effecttsgo/global-timers, effecttsgo/global-date -- This browser and WebView transport runs without an Effect runtime.
 
+import { pageTransport, type StreamTransport } from "../streamTransport.ts";
 import {
   createDuoControl,
   type DuoCommand,
@@ -10,7 +11,7 @@ import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { createCanvasFrameSink, type DeviceFrameSink } from "./frame.ts";
 import { type DeviceHubAccess, withDeviceHubQuery } from "./hubAccess.ts";
-import type { DevicePlatform } from "@t3tools/contracts";
+import type { DevicePlatform } from "@t3tools/contracts/device";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -127,6 +128,7 @@ export interface DeviceStreamTarget {
   readonly videoOnly?: boolean;
   /** The host speaks only serve-sim's AVCC stream and input socket, on both platforms (Simlock). */
   readonly serveSimOnly?: boolean;
+  readonly transport?: StreamTransport;
 }
 
 export type DeviceHardwareButton = "home" | "back" | "recents" | "power" | "appSwitcher";
@@ -417,7 +419,7 @@ export function createDeviceStreamClient(
   events: DeviceStreamEvents,
   resolve: M = mSource,
 ): DeviceStreamClient {
-  const { access, platform, deviceId } = target;
+  const { access, platform, deviceId, transport = pageTransport } = target;
   const sink = "present" in output ? output : createCanvasFrameSink(output);
   // Android normally streams over serve-emu's socket; a serve-sim-only host serves it like iOS.
   const serveSimOnly = target.serveSimOnly === true;
@@ -740,7 +742,7 @@ export function createDeviceStreamClient(
     let retryDetail: string | undefined;
     let leaseEnd: string | undefined;
     try {
-      const response = await fetch(httpUrl(videoPath), {
+      const response = await transport.fetch(httpUrl(videoPath), {
         signal: videoController.signal,
         credentials: access.credentials ? "include" : "same-origin",
       });
@@ -879,7 +881,7 @@ export function createDeviceStreamClient(
     primeController = controller;
     const timeout = setTimeout(() => controller.abort(), 2_000);
     try {
-      const response = await fetch(httpUrl(`/helper/${device}/stream.mjpeg`), {
+      const response = await transport.fetch(httpUrl(`/helper/${device}/stream.mjpeg`), {
         signal: controller.signal,
         credentials: access.credentials ? "include" : "same-origin",
       });
@@ -898,7 +900,7 @@ export function createDeviceStreamClient(
     const probe = new AbortController();
     const timeout = setTimeout(() => probe.abort(), TRANSPORT_PROBE_TIMEOUT_MS);
     try {
-      const response = await fetch(httpUrl(`/api?device=${device}`), {
+      const response = await transport.fetch(httpUrl(`/api?device=${device}`), {
         signal: probe.signal,
         credentials: access.credentials ? "include" : "same-origin",
       });
@@ -935,13 +937,15 @@ export function createDeviceStreamClient(
     current.video.srcObject = null;
     current.video.remove();
     // Releases the capture session; best effort because the page may be unloading.
-    void fetch(webRtcUrl("close"), {
-      method: "POST",
-      keepalive: true,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ sessionId: current.sessionId }),
-      credentials: access.credentials ? "include" : "same-origin",
-    }).catch(() => {});
+    void transport
+      .fetch(webRtcUrl("close"), {
+        method: "POST",
+        keepalive: true,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sessionId: current.sessionId }),
+        credentials: access.credentials ? "include" : "same-origin",
+      })
+      .catch(() => {});
   };
 
   const readWebRtc = async (settings: WebRtcSettings) => {
@@ -1057,7 +1061,7 @@ export function createDeviceStreamClient(
         iceGatheringDeadlineMs = Math.min(iceGatheringDeadlineMs * 2, ICE_GATHERING_MAX_TIMEOUT_MS);
         return retry(resolve(msg("Device stream found no network candidates yet. Retrying…")));
       }
-      const response = await fetch(webRtcUrl("offer"), {
+      const response = await transport.fetch(webRtcUrl("offer"), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -1190,7 +1194,7 @@ export function createDeviceStreamClient(
     const session = generation;
     if (!serveSimOnly) await primeIosHelper(session);
     if (stopped || generation !== session) return;
-    const ws = new WebSocket(wsUrl(`/helper/ws?device=${device}`));
+    const ws = transport.openSocket(wsUrl(`/helper/ws?device=${device}`));
     let opened = false;
     ws.binaryType = "arraybuffer";
     socket = ws;
@@ -1285,7 +1289,7 @@ export function createDeviceStreamClient(
   /** `inputOnly` keeps a socket for input beside a WebRTC feed, so its reconnects leave video alone. */
   const connectAndroid = (inputOnly = false) => {
     if (stopped) return;
-    const ws = new WebSocket(
+    const ws = transport.openSocket(
       wsUrl(`/ws?device=${device}&${inputOnly ? "video=0" : "frame-meta=1"}`),
     );
     let opened = false;

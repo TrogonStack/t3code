@@ -1,19 +1,11 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderGoal,
   OrchestrationV2ProviderSession,
-  ProviderDriverKind,
-  ThreadId,
   OrchestrationV2Subagent,
-} from "@t3tools/contracts";
-import { toServerClock } from "@t3tools/client-runtime/clock";
-import {
-  delegatedTaskEvidence,
-  delegatedTaskRecencyText,
-  findDelegatedTaskRow,
-  pickDelegatedTaskEvidence,
-} from "@t3tools/client-runtime/state/delegated-task-evidence";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { EnvironmentThreadShell, ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
   sideThreadOpenIntentOf,
@@ -42,7 +34,7 @@ import {
 } from "lucide-react";
 import { Fragment } from "react";
 import type { MessageResolver } from "~/i18n/messages";
-import { tickLiveDuration, tickTextContent } from "~/lib/tickTextContent";
+import { tickLiveDuration } from "~/lib/tickTextContent";
 import { isMacPlatform } from "~/lib/utils";
 import { BackgroundWorkDetailsPanel, BackgroundWorkDetailsTrigger } from "./BackgroundWorkDetails";
 import { UserExclamationIcon } from "../UserExclamationIcon";
@@ -51,6 +43,14 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import type { ThreadNowItem } from "./ThreadNow";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { toServerClock } from "@t3tools/client-runtime/clock";
+import {
+  delegatedTaskEvidence,
+  delegatedTaskRecencyText,
+  findDelegatedTaskRow,
+  pickDelegatedTaskEvidence,
+} from "@t3tools/client-runtime/state/delegated-task-evidence";
+import { tickTextContent } from "~/lib/tickTextContent";
 
 export function extensionStatusBannerItem(
   statuses: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]>,
@@ -198,6 +198,7 @@ export function goalNowItem(
 export function runStopNowItem(input: {
   readonly resolve: MessageResolver;
   readonly locale: string | undefined;
+  readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly stop: RunStopPresentation;
   readonly canForceStop: boolean;
@@ -224,7 +225,7 @@ export function runStopNowItem(input: {
     actions: (
       <>
         <span
-          ref={tickLiveDuration(requestedAtMs, input.resolve, input.locale)}
+          ref={tickLiveDuration(input.environmentId, requestedAtMs, input.resolve, input.locale)}
           className="tabular-nums"
         />
         {unresponsive && input.canForceStop ? (
@@ -382,7 +383,7 @@ function backgroundWorkNowItem(
       <>
         {startedAtMs === null ? null : (
           <span
-            ref={tickLiveDuration(startedAtMs, resolve, input.locale)}
+            ref={tickLiveDuration(input.environmentId, startedAtMs, resolve, input.locale)}
             className="tabular-nums"
           />
         )}

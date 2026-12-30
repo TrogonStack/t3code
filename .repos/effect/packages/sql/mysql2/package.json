@@ -1,6 +1,6 @@
 {
   "name": "@effect/sql-mysql2",
-  "version": "4.2.0",
+  "version": "4.2.2",
   "type": "module",
   "license": "MIT",
   "description": "A MySQL toolkit for Effect",
@@ -68,6 +68,6 @@
     "effect": "workspace:^"
   },
   "dependencies": {
-    "mysql2": "^3.25.0"
+    "mysql2": "^3.24.6"
   }
 }

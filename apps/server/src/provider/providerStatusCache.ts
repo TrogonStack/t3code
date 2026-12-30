@@ -1,8 +1,8 @@
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  type ProviderInstanceId,
   type ServerProvider,
   ServerProvider as ServerProviderSchema,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -32,6 +32,7 @@ const BUILT_IN_DRIVER_ORDER: ReadonlyArray<string> = [
   "claudeAgent",
   "cursor",
   "opencode",
+  "githubCopilot",
   "antigravity",
   "fx",
   "kiro",
@@ -79,7 +80,15 @@ export const hydrateCachedProvider = (input: {
   }
 
   const { message: _fallbackMessage, ...fallbackWithoutMessage } = input.fallbackProvider;
-  const models = mergeProviderModels(input.fallbackProvider.models, input.cachedProvider.models);
+  const { unservedModels } = input.cachedProvider;
+  const unservedSlugs = new Set(unservedModels);
+  const models = mergeProviderModels(
+    input.fallbackProvider.models.filter(
+      (model) => model.isCustom || !unservedSlugs.has(model.slug),
+    ),
+    // A restricted startup catalog must not inherit old profile IDs or aliases from disk.
+    input.fallbackProvider.unservedModels?.length ? [] : input.cachedProvider.models,
+  );
   const hydratedProvider: ServerProvider = {
     ...fallbackWithoutMessage,
     models: input.fallbackProvider.auth.subscriptionSharing
@@ -97,6 +106,7 @@ export const hydrateCachedProvider = (input: {
     // Not from a probe of this run. An older build can have saved it without an endpoint marker,
     // so analytics does not trust its model names. The first probe replaces it.
     modelsIncomplete: true,
+    ...(unservedModels ? { unservedModels } : {}),
   };
 
   return input.cachedProvider.message

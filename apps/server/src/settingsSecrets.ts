@@ -1,20 +1,24 @@
+import { EasDeviceHostConfig, SimlockDeviceHostConfig } from "@t3tools/contracts/device";
+import type {
+  ProviderInstanceConfig,
+  ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
 import {
   AntigravitySettings,
   ClaudeSettings,
   CloudSpeechCredentials,
   CodexSettings,
-  EasDeviceHostConfig,
-  type ProviderInstanceConfig,
-  type ProviderInstanceId,
-  type ServerSettings,
-  type SettingsSecretValue,
-  SimlockDeviceHostConfig,
   TextGeneratorConfig,
   UsageLimitSourceConfig,
-  type UsageLimitSourceId,
-  isSecretReference,
   secretSettingsFields,
-} from "@t3tools/contracts";
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
+import {
+  type SettingsSecretValue,
+  isSecretReference,
+} from "@t3tools/contracts/settingsSecretValue";
+import { NatsConnectionSettings } from "@t3tools/contracts/nats";
+import type { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
 import * as Predicate from "effect/Predicate";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { cursorClient } from "@t3tools/provider-cursor/client";
@@ -51,6 +55,7 @@ const providerSecretFields = new Map([
 ]);
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
+const natsSecretFields = secretSettingsFields(NatsConnectionSettings);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
 const SECRET_PROVIDER_CREDENTIAL_FIELDS = new Map<string, ReadonlyArray<string>>([
   ["openbao", ["token"]],
@@ -278,8 +283,20 @@ function mapSecretFieldGroups(
       ) as SimlockDeviceHostConfig,
   );
 
+  const natsConnection = (party: "host" | "device") =>
+    mapFields(
+      settings.nats[party],
+      natsSecretFields,
+      (field) => `nats-${party}-${encode(field)}`,
+    ) as NatsConnectionSettings;
+
   return {
     ...settings,
+    nats: {
+      ...settings.nats,
+      host: natsConnection("host"),
+      device: natsConnection("device"),
+    },
     cloudSpeechCredentials: mapFields(
       settings.cloudSpeechCredentials,
       voiceSecretFields,
@@ -369,6 +386,20 @@ export function withoutRedirectedSecrets(
   const simlockHosts = new Map(current.simlockDeviceHosts.map((host) => [host.id, host]));
   return {
     ...next,
+    nats: {
+      ...next.nats,
+      host: rebound(next.nats.host, current.nats.host, "secret", "url"),
+      // Without a URL of its own, the device's secret goes to the host's broker.
+      device: {
+        ...rebound(
+          { ...next.nats.device, url: next.nats.device.url || next.nats.host.url },
+          { ...current.nats.device, url: current.nats.device.url || current.nats.host.url },
+          "secret",
+          "url",
+        ),
+        url: next.nats.device.url,
+      },
+    },
     providerInstances: Object.fromEntries(
       Object.entries(next.providerInstances).map(([instanceId, instance]) => {
         const fields = providerSecretDestinations.get(instance.driver);

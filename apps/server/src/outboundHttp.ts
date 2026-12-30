@@ -12,7 +12,7 @@ import type * as Undici from "undici";
 const requireUndici = NodeModule.createRequire(import.meta.url);
 export const loadUndici = () => requireUndici("undici") as typeof Undici;
 
-/** Node 26 bundles h2-capable undici 8; Node 22/24 and Electron stay on HTTP/1.1 with 6/7. */
+/** Node 26 bundles h2-capable undici 8; Electron stays on HTTP/1.1 with 7. */
 export const builtinFetchUsesHttp2 = (bundledUndiciVersion: string | undefined) =>
   Number.parseInt(bundledUndiciVersion ?? "", 10) >= 8;
 
@@ -119,7 +119,7 @@ export function makeBoundedLookup(
  */
 export function makeHttp1Dispatcher(
   undici: typeof Undici,
-  options: Pick<Undici.EnvHttpProxyAgent.Options, "connect" | "proxyTls" | "requestTls"> = {},
+  options: Pick<Undici.EnvHttpProxyAgent.Options, "connect" | "proxyTls"> = {},
   // Node's agent comes from its internal undici copy, so `instanceof` against the npm class is false.
   proxy: Undici.EnvHttpProxyAgent.Options | undefined = undici.getGlobalDispatcher().constructor
     .name === "EnvHttpProxyAgent"
@@ -196,14 +196,11 @@ export function ignoreMacosTypeOfServiceEinval(
 
 type CaStore = {
   getCACertificates: typeof NodeTls.getCACertificates;
-  setDefaultCACertificates?: typeof NodeTls.setDefaultCACertificates | undefined;
+  setDefaultCACertificates: typeof NodeTls.setDefaultCACertificates;
 };
 
 /** Add the OS roots that a corporate proxy or private server may rely on. */
-export function trustSystemCertificates(
-  tls: CaStore = NodeTls,
-  lookup?: NodeNet.LookupFunction,
-): void {
+export function trustSystemCertificates(tls: CaStore = NodeTls): void {
   const current = tls.getCACertificates("default");
   // With --use-openssl-ca only NODE_EXTRA_CA_CERTS is enumerable. Replacing it drops OpenSSL roots.
   if (current.length <= tls.getCACertificates("extra").length) return;
@@ -218,22 +215,7 @@ export function trustSystemCertificates(
         !known.has(cert) && new NodeCrypto.X509Certificate(cert).validToDate.getTime() > now,
     );
   if (added.length === 0) return;
-  const ca = [...current, ...added];
-  if (tls.setDefaultCACertificates) {
-    tls.setDefaultCACertificates(ca);
-    return;
-  }
-  // Node 22.16-22.18 and 23 need fetch to carry the CAs on direct, proxy and tunneled connections.
-  const undici = loadUndici();
-  // Keep the bounded lookup keepOutboundFetchOnHttp1 installed; this dispatcher replaces it.
-  const trust = lookup === undefined ? { ca } : { ca, lookup };
-  undici.setGlobalDispatcher(
-    makeHttp1Dispatcher(undici, {
-      connect: trust,
-      proxyTls: trust,
-      requestTls: { ca },
-    }),
-  );
+  tls.setDefaultCACertificates([...current, ...added]);
 }
 
 /**

@@ -1,12 +1,15 @@
+import { platformCanLoad } from "@t3tools/shared/transport";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { errorDisplayMessage, translatableError } from "@t3tools/client-runtime/errors";
 import { createDeviceEnvironmentAtoms } from "@t3tools/client-runtime/state/device";
 import { resolveDeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { msg } from "gt-i18n";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";
 import { useMessages } from "../i18n/messages.ts";
@@ -58,9 +61,17 @@ const deviceHubAccessAtom = Atom.family((environmentId: EnvironmentId) =>
         const prepared = Option.getOrNull(
           get(environmentSession.preparedConnectionValueAtom(environmentId)),
         );
-        return prepared === null
-          ? Effect.never
-          : resolveDeviceHubAccess({ prepared, hubBasePath: "/api/device-hub" });
+        if (prepared === null) return Effect.never;
+        // The stream plays in a web view, which loads addresses by itself.
+        const reachable = platformCanLoad(prepared.httpBaseUrl)
+          ? Effect.void
+          : Effect.fail(
+              translatableError(msg("The device stream is not available over a NATS connection.")),
+            );
+        return Effect.andThen(
+          reachable,
+          resolveDeviceHubAccess({ prepared, hubBasePath: "/api/device-hub" }),
+        );
       })
       .pipe(Atom.withLabel(`nitro-device-hub-access:${environmentId}`)),
   ),

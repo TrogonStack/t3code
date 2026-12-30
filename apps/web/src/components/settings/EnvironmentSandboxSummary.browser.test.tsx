@@ -1,18 +1,19 @@
 import { RegistryContext } from "@effect/atom-react";
 import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   BrokerSandboxError,
   BrokerSandboxResourceId,
-  EnvironmentId,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  ServerConfig,
   type BrokerSandboxList,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/brokerSandbox";
+import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
+import { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { useSyncExternalStore } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, userEvent } from "vite-plus/test/browser";
@@ -224,7 +225,7 @@ describe("Environment sandbox metadata", () => {
         { router: "/settings/connections" },
       );
       await expect.element(screen.getByText("E2B controller", { exact: true })).toBeVisible();
-      const link = screen.getByRole("link", { name: "1 E2B sandbox", exact: true });
+      const link = screen.getByRole("link", { name: "1 sandbox", exact: true });
       await expect.element(link).toBeVisible();
       await expect
         .element(screen.getByText("1 running at last check", { exact: true }))
@@ -249,7 +250,7 @@ describe("Environment sandbox metadata", () => {
     };
     await using screen = await render(<SavedManagerRow />);
     await expect
-      .element(screen.getByRole("link", { name: "3 E2B sandboxes", exact: true }))
+      .element(screen.getByRole("link", { name: "3 sandboxes", exact: true }))
       .toBeVisible();
     await expect
       .element(screen.getByText("0 running at last check", { exact: true }))
@@ -290,7 +291,7 @@ describe("Environment sandbox metadata", () => {
       registry.refresh(sandboxEnvironment.resources({ environmentId: id, input: {} })),
     );
     await expect
-      .element(screen.getByRole("link", { name: "E2B status unavailable", exact: true }))
+      .element(screen.getByRole("link", { name: "Sandbox status unavailable", exact: true }))
       .toBeVisible();
     await expect
       .element(screen.getByText("1 running at last check", { exact: true }))
@@ -309,11 +310,11 @@ describe("Environment sandbox metadata", () => {
     await using screen = await render(<SavedManagerRow />);
     await expect.element(screen.getByText("E2B controller", { exact: true })).toBeVisible();
     await expect
-      .element(screen.getByRole("link", { name: "0 E2B sandboxes", exact: true }))
+      .element(screen.getByRole("link", { name: "0 sandboxes", exact: true }))
       .not.toBeInTheDocument();
     release();
     await expect
-      .element(screen.getByRole("link", { name: "1 E2B sandbox", exact: true }))
+      .element(screen.getByRole("link", { name: "1 sandbox", exact: true }))
       .toBeVisible();
   });
 
@@ -341,7 +342,7 @@ describe("Environment sandbox metadata", () => {
       await using screen = await render(<SavedManagerRow entry={entry} />);
       await expect.element(screen.getByText("E2B controller", { exact: true })).toBeVisible();
       await expect
-        .element(screen.getByRole("link", { name: "1 E2B sandbox", exact: true }))
+        .element(screen.getByRole("link", { name: "1 sandbox", exact: true }))
         .not.toBeInTheDocument();
       expect(server.reads).toBe(0);
     },
@@ -369,7 +370,7 @@ describe("Environment sandbox metadata", () => {
     };
     await using screen = await render(<SavedManagerRow />);
     await expect
-      .element(screen.getByRole("link", { name: "1 E2B sandbox", exact: true }))
+      .element(screen.getByRole("link", { name: "1 sandbox", exact: true }))
       .toBeVisible();
     expect(screen.getByText("1 running at last check", { exact: true }).query()).not.toBeNull();
     await act(() => {

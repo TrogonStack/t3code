@@ -1,11 +1,12 @@
-// oxlint-disable effecttsgo/global-timers, effecttsgo/global-fetch -- This browser and WebView transport runs without an Effect runtime.
+// oxlint-disable effecttsgo/global-timers -- This browser and WebView transport runs without an Effect runtime.
+import { pageTransport, type StreamTransport } from "../streamTransport.ts";
 import { type DeviceHubAccess, withDeviceHubQuery } from "../device/hubAccess.ts";
 import {
   PREVIEW_STREAM_HOST_SETUP_CLOSE_CODE,
   PREVIEW_STREAM_UNAVAILABLE_CLOSE_CODE,
   type PreviewStreamHostSetup,
   type PreviewViewportSetting,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -65,6 +66,8 @@ export type PreviewStreamInput =
   | { readonly type: "releaseControl" }
   | {
       readonly type: "dialog";
+      /** The dialog the person saw; another may have opened since. */
+      readonly dialogId?: string | undefined;
       readonly accept: boolean;
       readonly promptText?: string;
       readonly authChallengeId?: string | undefined;
@@ -142,10 +145,11 @@ const previewStreamUploadUrl = (
 export async function uploadPreviewStreamFiles(
   chooser: PreviewStreamFileChooser,
   files: ReadonlyArray<Blob & { readonly name?: string }>,
+  transport: StreamTransport = pageTransport,
 ): Promise<void> {
   const body = new FormData();
   for (const file of files) body.append("file", file, file.name ?? "file");
-  const response = await fetch(chooser.uploadUrl, {
+  const response = await transport.fetch(chooser.uploadUrl, {
     method: "POST",
     body,
     credentials: chooser.credentials ? "include" : "omit",
@@ -211,6 +215,25 @@ export const previewStreamModifiers = (event: {
   (event.metaKey ? 4 : 0) |
   (event.shiftKey ? 8 : 0);
 
+/**
+ * Whether a key held with Ctrl or Cmd would edit the hidden input that forwards keys to the page.
+ * That edit puts the input's sentinel in its undo history, and undo then types it into the page.
+ */
+export const previewStreamShortcutEditsInput = (event: {
+  readonly key: string;
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+}): boolean =>
+  (event.ctrlKey || event.metaKey) &&
+  (event.key === "Backspace" ||
+    event.key === "Delete" ||
+    (event.key.toLowerCase() === "z" &&
+      event.ctrlKey !== event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey));
+
 export interface PreviewStreamTarget {
   readonly access: DeviceHubAccess;
   readonly threadId: string;
@@ -222,6 +245,7 @@ export interface PreviewStreamTarget {
   readonly interactive?: boolean;
   /** Starts with frame streaming paused while keeping viewer presence attached. */
   readonly paused?: boolean;
+  readonly transport?: StreamTransport;
 }
 
 export interface PreviewStreamEvents {
@@ -263,6 +287,7 @@ export function createPreviewStreamClient(
   target: PreviewStreamTarget,
   events: PreviewStreamEvents,
 ): PreviewStreamClient {
+  const { transport = pageTransport } = target;
   let paused = target.paused === true;
   let maxWidth = Math.max(1, Math.round(target.maxWidth));
   let maxHeight = Math.max(1, Math.round(target.maxHeight));
@@ -305,7 +330,7 @@ export function createPreviewStreamClient(
     if (stopped) return;
     const connectedPaused = paused;
     frameCapSupported = false;
-    const ws = new WebSocket(streamUrl());
+    const ws = transport.openSocket(streamUrl());
     ws.binaryType = "arraybuffer";
     socket = ws;
     let opened = false;

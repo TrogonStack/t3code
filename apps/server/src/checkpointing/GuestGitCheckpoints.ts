@@ -1,4 +1,4 @@
-import { VcsProcessExitError, VcsProcessOutputReadError } from "@t3tools/contracts";
+import { VcsProcessExitError, VcsProcessOutputReadError } from "@t3tools/contracts/vcs";
 import * as Effect from "effect/Effect";
 
 import { makeGitCheckpointQueries } from "../vcs/GitCheckpointQueries.ts";
@@ -254,6 +254,8 @@ export function makeGuestGitCheckpoints(workspace: GuestWorkspace, cwd: string) 
       resolveCommit("GuestGitCheckpoints.hasCheckpointRef", input.checkpointRef).pipe(
         Effect.map((commit) => commit !== null),
       ),
+    // Guest captures have no size limit, so no turn start is ever refused for a mark to record.
+    markCheckpointScope: () => Effect.void,
     // Not implemented for guests: false makes each capture stage the checkout in full.
     copyCheckpointRefIfUnchanged: () => Effect.succeed(false),
     copyCheckpointRef: Effect.fn("GuestGitCheckpoints.copyCheckpointRef")(function* (input) {

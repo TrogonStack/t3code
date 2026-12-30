@@ -1,21 +1,26 @@
+import { t3Fetch } from "@t3tools/shared/transport";
+import { type AuthEnvironmentScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { PortSchema } from "@t3tools/contracts/baseSchemas";
 import {
-  type AuthEnvironmentScope,
-  AuthStandardClientScopes,
   ExecutionEnvironmentDescriptor,
   ORCHESTRATION_PROTOCOL_VERSION,
-  PortSchema,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environment";
+import * as SecretResolverService from "@t3tools/secret-provider-core/server/SecretResolver";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
-import { buildPairingAppLink } from "@t3tools/shared/remote";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
+import { closeNatsConnections, registerNatsRoute } from "@t3tools/shared/natsClient";
+import { natsPairingCode, natsRouteBaseUrl, type NatsRoute } from "@t3tools/shared/natsRoute";
+import { buildPairingAppLink, setPairingTokenOnUrl } from "@t3tools/shared/remote";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import {
   buildTailscaleHttpsBaseUrl,
   DEFAULT_TAILSCALE_SERVE_PORT,
   ensureTailscaleServe,
   readTailscaleServeRootHolder,
+  readTailscaleServePortIsShareable,
   readTailscaleStatus,
 } from "@t3tools/tailscale";
 import * as Config from "effect/Config";
@@ -27,11 +32,22 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import { Command, Flag, GlobalFlag } from "effect/cli";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as CliError from "effect/cli/CliError";
+import * as Command from "effect/cli/Command";
+import * as Flag from "effect/cli/Flag";
+import * as GlobalFlag from "effect/cli/GlobalFlag";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
+import * as NatsConfig from "../nats/NatsConfig.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SecretResolver from "../secrets/SecretResolver.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { resolveBaseDir } from "../os-jank.ts";
@@ -47,7 +63,7 @@ import {
   resolveHeadlessConnectionString,
 } from "../startupAccess.ts";
 import { authScopesFlag } from "./authScopes.ts";
-import { baseDirFlag, DurationFromString } from "./config.ts";
+import { baseDirFlag, TtlFromString } from "./config.ts";
 import { hostShellWord, resolveHostCliCommand, resolveHostCliHint } from "./invocation.ts";
 
 const WELL_KNOWN_ENVIRONMENT_PATH = "/.well-known/t3/environment";
@@ -80,6 +96,10 @@ export class NoRunningServerError extends Schema.TaggedError<NoRunningServerErro
       `Start one with \`${this.serveCommand}\`, or connect this machine with T3 Connect: \`${this.connectCommand}\`.`,
     ].join("\n");
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class IncompatibleServerProtocolError extends Schema.TaggedError<IncompatibleServerProtocolError>()(
@@ -96,6 +116,10 @@ export class IncompatibleServerProtocolError extends Schema.TaggedError<Incompat
       `Pair with the matching CLI instead: \`${this.pairCommand}\`.`,
     ].join("\n");
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class TailscaleUnavailableError extends Schema.TaggedError<TailscaleUnavailableError>()(
@@ -107,12 +131,29 @@ export class TailscaleUnavailableError extends Schema.TaggedError<TailscaleUnava
   }
 }
 
+export class TailscaleStoppedError extends Schema.TaggedError<TailscaleStoppedError>()(
+  "TailscaleStoppedError",
+  {},
+) {
+  override get message(): string {
+    return "Tailscale is stopped. Run `tailscale up`, then run this command again.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
+
 export class MagicDnsNameMissingError extends Schema.TaggedError<MagicDnsNameMissingError>()(
   "MagicDnsNameMissingError",
   {},
 ) {
   override get message(): string {
     return "This machine has no MagicDNS name. Run `tailscale up` and enable MagicDNS.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -123,6 +164,10 @@ export class TailscaleServeNotEnabledError extends Schema.TaggedError<TailscaleS
   override get message(): string {
     return "Tailscale Serve is not enabled on your tailnet. Enable HTTPS certificates at https://login.tailscale.com/admin/dns, then run this command again.";
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class ServesOtherEnvironmentError extends Schema.TaggedError<ServesOtherEnvironmentError>()(
@@ -131,6 +176,10 @@ export class ServesOtherEnvironmentError extends Schema.TaggedError<ServesOtherE
 ) {
   override get message(): string {
     return `Tailscale Serve on HTTPS port ${String(this.servePort)} already fronts a different T3 Code server. Pass --tailscale-serve-port to publish this one on another port.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -150,6 +199,10 @@ export class TailscaleOperatorRequiredError extends Schema.TaggedError<Tailscale
   override get message(): string {
     return "Tailscale refused the Serve config because this user is not its operator. Run `sudo tailscale set --operator=$USER` once, then run this command again.";
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 export class TailscaleServeTargetRefusedError extends Schema.TaggedError<TailscaleServeTargetRefusedError>()(
@@ -158,6 +211,10 @@ export class TailscaleServeTargetRefusedError extends Schema.TaggedError<Tailsca
 ) {
   override get message(): string {
     return `This Tailscale install can only proxy to localhost, and the server listens on ${this.localHost}. Restart it with \`--host 127.0.0.1\` or \`--host 0.0.0.0\`, then run this command again.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -168,7 +225,44 @@ export class ServePortOccupiedError extends Schema.TaggedError<ServePortOccupied
   override get message(): string {
     return `HTTPS port ${String(this.servePort)} on the tailnet already serves something that is not a T3 Code server. Pass --tailscale-serve-port to publish this one on another port.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
+
+export class NatsRouteUnreachableError extends Schema.TaggedError<NatsRouteUnreachableError>()(
+  "NatsRouteUnreachableError",
+  { server: Schema.String },
+) {
+  override get message(): string {
+    return `The running T3 Code server did not answer through ${this.server}. Check that NATS is on in Settings or that the server runs with T3CODE_NATS_URL, and check that the device's NATS user may use this environment's subjects.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
+
+export class ConflictingPairRoutesError extends Schema.TaggedError<ConflictingPairRoutesError>()(
+  "ConflictingPairRoutesError",
+  {},
+) {
+  override get message(): string {
+    return "Use either --nats or --tailscale, not both.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
+
+/** The hosted app opens this one: a NATS route has no web page of its own to open. */
+const buildHostedPairingUrl = (host: string, credential: string): string => {
+  const url = new URL("/pair", DEFAULT_HOSTED_APP_URL);
+  url.searchParams.set("host", host);
+  return setPairingTokenOnUrl(url, credential).toString();
+};
 
 const resolveDirectPairingBaseUrl = (
   state: PersistedServerRuntimeState,
@@ -186,6 +280,10 @@ export class DevServerNotProxiableError extends Schema.TaggedError<DevServerNotP
 ) {
   override get message(): string {
     return `Tailscale Serve can only proxy plain-HTTP local targets, and this dev server runs at ${this.devUrl}. Pair without --tailscale instead.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -235,7 +333,11 @@ const formatPairOutput = (input: {
 type EnvironmentProbeResult =
   | { readonly _tag: "descriptor"; readonly descriptor: ExecutionEnvironmentDescriptor }
   | { readonly _tag: "unreachable" }
+  | { readonly _tag: "path-not-mounted" }
   | { readonly _tag: "not-a-t3-server" };
+
+// Tailscale Serve's reply for a path without a handler. It is Go's stock one, so other servers send it too.
+const GO_NOT_FOUND_BODY = "404 page not found\n";
 
 const probeEnvironmentDescriptor: (
   baseUrl: string,
@@ -252,6 +354,15 @@ const probeEnvironmentDescriptor: (
     // Gateway errors identify stale proxy mappings that pairing may repair.
     if (response.status === 502 || response.status === 503 || response.status === 504) {
       return { _tag: "unreachable" } as const;
+    }
+    if (response.status === 404) {
+      const body = yield* response.text.pipe(
+        Effect.timeout(PAIR_PROBE_TIMEOUT),
+        Effect.orElseSucceed(() => ""),
+      );
+      return {
+        _tag: body === GO_NOT_FOUND_BODY ? "path-not-mounted" : "not-a-t3-server",
+      } as const;
     }
     const descriptor = yield* HttpClientResponse.filterStatusOk(response).pipe(
       Effect.flatMap(HttpClientResponse.schemaBodyJson(ExecutionEnvironmentDescriptor)),
@@ -400,6 +511,9 @@ const resolveTailscalePairingBase = Effect.fn("pair.resolveTailscalePairingBase"
     const status = yield* readTailscaleStatus.pipe(
       Effect.mapError((cause) => new TailscaleUnavailableError({ cause })),
     );
+    if (status.stopped) {
+      return yield* new TailscaleStoppedError();
+    }
     if (status.magicDnsName === null) {
       return yield* new MagicDnsNameMissingError();
     }
@@ -413,7 +527,7 @@ const resolveTailscalePairingBase = Effect.fn("pair.resolveTailscalePairingBase"
       servePort: input.servePort,
     });
 
-    // Only unreachable ports or this environment's mappings are safe to reconfigure.
+    // Only unreachable ports, free Serve roots or this environment's mappings are safe to reconfigure.
     const existing = yield* probeEnvironmentDescriptor(baseUrl);
     if (existing._tag === "descriptor") {
       if (existing.descriptor.environmentId !== input.target.descriptor.environmentId) {
@@ -426,6 +540,16 @@ const resolveTailscalePairingBase = Effect.fn("pair.resolveTailscalePairingBase"
     }
     if (existing._tag === "not-a-t3-server") {
       return yield* new ServePortOccupiedError({ servePort: input.servePort });
+    }
+    // A listener the Serve config does not show may have sent the 404, and publishing would hide it.
+    // Publishing would also end another app's Funnel on this port.
+    if (existing._tag === "path-not-mounted") {
+      const shareable = yield* readTailscaleServePortIsShareable(input.servePort).pipe(
+        Effect.mapError((cause) => new TailscaleUnavailableError({ cause })),
+      );
+      if (!shareable) {
+        return yield* new ServePortOccupiedError({ servePort: input.servePort });
+      }
     }
 
     const localTarget = resolveTailscaleLocalTarget(input.target.state);
@@ -502,8 +626,51 @@ const mintPairingLink = Effect.fn("pair.mintPairingLink")(function* (input: {
   );
 });
 
+const resolveNatsPairing = Effect.fn("pair.resolveNatsPairing")(function* (input: {
+  readonly target: DiscoveredPairTarget;
+  readonly url: Option.Option<string>;
+  readonly credsFile: Option.Option<string>;
+  readonly subjectPrefix: Option.Option<string>;
+  readonly config: ServerConfig.ServerConfig["Service"];
+}) {
+  const route = yield* Effect.gen(function* () {
+    const host = NatsConfig.hostIdentity(
+      input.target.descriptor.environmentId,
+      yield* NatsConfig.hostKeyPair,
+    );
+    if (yield* NatsConfig.hasClientSetup(input)) {
+      return yield* NatsConfig.resolveClientRoute({ host, ...input });
+    }
+    const { nats } = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
+    return yield* NatsConfig.savedDevice(yield* SecretResolverService.SecretResolver, nats, host);
+  }).pipe(
+    Effect.provide(
+      SecretResolver.layer.pipe(
+        Layer.provideMerge(ServerSettings.layer),
+        Layer.provideMerge(ServerSecretStore.layer),
+        Layer.provide(Layer.mergeAll(SqlitePersistence.layerCliConfig, ManagedPolicy.layer)),
+        Layer.provide(ServerConfig.layer(input.config)),
+        Layer.provide(Layer.succeed(References.MinimumLogLevel, input.config.logLevel)),
+      ),
+    ),
+  );
+  const baseUrl = natsRouteBaseUrl(route);
+  const probed = yield* probeEnvironmentDescriptor(registerNatsRoute(route)).pipe(
+    Effect.provide(FetchHttpClient.layer),
+    Effect.provideService(FetchHttpClient.Fetch, t3Fetch),
+    Effect.ensuring(Effect.promise(() => closeNatsConnections())),
+  );
+  if (
+    probed._tag !== "descriptor" ||
+    probed.descriptor.environmentId !== input.target.descriptor.environmentId
+  ) {
+    return yield* new NatsRouteUnreachableError({ server: route.server });
+  }
+  return { route, baseUrl };
+});
+
 const ttlFlag = Flag.String("ttl").pipe(
-  Flag.withSchema(DurationFromString),
+  Flag.withSchema(TtlFromString),
   Flag.withDescription(
     "Token TTL, for example `5m`, `1h`, or `15 minutes`. Defaults to 5 minutes.",
   ),
@@ -528,6 +695,34 @@ const tailscaleServePortFlag = Flag.Int("tailscale-serve-port").pipe(
   Flag.withDefault(DEFAULT_TAILSCALE_SERVE_PORT),
 );
 
+const natsFlag = Flag.Boolean("nats").pipe(
+  Flag.withDescription(
+    "Pair through the NATS broker this server is connected to. Uses the saved NATS settings unless a NATS flag or T3CODE_NATS_CLIENT_* variable is set.",
+  ),
+  Flag.withDefault(false),
+);
+
+const natsUrlFlag = Flag.String("nats-url").pipe(
+  Flag.withDescription(
+    "The broker's WebSocket URL for the paired device. Defaults to T3CODE_NATS_CLIENT_URL.",
+  ),
+  Flag.optional,
+);
+
+const natsCredsFlag = Flag.String("nats-creds").pipe(
+  Flag.withDescription(
+    "A NATS .creds file for the paired device. The pairing link carries its contents.",
+  ),
+  Flag.optional,
+);
+
+const natsSubjectPrefixFlag = Flag.String("nats-subject-prefix").pipe(
+  Flag.withDescription(
+    "What this server's NATS subjects start with, for example `acme.prod`. Defaults to T3CODE_NATS_SUBJECT_PREFIX.",
+  ),
+  Flag.optional,
+);
+
 export const pairCommand = Command.make("pair", {
   baseDir: baseDirFlag,
   scopes: authScopesFlag(AuthStandardClientScopes),
@@ -535,6 +730,10 @@ export const pairCommand = Command.make("pair", {
   label: labelFlag,
   tailscale: tailscaleFlag,
   tailscaleServePort: tailscaleServePortFlag,
+  nats: natsFlag,
+  natsUrl: natsUrlFlag,
+  natsCreds: natsCredsFlag,
+  natsSubjectPrefix: natsSubjectPrefixFlag,
 }).pipe(
   Command.withDescription(
     "Mint a pairing token for a running T3 Code server and print it as a QR code.",
@@ -563,9 +762,27 @@ export const pairCommand = Command.make("pair", {
         });
       }
 
+      const config = yield* makePairServerConfig({ target, logLevel });
       const notes: Array<string> = [];
       let pairingBaseUrl: string;
-      if (flags.tailscale) {
+      let natsRoute: NatsRoute | undefined;
+      if (flags.nats) {
+        if (flags.tailscale) return yield* new ConflictingPairRoutesError();
+        const resolved = yield* resolveNatsPairing({
+          target,
+          url: flags.natsUrl,
+          credsFile: flags.natsCreds,
+          subjectPrefix: flags.natsSubjectPrefix,
+          config,
+        });
+        natsRoute = resolved.route;
+        pairingBaseUrl = resolved.baseUrl;
+        if (natsRoute.auth.type !== "none") {
+          notes.push(
+            "This link also holds the NATS credentials it was made with, and they keep working after the pairing token expires. Share it like a password.",
+          );
+        }
+      } else if (flags.tailscale) {
         // Serve stays on after this command exits, so refuse before turning it on.
         const policy = yield* ManagedPolicy.ManagedPolicy.pipe(Effect.provide(ManagedPolicy.layer));
         if (!ManagedLimits.allowsRemoteClients(policy)) {
@@ -602,21 +819,25 @@ export const pairCommand = Command.make("pair", {
         }
       }
 
-      const config = yield* makePairServerConfig({ target, logLevel });
       const issued = yield* mintPairingLink({
         config,
         scopes: flags.scopes,
         ttl: flags.ttl,
         label: flags.label,
       });
-      const pairingUrl = buildPairingUrl(pairingBaseUrl, issued.credential);
+      const credential =
+        natsRoute === undefined ? issued.credential : natsPairingCode(issued.credential, natsRoute);
+      const pairingUrl =
+        natsRoute === undefined
+          ? buildPairingUrl(pairingBaseUrl, credential)
+          : buildHostedPairingUrl(pairingBaseUrl, credential);
 
       yield* Console.log(
         formatPairOutput({
           serverLabel: target.descriptor.label,
           origin: target.state.origin,
           pairingUrl,
-          token: issued.credential,
+          token: credential,
           expiresAt: issued.expiresAt,
           notes,
         }),

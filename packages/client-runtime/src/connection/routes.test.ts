@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "@effect/vitest";
 import * as Option from "effect/Option";
 import { mSource } from "gt-i18n";
@@ -12,10 +12,12 @@ import {
 import { pullRequestRoutingConnectionKey } from "./pullRequestRoutingPermissions.ts";
 import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
 import {
+  canEditRouteAddress,
   connectionRouteId,
   connectionRouteKind,
   connectionRouteLabelText,
   credentialConnectionId,
+  findRouteToSameAddress,
   insertRoute,
   entryWithRoutes,
   mergeLearnedRoutes,
@@ -55,6 +57,39 @@ const RELAY: ConnectionRoute = {
 const LAN = direct("lan", "http://192.168.1.10:3773/");
 const TAILNET = direct("tailnet", "https://desk.tail1234.ts.net/");
 const PUBLIC = direct("public", "https://desk.example.com/");
+
+it("takes a NATS link for a saved route only when it leads to the same host", () => {
+  const nats = (token: string, host?: string, unencrypted?: true): ConnectionRoute => {
+    const route = direct("nats", "https://route.nats.invalid/");
+    return {
+      ...route,
+      profile: Option.map(
+        route.profile,
+        (profile) =>
+          new BearerConnectionProfile({
+            ...(profile as BearerConnectionProfile),
+            nats: {
+              server: "wss://broker.test",
+              environmentId: ENVIRONMENT_ID,
+              auth: { type: "token", token },
+              ...(host === undefined ? {} : { hostKey: host.padEnd(43, "0") }),
+              ...(unencrypted ? { unencrypted } : {}),
+            },
+          }),
+      ),
+    };
+  };
+  const saved = [LAN, nats("mine", "host")];
+  expect(findRouteToSameAddress(saved, nats("mine", "host"))).toBe(saved[1]);
+  expect(findRouteToSameAddress(saved, nats("changed", "host"))).toBe(saved[1]);
+  expect(findRouteToSameAddress(saved, nats("mine", "host", true))).toBe(saved[1]);
+  expect(findRouteToSameAddress(saved, nats("mine", "impostor"))).toBeUndefined();
+  expect(findRouteToSameAddress(saved, nats("mine"))).toBeUndefined();
+
+  const keyless = [LAN, nats("mine")];
+  expect(findRouteToSameAddress(keyless, nats("mine", "host"))).toBe(keyless[1]);
+  expect(findRouteToSameAddress(keyless, nats("someone else's", "host"))).toBeUndefined();
+});
 
 function learned(id: string, httpBaseUrl: string): ConnectionRoute {
   const route = direct(id, httpBaseUrl);
@@ -113,6 +148,16 @@ describe("connection routes", () => {
     expect(
       connectionRouteLabelText(direct("ts", "http://desk.tail1234.ts.net:3773/"), resolve),
     ).toBe("Tailscale");
+  });
+
+  it("lets only the typed address be edited, also when it is the first route", () => {
+    const entry = entryWithRoutes({ ...LAN, enabled: true } as ConnectionCatalogEntry, [
+      LAN,
+      learned("tailnet", "https://desk.tail1234.ts.net/"),
+    ]);
+    expect(canEditRouteAddress(entry, "lan")).toBe(true);
+    expect(canEditRouteAddress(entry, "tailnet")).toBe(false);
+    expect(canEditRouteAddress(entryWithRoutes(entry, [LAN, RELAY]), "lan")).toBe(false);
   });
 
   it("places a new route after faster kinds and ahead of T3 Connect", () => {

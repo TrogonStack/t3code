@@ -3,15 +3,15 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
-  GitCommandError,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   TrimmedNonEmptyString,
-  VcsProcessSpawnError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { VcsProcessSpawnError } from "@t3tools/contracts/vcs";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
@@ -22,7 +22,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import { HttpServer } from "effect/http";
+import * as HttpServer from "effect/http/HttpServer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
@@ -30,6 +30,7 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ProviderTurnStartServiceTestkit from "../testkit/ProviderTurnStartFixtures.ts";
@@ -64,12 +65,14 @@ import * as PreviewAgentActivity from "./preview/PreviewAgentActivity.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
+import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "./project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
@@ -197,6 +200,7 @@ const layerStartupDependencies = (options: {
   ) => Effect.Effect<ProjectService.ProjectService["Service"]>;
   readonly launchThread?: ThreadLaunch.ThreadLaunchService["Service"]["launch"];
   readonly launcherClient?: ServiceLauncherClient.ServiceLauncherClient["Service"];
+  readonly providers?: ReadonlyArray<ServerProvider>;
 }) => {
   const layerDatabase = Sqlite.layerMemory;
   const layerConfig = Layer.effect(
@@ -364,6 +368,17 @@ const layerStartupDependencies = (options: {
   return Layer.mergeAll(
     layerCoreBase,
     layerProjectService,
+    Layer.effect(
+      ProviderRegistry.ProviderRegistry,
+      Effect.map(ProviderRegistry.ProviderRegistry, (registry) => ({
+        ...registry,
+        getProviders: Effect.succeed(options.providers ?? []),
+      })),
+    ).pipe(Layer.provide(ProviderRegistry.layerEmpty)),
+    ManagedProjectFolders.layer.pipe(
+      Layer.provide(Layer.mergeAll(layerProjectService, layerWorkflow, layerGit)),
+      Layer.provide(layerCoreBase),
+    ),
     layerAuth,
     layerServerEnvironment,
     ServerLifecycleEvents.layer,
@@ -380,6 +395,7 @@ const layerStartupDependencies = (options: {
     Layer.succeed(
       DirectEndpoints.DirectEndpoints,
       DirectEndpoints.DirectEndpoints.of({
+        subscribeChanges: Effect.succeed(Stream.empty),
         resolve: () => Effect.succeed([]),
         resolveAvailable: () => Effect.succeed([]),
       }),
@@ -549,6 +565,63 @@ it.effect.each([
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect("starts the bootstrap thread on a visible model when the default is hidden", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-startup-hidden-default-" });
+    const instanceId = ProviderInstanceId.make("codex");
+    const launched: Array<ThreadLaunch.ThreadLaunchInput["modelSelection"]> = [];
+    const dependencies = layerStartupDependencies({
+      cwd,
+      config: { autoBootstrapProjectFromCwd: true },
+      settings: {
+        defaultModelSelection: { instanceId, model: "hidden" },
+        providerModelPreferences: { [instanceId]: { hiddenModels: ["hidden"], modelOrder: [] } },
+      },
+      providers: [
+        {
+          instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          status: "ready",
+          version: null,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00Z",
+          models: ["hidden", "shown"].map((slug) => ({
+            slug,
+            name: slug,
+            isCustom: false,
+            capabilities: null,
+          })),
+          slashCommands: [],
+          skills: [],
+        },
+      ],
+      launchThread: (input) => {
+        launched.push(input.modelSelection);
+        return Effect.fail(
+          new ThreadManagement.ThreadManagementProviderInstanceDisabledError({
+            projectId: input.projectId,
+            instanceId,
+          }),
+        );
+      },
+    });
+    yield* Effect.gen(function* () {
+      const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+      yield* startup.markHttpListening;
+      yield* startup.awaitCommandReady;
+    }).pipe(
+      Effect.provide(
+        ServerRuntimeStartup.layerWithOptions().pipe(Layer.provideMerge(dependencies)),
+      ),
+      Effect.provideService(ServerActivation, Effect.never),
+    );
+    assert.deepEqual(launched, [{ instanceId, model: "shown" }]);
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect("parks automatic pull until activation without delaying command readiness", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -638,99 +711,116 @@ it.effect("queues commands until startup signals readiness", () =>
   }),
 );
 
-it.effect("automatic pull backs off failing checkouts and paces slow ones", () =>
-  Effect.gen(function* () {
-    const attempts: string[] = [];
-    let slowFails = true;
-    let bigScan = Duration.seconds(20);
-    const git = layerGitVcsDriver({
-      statusDetailsRemote: (cwd: string) =>
-        Effect.suspend(() => {
-          attempts.push(cwd);
-          if (cwd === "/big") {
-            return TestClock.adjust(bigScan).pipe(
-              Effect.as(
-                remoteStatusDetails({
-                  isDefaultBranch: false,
-                  branch: "feature",
-                  upstreamRef: "origin/feature",
-                }),
-              ),
-            );
-          }
-          return cwd === "/slow" && slowFails
-            ? Effect.fail(
-                new GitCommandError({
-                  operation: "statusDetailsRemote",
-                  command: "git status",
-                  cwd,
-                  detail: "Git command timed out.",
-                }),
-              )
-            : Effect.succeed(remoteStatusDetails());
-        }),
-    });
-    const workflow = GitWorkflowService.layerGitOnly.pipe(
-      Layer.provide([
-        git,
-        layerStubVcsDriverRegistry,
-        FileSystem.layerNoop({ realPath: Effect.succeed }),
-      ]),
-    );
-    const projects = ["/slow", "/fast"].map((workspaceRoot) => ({
-      id: ProjectId.make(workspaceRoot),
-      workspaceRoot,
-    }));
-    const pacing: ServerRuntimeStartup.AutoPullPacing = {
-      interval: Duration.seconds(30),
-      roots: new Map(),
-    };
-    const pass = ServerRuntimeStartup.autoPullProjects(
-      projects,
-      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
-      pacing,
-    ).pipe(Effect.provide([git, workflow]));
-    const passAfter = (seconds: number) =>
-      Effect.gen(function* () {
-        attempts.length = 0;
-        yield* TestClock.adjust(Duration.seconds(seconds));
-        yield* pass;
-        return [...attempts].sort();
+it.effect(
+  "automatic pull runs in the background git lane, backs off failing and idle checkouts, and paces slow ones",
+  () =>
+    Effect.gen(function* () {
+      const attempts: string[] = [];
+      let slowFails = true;
+      let fastBehind = true;
+      let bigScan = Duration.seconds(20);
+      const git = layerGitVcsDriver({
+        statusDetailsRemote: (cwd: string) =>
+          Effect.gen(function* () {
+            assert.isTrue(yield* GitVcsDriver.BackgroundGitWork);
+            attempts.push(cwd);
+            if (cwd === "/big") {
+              yield* TestClock.adjust(bigScan);
+              return remoteStatusDetails({
+                isDefaultBranch: false,
+                branch: "feature",
+                upstreamRef: "origin/feature",
+              });
+            }
+            if (cwd === "/slow" && slowFails) {
+              return yield* new GitCommandError({
+                operation: "statusDetailsRemote",
+                command: "git status",
+                cwd,
+                detail: "Git command timed out.",
+              });
+            }
+            return remoteStatusDetails({
+              behindCount: cwd === "/fast" && fastBehind ? 1 : 0,
+            });
+          }),
+        statusDetailsLocal: () => Effect.succeed(localStatusDetails({ behindCount: 1 })),
+        pullCurrentBranch: () =>
+          Effect.succeed({ status: "pulled", refName: "main", upstreamRef: "origin/main" }),
       });
+      const workflow = GitWorkflowService.layerGitOnly.pipe(
+        Layer.provide([
+          git,
+          layerStubVcsDriverRegistry,
+          FileSystem.layerNoop({ realPath: Effect.succeed }),
+        ]),
+      );
+      const projects = ["/slow", "/fast"].map((workspaceRoot) => ({
+        id: ProjectId.make(workspaceRoot),
+        workspaceRoot,
+      }));
+      const pacing: ServerRuntimeStartup.AutoPullPacing = {
+        interval: Duration.seconds(30),
+        roots: new Map(),
+      };
+      const pass = ServerRuntimeStartup.autoPullProjects(
+        projects,
+        { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+        pacing,
+      ).pipe(Effect.provide([git, workflow]));
+      const passAfter = (seconds: number) =>
+        Effect.gen(function* () {
+          attempts.length = 0;
+          yield* TestClock.adjust(Duration.seconds(seconds));
+          yield* pass;
+          return [...attempts].sort();
+        });
 
-    yield* pass;
-    // Failures wait 30 s, 60 s, 120 s, ... before the next try; healthy roots keep every pass.
-    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
-    assert.deepStrictEqual(yield* passAfter(30), ["/fast"]);
-    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
-    assert.deepStrictEqual(yield* passAfter(60), ["/fast"]);
-    slowFails = false;
-    assert.deepStrictEqual(yield* passAfter(60), ["/fast", "/slow"]);
-    assert.strictEqual(pacing.roots.get("/slow")?.consecutiveFailures, 0);
-    assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+      yield* pass;
+      // Failures wait 30 s, 60 s, 120 s, ... before the next try; actively pulling roots keep every pass.
+      assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+      assert.deepStrictEqual(yield* passAfter(30), ["/fast"]);
+      assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+      assert.deepStrictEqual(yield* passAfter(60), ["/fast"]);
+      slowFails = false;
+      assert.deepStrictEqual(yield* passAfter(60), ["/fast", "/slow"]);
+      assert.strictEqual(pacing.roots.get("/slow")?.consecutiveFailures, 0);
+      assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
 
-    // A scan that succeeds but takes 20 s waits 4x its duration (80 s) before the next one.
-    const projectsBig = [{ id: ProjectId.make("/big"), workspaceRoot: "/big" }];
-    const bigPass = ServerRuntimeStartup.autoPullProjects(
-      projectsBig,
-      { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
-      pacing,
-    ).pipe(Effect.provide([git, workflow]));
-    const bigPassAfter = (seconds: number) =>
-      Effect.gen(function* () {
-        attempts.length = 0;
-        yield* TestClock.adjust(Duration.seconds(seconds));
-        yield* bigPass;
-        return attempts.length;
-      });
-    yield* bigPass;
-    bigScan = Duration.zero;
-    assert.strictEqual(yield* bigPassAfter(30), 0);
-    assert.strictEqual(yield* bigPassAfter(30), 0);
-    assert.strictEqual(yield* bigPassAfter(30), 1);
-    // Once the scan is fast again, it runs on every pass.
-    assert.strictEqual(yield* bigPassAfter(30), 1);
-  }),
+      // Unchanged idle roots back off exponentially (30 s -> 60 s -> 120 s, capped at 5 m) and reset on pull.
+      fastBehind = false;
+      assert.deepStrictEqual(yield* passAfter(30), ["/fast"]);
+      assert.deepStrictEqual(yield* passAfter(30), ["/fast", "/slow"]);
+      assert.deepStrictEqual(yield* passAfter(30), []);
+      assert.deepStrictEqual(yield* passAfter(30), ["/fast"]);
+      fastBehind = true;
+      assert.deepStrictEqual(yield* passAfter(120), ["/fast", "/slow"]);
+      assert.strictEqual(pacing.roots.get("/fast")?.idleStreak, 0);
+      assert.deepStrictEqual(yield* passAfter(30), ["/fast"]);
+
+      // A scan that succeeds but takes 20 s waits 4x its duration (80 s) before the next one.
+      const projectsBig = [{ id: ProjectId.make("/big"), workspaceRoot: "/big" }];
+      const bigPass = ServerRuntimeStartup.autoPullProjects(
+        projectsBig,
+        { ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true },
+        pacing,
+      ).pipe(Effect.provide([git, workflow]));
+      const bigPassAfter = (seconds: number) =>
+        Effect.gen(function* () {
+          attempts.length = 0;
+          yield* TestClock.adjust(Duration.seconds(seconds));
+          yield* bigPass;
+          return attempts.length;
+        });
+      yield* bigPass;
+      bigScan = Duration.zero;
+      assert.strictEqual(yield* bigPassAfter(30), 0);
+      assert.strictEqual(yield* bigPassAfter(30), 0);
+      assert.strictEqual(yield* bigPassAfter(30), 1);
+      // After a second unchanged scan, idle backoff spaces checks to 60 s.
+      assert.strictEqual(yield* bigPassAfter(30), 0);
+      assert.strictEqual(yield* bigPassAfter(30), 1);
+    }),
 );
 
 it.effect("automatic pull backs off a project folder that is gone or not a repository", () =>

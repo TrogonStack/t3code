@@ -1,6 +1,7 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { withDeviceHubQuery } from "@t3tools/client-runtime/state/deviceHubAccess";
 import type { DeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
-import type { DevicePlatform } from "@t3tools/contracts";
+import type { DevicePlatform } from "@t3tools/contracts/device";
 
 export interface DeviceAxElement {
   readonly id: string;
@@ -51,7 +52,7 @@ const fetchJson = async (
   url: string,
   signal?: AbortSignal,
 ): Promise<unknown> => {
-  const response = await fetch(url, {
+  const response = await t3Fetch(url, {
     cache: "no-store",
     credentials: target.access.credentials ? "include" : "same-origin",
     ...(signal ? { signal } : {}),

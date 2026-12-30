@@ -9,7 +9,8 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
-import { Argument, Command } from "effect/cli";
+import * as Argument from "effect/cli/Argument";
+import * as Command from "effect/cli/Command";
 import * as CliError from "effect/cli/CliError";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
@@ -392,6 +393,8 @@ async function buildCli({
       ),
     ),
     Command.withSubcommands(subcommands),
+    // Scripts read a command's result from stdout. runServerCommand switches this back.
+    Command.provideSync(References.LogToStderr, true),
   );
 }
 
@@ -445,8 +448,8 @@ export function runCli() {
 
   HostProcess.Platform.pipe(
     Effect.map((platform) => {
-      const lookup = keepOutboundFetchOnHttp1(platform);
-      trustSystemCertificates(undefined, lookup);
+      keepOutboundFetchOnHttp1(platform);
+      trustSystemCertificates();
     }),
     Effect.andThen(maybeOfferInstall),
     // The offer handles its own errors; even an unexpected defect must not stop the command.

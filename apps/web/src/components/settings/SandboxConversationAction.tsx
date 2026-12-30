@@ -6,12 +6,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  CommandId,
-  type BrokerSandboxResource,
-  type EnvironmentId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type BrokerSandboxResource } from "@t3tools/contracts/brokerSandbox";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { MessageSquareIcon, PlusIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
@@ -91,7 +87,7 @@ export function SandboxConversationAction({
               {gt`Conversations (${{ count: resource.conversationCount }})`}
             </Button>
           ) : null}
-          {configured && canStart ? (
+          {configured && canStart && resource.shell !== false ? (
             <Button size="xs" disabled={busy || !usable} onClick={() => void start()}>
               {busy ? <Spinner size="sm" /> : <PlusIcon className="size-3" aria-hidden />}
               <T>New conversation</T>

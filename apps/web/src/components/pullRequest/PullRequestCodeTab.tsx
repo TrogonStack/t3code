@@ -22,8 +22,10 @@ import type {
   SelectedLineRange,
 } from "@pierre/diffs";
 import type { CodeViewAnnotationArgs, CodeViewDiffItem, CodeViewHandle } from "@pierre/diffs/react";
+import { SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts/assets";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
-  EnvironmentId,
   PullRequestDetailView,
   PullRequestDiffSide,
   PullRequestDiffResult,
@@ -32,9 +34,7 @@ import type {
   PullRequestReviewPosition,
   PullRequestReviewThread,
   PullRequestThreadCommentsResult,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
-import { SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts";
+} from "@t3tools/contracts/pullRequest";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -52,7 +52,8 @@ import {
   ChevronsUpDownIcon,
 } from "lucide-react";
 import { RegistryContext, useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import {
   memo,
@@ -67,6 +68,8 @@ import {
 import { mSource, msg, T, useGT, useMessages, Var, plural, part, select } from "gt-react";
 
 import { observeIntersection } from "~/lib/observeIntersection";
+import { isElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
+import { registerCommands } from "~/shortcuts/dispatcher";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useClientSettings, updateClientSettings } from "~/hooks/useSettings";
@@ -75,6 +78,7 @@ import { areAllDiffFilesCollapsed } from "~/lib/diffCollapse";
 import {
   pullRequestFindingKey,
   type PullRequestChatSubject,
+  type PullRequestCodeReveal,
   type PullRequestFinding,
 } from "./pullRequestDetail.logic";
 import {
@@ -85,6 +89,7 @@ import { fileDiffRows } from "@t3tools/client-runtime/review-guide-tour";
 import { isTestChangedFile } from "@t3tools/shared/changedFileKind";
 import { orderDiffFilesForReview } from "@t3tools/client-runtime/diff-file-order";
 import { orderByTime } from "@t3tools/client-runtime/time-order";
+import { withheldDiffFile } from "@t3tools/client-runtime/withheld-diff-file";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import {
   buildFileDiffContentVersion,
@@ -148,7 +153,11 @@ import {
   toViewerSide,
 } from "./PullRequestReviewAnnotation";
 import { pullRequestCompletionScope } from "./PullRequestMarkdownTextarea";
-import { getFileViewedRange, isLineInFileDiff } from "./pullRequestDiff.logic";
+import {
+  getFileViewedRange,
+  isLineInFileDiff,
+  resolveFileViewedStep,
+} from "./pullRequestDiff.logic";
 import { PullRequestDiffStat, PullRequestMetaLine } from "./pullRequestPresentation";
 import { PullRequestDiffUnavailableState } from "./PullRequestDiffUnavailableState";
 import { usePullRequestFilesViewed } from "./usePullRequestFilesViewed";
@@ -164,6 +173,7 @@ import {
 } from "./pullRequestReviewStore";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
+import { ShortcutHint } from "../ShortcutHint";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { TooltipPath } from "../ui/tooltip";
 
@@ -495,6 +505,7 @@ function PullRequestCodeTab({
   onFixFinding,
   onAddToChat,
   onAddToAgentSelection,
+  agentIsDefault = false,
   onRefresh,
   refreshToken = 0,
   backgroundRefreshToken = 0,
@@ -515,13 +526,15 @@ function PullRequestCodeTab({
   /** Absent where there is no composer beside the panel to add a conversation to. */
   onAddToChat?: (subject: PullRequestChatSubject) => void;
   onAddToAgentSelection?: (input: PullRequestAgentSelectionInput) => void;
+  /** Submits line comments to the agent rather than the review, for a panel beside a thread. */
+  agentIsDefault?: boolean;
   onRefresh: () => void;
   refreshToken?: number;
   backgroundRefreshToken?: number;
   /** A clicked link to a file or line range, until onRevealSettled reports it shown. */
   revealUrl?: string | undefined;
   onRevealSettled?: ((revealUrl: string) => void) | undefined;
-  revealRequest?: { readonly path: string; readonly nonce: number } | null;
+  revealRequest?: PullRequestCodeReveal | null;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -538,6 +551,7 @@ function PullRequestCodeTab({
     wordWrap: settings.wordWrap,
   }));
   const [lastViewedFileKey, setLastViewedFileKey] = useState<string | null>(null);
+  const [shortcutViewedPaths, setShortcutViewedPaths] = useState<ReadonlyArray<string>>(NO_PATHS);
   const [visibleCommitCount, setVisibleCommitCount] = useState(COMMIT_PAGE_SIZE);
   const diffLayout = settings.diffLayout;
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
@@ -595,6 +609,7 @@ function PullRequestCodeTab({
   if (stateScopeKey !== scopeKey) {
     setStateScopeKey(scopeKey);
     setLastViewedFileKey(null);
+    setShortcutViewedPaths(NO_PATHS);
     setDraft(null);
     setSelectedLines(null);
     setFoldsState(foldsByScopeKey.get(scopeKey) ?? EMPTY_PULL_REQUEST_DIFF_FOLDS);
@@ -706,7 +721,7 @@ function PullRequestCodeTab({
   const [withheldLoads, setWithheldLoads] = useState<{
     readonly scope: string;
     readonly paths: ReadonlyArray<string>;
-    /** The fold key each loaded file was last shown under. */
+    /** The fold key each loaded file was last shown under, by its place in its path's answer. */
     readonly shownKeys: ReadonlyMap<string, string>;
   }>({ scope: "", paths: NO_PATHS, shownKeys: new Map() });
   const withheldPaths = withheldLoads.scope === scopeKey ? withheldLoads.paths : NO_PATHS;
@@ -776,7 +791,7 @@ function PullRequestCodeTab({
   // A refetch keeps showing the last patch, whose lines may not exist at the new head.
   const withheldRefetching = withheldResults.some((result) => result.waiting);
   const withheldStatuses = new Map<string, WithheldFileStatus>();
-  const withheldFiles = new Map<string, (typeof pagedFiles)[number]>();
+  const withheldFiles = new Map<string, typeof pagedFiles>();
   const cutFiles = new Set<unknown>();
   withheldPaths.forEach((path, index) => {
     const result = withheldResults[index];
@@ -800,24 +815,31 @@ function PullRequestCodeTab({
       // Cut lines can match up to the cut and differ after it; hiding them would drop changes.
       false,
     );
-    const file = parsed?.kind === "files" ? parsed.files[0] : undefined;
-    if (file !== undefined && file.hunks.length > 0) {
-      withheldFiles.set(path, file);
-      if (hasCutLines(data.patch)) cutFiles.add(file);
-    } else withheldStatuses.set(path, "empty");
+    // Shown beside an entry the answer has no text for; the entries it has text for are replaced.
+    withheldStatuses.set(path, "empty");
+    if (parsed?.kind !== "files") return;
+    withheldFiles.set(path, parsed.files);
+    if (hasCutLines(data.patch)) for (const file of parsed.files) cutFiles.add(file);
   });
   // A withheld patch opens on first load and keeps its choice when its fold key changes.
-  const rekeyed = [...withheldFiles].flatMap(([path, file]) => {
-    const key = buildFileDiffFoldKey(file);
-    return withheldLoads.shownKeys.get(path) === key ? [] : [[path, key] as const];
-  });
+  const rekeyed = [...withheldFiles].flatMap(([path, loaded]) =>
+    loaded.flatMap((file, index) => {
+      if (file.hunks.length === 0) return [];
+      const slot = `${index}:${path}`;
+      const key = buildFileDiffFoldKey(file);
+      return withheldLoads.shownKeys.get(slot) === key ? [] : [{ path, slot, key }];
+    }),
+  );
   if (withheldLoads.scope === scopeKey && rekeyed.length > 0) {
     setWithheldLoads({
       ...withheldLoads,
-      shownKeys: new Map([...withheldLoads.shownKeys, ...rekeyed]),
+      shownKeys: new Map([
+        ...withheldLoads.shownKeys,
+        ...rekeyed.map(({ slot, key }) => [slot, key] as const),
+      ]),
     });
-    for (const [path, key] of rekeyed) {
-      const shown = withheldLoads.shownKeys.get(path);
+    for (const { path, slot, key } of rekeyed) {
+      const shown = withheldLoads.shownKeys.get(slot);
       setFoldChoices(path, (current) => {
         const collapsed = shown === undefined ? (current.get(key) ?? false) : current.get(shown);
         return collapsed === undefined ? current : withFileDiffFold(current, key, collapsed);
@@ -828,9 +850,15 @@ function PullRequestCodeTab({
     withheldFiles.size === 0
       ? pagedFiles
       : // A refreshed page may carry the file's patch itself now.
-        pagedFiles.map((file) =>
-          file.hunks.length === 0 ? (withheldFiles.get(resolveFileDiffPath(file)) ?? file) : file,
-        );
+        pagedFiles.map((file) => {
+          if (file.hunks.length > 0) return file;
+          const loaded = withheldDiffFile(
+            withheldFiles.get(resolveFileDiffPath(file)) ?? [],
+            file.type,
+            (entry) => entry.type,
+          );
+          return loaded !== undefined && loaded.hunks.length > 0 ? loaded : file;
+        });
   const loadWithheldFile = useStableCallback((path: string) => {
     // The read is keyed without the head, so even a first load must not reuse an older one.
     atomRegistry.refresh(withheldFileDiff(path));
@@ -1118,8 +1146,10 @@ function PullRequestCodeTab({
     loadedSlices.length > 0 && nextCursor === null,
     canLoadNextSlice ? loadNextSlice : null,
   );
+  const codeViewRef = useRef<CodeViewHandle<ReviewAnnotationGroup, undefined> | null>(null);
   const attachCodeView = useStableCallback(
     (handle: CodeViewHandle<ReviewAnnotationGroup, undefined> | null) => {
+      codeViewRef.current = handle;
       codeViewScroll.attach(handle);
       codeViewReveal.attach(handle);
     },
@@ -1176,6 +1206,63 @@ function PullRequestCodeTab({
     if (range) setSelectedLines({ id: item.id, range });
     codeViewReveal.request(item.id, range);
   };
+
+  const markFileViewedFromShortcut = useStableCallback((event: KeyboardEvent) => {
+    const viewer = codeViewRef.current?.getInstance();
+    if (!viewer) return false;
+    event.preventDefault();
+    if (event.repeat) return;
+    const step = resolveFileViewedStep(items, (id) => viewer.getTopForItem(id), {
+      top: viewer.getScrollTop(),
+      height: viewer.getHeight(),
+    });
+    const marked = items.find((item) => item.id === step.mark);
+    if (marked) {
+      if (!marked.viewed) {
+        const path = resolveFileDiffPath(marked.fileDiff);
+        setShortcutViewedPaths((current) => [...current, path]);
+      }
+      setFileViewed(marked.id, true, false);
+    }
+    const next = items.find((item) => item.id === step.next);
+    if (next) revealFile(resolveFileDiffPath(next.fileDiff));
+  });
+  const undoFileViewedFromShortcut = useStableCallback((event: KeyboardEvent) => {
+    event.preventDefault();
+    if (event.repeat) return;
+    const viewedItem = (path: string) =>
+      items.find((item) => item.viewed && resolveFileDiffPath(item.fileDiff) === path);
+    const index = shortcutViewedPaths.findLastIndex((path) => viewedItem(path) !== undefined);
+    const path = shortcutViewedPaths[index];
+    const item = path === undefined ? undefined : viewedItem(path);
+    setShortcutViewedPaths(shortcutViewedPaths.slice(0, Math.max(index, 0)));
+    if (path === undefined || item === undefined) return;
+    setFileViewed(item.id, false, false);
+    revealFile(path);
+  });
+  const view = useOwnerWindow();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the viewed-file shortcuts with the command registry while the tab is mounted
+  useEffect(() => {
+    if (!filesViewedEnabled) return;
+    return registerCommands(
+      {
+        "pullRequest.markFileViewed": markFileViewedFromShortcut,
+        "pullRequest.undoFileViewed": undoFileViewedFromShortcut,
+      },
+      {
+        view,
+        when: (event) => {
+          const container = codeViewRef.current?.getInstance()?.getContainerElement();
+          // The panel keeps this tab mounted, but invisible, behind its other tabs.
+          if (!container?.checkVisibility({ visibilityProperty: true })) return false;
+          const popup = isElementOfAnyWindow(event.target)
+            ? event.target.closest('[role="dialog"], [aria-modal="true"], [data-slot$="popup"]')
+            : null;
+          return popup === null || popup.contains(container);
+        },
+      },
+    );
+  }, [filesViewedEnabled, markFileViewedFromShortcut, undoFileViewedFromShortcut, view]);
 
   const toggleAllFiles = () => {
     const shownTestKeys = annotatedFiles.flatMap((file) =>
@@ -1323,7 +1410,7 @@ function PullRequestCodeTab({
         beginComment(range, context, true),
     ),
     onPostRender: useStableCallback((fileContainer: HTMLElement, instance: object) => {
-      codeViewScroll.flush();
+      codeViewScroll.flushAfterRender();
       codeViewReveal.flush();
       // Containers are reused across files, so the flag is set or cleared on every render.
       fileContainer.toggleAttribute(
@@ -1436,8 +1523,27 @@ function PullRequestCodeTab({
   // Derived below the last hook: a value used on both sides of one would keep the compiler from
   // caching this renderer, and a new one redraws every file's conversations.
   const reviewKey = pullRequestReviewKey(reference);
+  const submitsToAgent =
+    onAddToAgentSelection !== undefined && (agentIsDefault || !canCommentOnLines);
   const renderAnnotation = (...[annotation]: CodeViewAnnotationArgs<ReviewAnnotationGroup>) => {
     const { draft } = annotation.metadata;
+    const addToAgent = (request: string) => {
+      if (!draft || !onAddToAgentSelection) return;
+      finishSelection(draft, request, (comment) => onAddToAgentSelection({ comment, request }));
+    };
+    const addToReview = (body: string) => {
+      if (!draft) return;
+      addComment(reviewKey, {
+        id: nextPendingReviewCommentId(),
+        path: draft.path,
+        ...(draft.oldPath === null ? {} : { oldPath: draft.oldPath }),
+        ...(draft.startPosition === undefined ? {} : { startPosition: draft.startPosition }),
+        position: draft.position,
+        body,
+      });
+      setDraft(null);
+      setSelectedLines(null);
+    };
     return (
       // Folded resolved conversations alone add no row, so the code reads straight through.
       <div className="relative font-sans text-foreground has-[>:not([data-resolved-threads])]:py-1">
@@ -1481,44 +1587,20 @@ function PullRequestCodeTab({
             kind="draft"
             rangeLabel={`${draft.path}:${getReviewPositionAnchor(draft.position).line}`}
             completionScope={canCommentOnLines ? completionScope : null}
-            submitLabel={canCommentOnLines ? gt`Add to review` : gt`Add to agent`}
+            submitLabel={submitsToAgent ? gt`Add to agent` : gt`Add to review`}
+            submitTarget={submitsToAgent ? "draft" : "review"}
             {...(canCommentOnLines && onAddToAgentSelection
               ? {
-                  secondaryAction: {
-                    label: gt`Add to agent`,
-                    onAction: (text: string) =>
-                      finishSelection(draft, text, (comment) =>
-                        onAddToAgentSelection({ comment, request: text }),
-                      ),
-                  },
+                  secondaryAction: submitsToAgent
+                    ? { label: gt`Add to review`, onAction: addToReview }
+                    : { label: gt`Add to agent`, onAction: addToAgent },
                 }
               : {})}
             onCancel={() => {
               setDraft(null);
               setSelectedLines(null);
             }}
-            onComment={(body) => {
-              if (!canCommentOnLines) {
-                if (onAddToAgentSelection) {
-                  finishSelection(draft, body, (comment) =>
-                    onAddToAgentSelection({ comment, request: body }),
-                  );
-                }
-                return;
-              }
-              addComment(reviewKey, {
-                id: nextPendingReviewCommentId(),
-                path: draft.path,
-                ...(draft.oldPath === null ? {} : { oldPath: draft.oldPath }),
-                ...(draft.startPosition === undefined
-                  ? {}
-                  : { startPosition: draft.startPosition }),
-                position: draft.position,
-                body,
-              });
-              setDraft(null);
-              setSelectedLines(null);
-            }}
+            onComment={submitsToAgent ? addToAgent : addToReview}
           />
         ) : null}
       </div>
@@ -1670,6 +1752,7 @@ function PullRequestCodeTab({
           </span>
           {filesViewed.enabled && files.length > 0 ? (
             <span className="flex min-w-0 items-center gap-1 tabular-nums">
+              <ShortcutHint command="pullRequest.markFileViewed" />
               <span className="shrink-0">
                 {viewedCount}
                 {viewedCountSuffix} / {fileCount}
@@ -1948,7 +2031,15 @@ function PullRequestCodeTab({
       return;
     }
     answeredRevealNonce.current = revealRequest.nonce;
-    revealFile(revealRequest.path);
+    const { path, at } = revealRequest;
+    revealFile(
+      path,
+      at && {
+        start: at.start,
+        end: at.end,
+        side: toViewerSide(at.side === "old" ? "left" : "right"),
+      },
+    );
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the code view to a requested file once loaded, or pages forward until it arrives
   useEffect(() => {
@@ -2171,10 +2262,8 @@ function PullRequestCodeTab({
           onClickCapture={(event) => {
             const composedPath = event.nativeEvent.composedPath?.() ?? [];
             for (const node of composedPath) {
-              if (!(node instanceof HTMLElement)) continue;
-              if (node instanceof HTMLButtonElement || node instanceof HTMLAnchorElement) {
-                return;
-              }
+              if (!isElementOfAnyWindow(node)) continue;
+              if (node.matches("button, a")) return;
               if (node.hasAttribute("data-viewed-toggle")) return;
               if (node.hasAttribute("data-diffs-header")) {
                 const fileKey = getDiffHeaderFileKey(node);
@@ -2186,6 +2275,7 @@ function PullRequestCodeTab({
         >
           {/* The viewer must own its scroll element to position virtual rows within it. */}
           <StyledDiffCodeView<ReviewAnnotationGroup>
+            key={scopeKey}
             className="@container h-full overflow-auto [scrollbar-gutter:stable]"
             containerRef={(node) => {
               // Pierre sets tabIndex -1 on this root and forwards no data attributes.

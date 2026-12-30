@@ -1,13 +1,11 @@
-import {
-  SecretReference,
-  type EnvironmentId,
-  type SecretProviderConfig,
-  type SecretProviderId,
-  type SecretProviderKind,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { SecretReference, type SecretProviderId } from "@t3tools/contracts/secretReference";
+import type { SecretProviderConfig, SecretProviderKind } from "@t3tools/contracts/settings";
 import { builtInSecretProviderDefinitions } from "@t3tools/secret-provider-definitions/registry";
-import { invalidSecretReferenceText } from "@t3tools/client-runtime/secret-request";
-import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
+import {
+  invalidSecretReferenceText,
+  supportsSecretReferences,
+} from "@t3tools/client-runtime/secret-request";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -42,7 +40,7 @@ export function useSecretSources(environmentId: EnvironmentId): ReadonlyArray<Se
   const providers = useEnvironmentSettings(environmentId, (settings) => settings.secretProviders);
   const supported = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
-    (config) => hasFeatureFlag(config, "secretProviders") && config?.secretReferences === true,
+    supportsSecretReferences,
   );
   if (!supported) return NO_SECRET_SOURCES;
   return (Object.entries(providers) as Array<[SecretProviderId, SecretProviderConfig]>)
@@ -78,10 +76,7 @@ export function SecretSourceSelect(props: {
   const { value, sources } = props;
   const selected = sources.find((source) => source.id === value);
   const known = value === null || selected !== undefined;
-  const title =
-    value === null
-      ? gt({ context: "secret source: a value typed in directly" })`Value`
-      : (selected?.label ?? value);
+  const title = selected?.label ?? value;
   return (
     <Select
       value={value ?? STORED_VALUE}
@@ -92,25 +87,33 @@ export function SecretSourceSelect(props: {
       }
       {...(props.disabled === undefined ? {} : { disabled: props.disabled })}
     >
-      <SelectTrigger
-        size="sm"
-        className="w-auto min-w-0 shrink-0"
-        aria-label={gt`${{ label: props.label }} source`}
-        title={title}
-        data-icon-only=""
-      >
-        <SelectValue>
-          <SourceIcon
-            icon={
-              value === null
-                ? TypeIcon
-                : selected === undefined
-                  ? KeyRoundIcon
-                  : secretProviderKindIcon(selected.kind)
-            }
-          />
-        </SelectValue>
-      </SelectTrigger>
+      <SharedTooltipTrigger
+        render={
+          <SelectTrigger
+            size="sm"
+            className="w-auto min-w-0 shrink-0"
+            aria-label={gt`${{ label: props.label }} source`}
+            data-icon-only=""
+          >
+            <SelectValue>
+              <SourceIcon
+                icon={
+                  value === null
+                    ? TypeIcon
+                    : selected === undefined
+                      ? KeyRoundIcon
+                      : secretProviderKindIcon(selected.kind)
+                }
+              />
+            </SelectValue>
+          </SelectTrigger>
+        }
+        label={
+          value === null
+            ? gt`Typed in here. Click to read it from a secret provider.`
+            : gt`Read from ${{ source: title }}. Click to change.`
+        }
+      />
       <SelectPopup align="start" alignItemWithTrigger={false}>
         <SelectItem value={STORED_VALUE}>
           <SourceLabel
@@ -226,6 +229,8 @@ type SecretSourceInputProps = Omit<ComponentProps<typeof SecretInput>, "value" |
   readonly onSecretChange: (secret: SecretReference | undefined) => void;
   /** Whether the selected source and committed field can be saved or used. */
   readonly onValidityChange?: (valid: boolean) => void;
+  /** Replaces the single-line field for a typed value, such as with a multi-line one. */
+  readonly typedField?: ReactNode;
   /** Places the parts in the caller's layout; `source` is null when there is nothing to pick. */
   readonly children?: (parts: {
     readonly source: ReactNode;
@@ -240,6 +245,7 @@ export function SecretSourceInput({
   sources,
   onSecretChange,
   onValidityChange,
+  typedField,
   children,
   ...rest
 }: SecretSourceInputProps) {
@@ -278,7 +284,7 @@ export function SecretSourceInput({
 
   const valueField =
     provider === null ? (
-      <SecretInput {...input} />
+      (typedField ?? <SecretInput {...input} />)
     ) : (
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex min-w-0 items-center gap-1.5">

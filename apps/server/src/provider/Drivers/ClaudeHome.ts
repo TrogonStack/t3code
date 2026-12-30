@@ -1,4 +1,5 @@
-import type { ClaudeSettings, ProviderInstanceEnvironment } from "@t3tools/contracts";
+import type { ProviderInstanceEnvironment } from "@t3tools/contracts/providerInstance";
+import type { ClaudeSettings } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -141,7 +142,7 @@ const CLAUDE_HOST_SESSION_VARIABLES = [
  * Base env for the Claude processes T3 Code runs, before `makeClaudeEnvironment`.
  * Claude Code reads its entrypoint from the process env, not its settings `env`, so T3 Code applies that override itself.
  */
-export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnvironment")(function* (
+export const resolveClaudeProcessSettings = Effect.fn("resolveClaudeProcessSettings")(function* (
   config: Pick<ClaudeSettings, "homePath" | "enabled">,
   instanceEnvironment: ProviderInstanceEnvironment | undefined,
   hostEnvironment: NodeJS.ProcessEnv,
@@ -161,13 +162,20 @@ export const mergeClaudeProcessEnvironment = Effect.fn("mergeClaudeProcessEnviro
     yield* mergeProviderInstanceEnvironment(instanceEnvironment, baseEnvironment),
   );
   // A turned-off Claude never runs, so its settings stay unread.
-  if (!config.enabled) return environment;
-  const settingsEntrypoint = (yield* readClaudeSettingsEnv(config, undefined, environment))
-    .CLAUDE_CODE_ENTRYPOINT;
-  return settingsEntrypoint
-    ? { ...environment, CLAUDE_CODE_ENTRYPOINT: settingsEntrypoint }
-    : environment;
+  const settings = config.enabled
+    ? yield* readClaudeSettingsEnv(config, undefined, environment)
+    : undefined;
+  return {
+    environment: settings?.CLAUDE_CODE_ENTRYPOINT
+      ? { ...environment, CLAUDE_CODE_ENTRYPOINT: settings.CLAUDE_CODE_ENTRYPOINT }
+      : environment,
+    bedrock: settings?.bedrock,
+  };
 });
+
+export const mergeClaudeProcessEnvironment = (
+  ...args: Parameters<typeof resolveClaudeProcessSettings>
+) => resolveClaudeProcessSettings(...args).pipe(Effect.map(({ environment }) => environment));
 
 /** managed-mcp.json excludes other MCP config and forbids --strict-mcp-config; omit the flag when present. */
 export const hasClaudeManagedMcpConfig = Effect.fn("hasClaudeManagedMcpConfig")(function* () {

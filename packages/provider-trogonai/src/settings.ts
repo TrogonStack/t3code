@@ -4,12 +4,9 @@
  *
  * @module provider-trogonai/settings
  */
-import {
-  CustomModelSetting,
-  makeBinaryPathSetting,
-  makeProviderSettingsSchema,
-  TrimmedString,
-} from "@t3tools/contracts";
+import { TrimmedString } from "@t3tools/contracts/baseSchemas";
+import { CustomModelSetting } from "@t3tools/contracts/model";
+import { makeBinaryPathSetting, makeProviderSettingsSchema } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -22,8 +19,8 @@ export const TrogonAiSettings = makeProviderSettingsSchema(
     ),
     binaryPath: makeBinaryPathSetting("trogonai-agent").pipe(
       Schema.annotateKey({
-        title: "Binary path",
-        description: "Path to the trogonai-agent binary. Empty uses the one found on PATH.",
+        title: "Command",
+        description: "Program to run, as a name or a full path.",
         providerSettingsForm: { placeholder: "trogonai-agent", clearWhenEmpty: "omit" },
       }),
     ),

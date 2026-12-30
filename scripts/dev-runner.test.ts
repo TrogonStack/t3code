@@ -14,7 +14,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { createDevRunnerEnv, resolveModePortOffsets, runDevRunnerWithInput } from "./dev-runner.ts";
 
@@ -124,6 +124,9 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(env.VITE_WS_URL, undefined);
         assert.equal(env.T3CODE_PORT, undefined);
         assert.notEqual(fallback.T3CODE_GPUI_HOME, path.join(NodeOS.homedir(), ".t3"));
+        const liveHome = yield* createDevRunnerEnv({ ...input, t3Home: "~/.t3/" });
+        assert.equal(liveHome.T3CODE_GPUI_HOME, fallback.T3CODE_GPUI_HOME);
+        assert.equal(liveHome.T3CODE_HOME, fallback.T3CODE_GPUI_HOME);
       }),
     );
 
@@ -282,6 +285,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(yield* homeFor("/tmp/t3-dev"), path.resolve("/tmp/t3-dev"));
         // An explicit ~/.t3 would put state in the live userdata; leaving it implicit selects ~/.t3/dev.
         assert.equal(yield* homeFor("~/.t3"), undefined);
+        assert.equal(yield* homeFor("~/.t3/"), undefined);
         assert.equal(yield* homeFor("/home/dev/.t3/"), undefined);
       }),
     );

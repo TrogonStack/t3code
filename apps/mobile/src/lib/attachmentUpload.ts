@@ -1,3 +1,4 @@
+import { t3Upload } from "@t3tools/shared/transport";
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
@@ -8,16 +9,14 @@ import {
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { msg } from "gt-react-native";
 import { translatableDetail, translatableError } from "@t3tools/client-runtime/errors";
-import type {
-  ChatFileAttachment,
-  ChatImageAttachment,
-  EnvironmentId,
-  UploadChatImageAttachment,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  AuthOrchestrationOperateScope,
+  type ChatFileAttachment,
+  type ChatImageAttachment,
+  type UploadChatImageAttachment,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -249,19 +248,31 @@ async function uploadFileBytes(
       }, UPLOAD_STALL_CHECK_MS);
     };
     armStallCheck();
-    let result: Awaited<ReturnType<typeof file.upload>>;
+    let result: { readonly status: number };
     try {
-      result = await file.upload(url, {
-        httpMethod: "POST",
-        uploadType: UploadType.BINARY_CONTENT,
-        headers: { "Content-Type": composerAttachmentWireMimeType(attachment) },
+      const headers = { "Content-Type": composerAttachmentWireMimeType(attachment) };
+      const reportProgress = (progress: number) => {
+        armStallCheck();
+        onProgress?.(progress);
+      };
+      result = await t3Upload(url, {
+        headers,
+        body: () => file.arrayBuffer(),
         signal,
-        // Native events carry Int64 counts, which expo-modules-jsi delivers as BigInt despite the `number` type.
-        onProgress: ({ bytesSent, totalBytes }) => {
-          armStallCheck();
-          const total = Number(totalBytes);
-          if (total > 0) onProgress?.(Number(bytesSent) / total);
-        },
+        onProgress: reportProgress,
+        platformUpload: () =>
+          file.upload(url, {
+            httpMethod: "POST",
+            uploadType: UploadType.BINARY_CONTENT,
+            headers,
+            signal,
+            // Native events carry Int64 counts, which expo-modules-jsi delivers as BigInt despite the `number` type.
+            onProgress: ({ bytesSent, totalBytes }) => {
+              const total = Number(totalBytes);
+              if (total > 0) reportProgress(Number(bytesSent) / total);
+              else armStallCheck();
+            },
+          }),
       });
     } catch (cause) {
       if (signal.aborted || !file.exists) throw cause;

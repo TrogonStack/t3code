@@ -3,7 +3,7 @@ import type * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Socket from "effect/socket/Socket";
 
-import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+import { layerRemoteHttpClient, layerRemoteWebSocket } from "@t3tools/client-runtime/rpc";
 import * as RelayTracing from "@t3tools/shared/relayTracing";
 import { releaseResourceAttributes } from "@t3tools/shared/releaseResource";
 import * as PrimaryEnvironmentHttpClient from "../environments/primary/httpClient";
@@ -17,12 +17,14 @@ import {
   resolveRelayTracingConfig,
 } from "../cloud/publicConfig";
 import * as ClientTracer from "../observability/clientTracer";
+import * as NatsAssetFiles from "./natsAssetFiles";
 
 function configuredRelayUrl(): string {
   return resolveCloudPublicConfig().relayUrl ?? "http://relay.invalid";
 }
 
 const layerHttpClient = layerRemoteHttpClient((input, init) => globalThis.fetch(input, init));
+const layerWebSocket = layerRemoteWebSocket(Socket.layerWebSocketConstructorGlobal);
 const layerRelayTracing = RelayTracing.layer(
   resolveRelayTracingConfig(),
   {
@@ -39,14 +41,18 @@ const layerRelayTracing = RelayTracing.layer(
 type RuntimeLayerSource =
   | typeof layerHttpClient
   | typeof Dpop.layer
-  | typeof Socket.layerWebSocketConstructorGlobal
+  | typeof layerWebSocket
   | typeof layerRelayTracing
   | typeof ClientTracer.layer
   | ReturnType<typeof ManagedRelayLayer.layer>;
 
-const primaryHttpRuntime = ManagedRuntime.make(
-  PrimaryEnvironmentHttpClient.layer.pipe(Layer.provide(PrimaryEnvironmentHttpLayer.layer)),
+// A ManagedRuntime keeps a failed build forever. Provide this layer directly where a later attempt
+// must recover, such as after the desktop app had no address for its server yet.
+export const primaryHttpLayer = PrimaryEnvironmentHttpClient.layer.pipe(
+  Layer.provide(PrimaryEnvironmentHttpLayer.layer),
 );
+
+const primaryHttpRuntime = ManagedRuntime.make(primaryHttpLayer);
 
 export type PrimaryHttpEffectRunner = <A, E>(
   effect: Effect.Effect<A, E, PrimaryEnvironmentHttpClient.PrimaryEnvironmentHttpClient>,
@@ -67,8 +73,9 @@ export function __setPrimaryHttpRunnerForTests(runner?: PrimaryHttpEffectRunner)
 
 const layerRuntime = Layer.mergeAll(
   layerHttpClient,
+  NatsAssetFiles.layer,
   Dpop.layer,
-  Socket.layerWebSocketConstructorGlobal,
+  layerWebSocket,
   ClientTracer.layer,
   layerRelayTracing,
   ManagedRelayLayer.layer(configuredRelayUrl()).pipe(

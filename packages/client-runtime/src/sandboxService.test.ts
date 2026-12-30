@@ -1,4 +1,4 @@
-import type { SandboxProfileStatus, SandboxServiceStatus } from "@t3tools/contracts";
+import type { SandboxProfileStatus, SandboxServiceStatus } from "@t3tools/contracts/sandboxService";
 import { describe, expect, it } from "vitest";
 
 import { keyedSandboxProfiles, presentSandboxService } from "./sandboxService.ts";
@@ -38,7 +38,7 @@ function checked(profileStatus: SandboxProfileStatus): SandboxServiceStatus {
 }
 
 const present = (status: SandboxServiceStatus) =>
-  presentSandboxService({ broker: null, inventory: null, status });
+  presentSandboxService({ broker: null, inventory: null, status }).sandboxes;
 
 describe("presentSandboxService", () => {
   it("keeps gateway authentication separate from a missing worker heartbeat", () => {
@@ -53,7 +53,6 @@ describe("presentSandboxService", () => {
     const seen = present(checked(profile));
     expect(seen.statusLabel).toBe("Checks passed");
     expect(seen.profiles[0]?.tone).toBe("ok");
-    expect(seen.summary).toContain("A heartbeat does not guarantee a sandbox can start.");
     const rows = keyedSandboxProfiles([...seen.profiles, ...missing.profiles]);
     expect(new Set(rows.map(({ key }) => key)).size).toBe(2);
     expect(
@@ -83,35 +82,50 @@ describe("presentSandboxService", () => {
       inventory: null,
       status: { broker: null, inventory: null, profiles: [], issues: ["broker-inventory"] },
     });
-    expect(result.statusLabel).toBe("Needs attention");
-    expect(result.details).toContainEqual({ label: "Sandbox broker", value: "Status unavailable" });
+    expect(result.sandboxes.statusLabel).toBe("Needs attention");
+    expect(result.sandboxes.setupHint).toBeNull();
     expect(JSON.stringify(result)).not.toContain("prior-profile");
   });
 
-  it("does not treat host-only configuration as a passed remote connection check", () => {
+  it("keeps workspace pools out of the sandbox status, and hides them when unused", () => {
     const status: SandboxServiceStatus = {
       broker: {
         configured: false,
         configurationStatus: "not-configured",
         recordedResourceCount: 0,
       },
-      inventory: {
-        ...unconfiguredInventory,
-        configured: true,
-        configurationStatus: "ready",
-        configuredPoolCount: 1,
-        configuredSlotCount: 4,
-        executionModes: ["host"],
-      },
+      inventory: unconfiguredInventory,
       profiles: [],
       issues: [],
     };
-    const local = present(status);
-    expect(local.statusLabel).toBe("Configured");
-    expect(local.profiles).toEqual([]);
-    expect(local.summary).toContain("do not require a remote gateway check");
-    expect(
-      present({ ...status, broker: null, issues: ["broker-inventory"] }).summary,
-    ).not.toContain("Host-only");
+    const unused = presentSandboxService({ broker: null, inventory: null, status });
+    expect(unused.sandboxes).toMatchObject({ statusLabel: "Not set up", details: [] });
+    expect(unused.sandboxes.setupHint).not.toBeNull();
+    expect(unused.workspaces).toBeNull();
+
+    const pooled = presentSandboxService({
+      broker: null,
+      inventory: null,
+      status: {
+        ...status,
+        inventory: {
+          ...unconfiguredInventory,
+          configured: true,
+          configurationStatus: "ready",
+          configuredPoolCount: 1,
+          configuredSlotCount: 4,
+          executionModes: ["darwin_vm"],
+          profiles: ["mac"],
+        },
+        profiles: [
+          { ...profile, profile: "mac", provider: "darwin_vm", connection: "unreachable" },
+        ],
+      },
+    });
+    expect(pooled.sandboxes).toMatchObject({ statusLabel: "Not set up", profiles: [] });
+    expect(pooled.workspaces).toMatchObject({
+      statusLabel: "Needs attention",
+      profiles: [{ profile: "mac", connectionLabel: "Unreachable" }],
+    });
   });
 });

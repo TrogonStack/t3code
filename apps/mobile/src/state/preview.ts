@@ -1,18 +1,21 @@
+import { platformCanLoad } from "@t3tools/shared/transport";
 import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { PREVIEW_STREAM_BASE_PATH } from "@t3tools/client-runtime/preview/server-browser-stream";
 import { createPreviewEnvironmentAtoms } from "@t3tools/client-runtime/state/preview";
 import { resolveDeviceHubAccess } from "@t3tools/client-runtime/state/deviceHubAccess";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   PreviewEvent,
   PreviewListResult,
   PreviewSessionSnapshot,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/preview";
+import { translatableError } from "@t3tools/client-runtime/errors";
+import { msg } from "gt-react-native";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "./atom-registry";
@@ -205,7 +208,16 @@ const previewStreamAccessAtom = Atom.family((environmentId: EnvironmentId) =>
       );
       const notBefore = get(previewStreamNotBeforeAtom(environmentId));
       if (prepared === null) return Effect.never;
-      const resolve = resolveDeviceHubAccess({ prepared, hubBasePath: PREVIEW_STREAM_BASE_PATH });
+      // The stream plays in a web view, which loads addresses by itself.
+      const reachable = platformCanLoad(prepared.httpBaseUrl)
+        ? Effect.void
+        : Effect.fail(
+            translatableError(msg("The browser preview is not available over a NATS connection.")),
+          );
+      const resolve = Effect.andThen(
+        reachable,
+        resolveDeviceHubAccess({ prepared, hubBasePath: PREVIEW_STREAM_BASE_PATH }),
+      );
       // A recompute interrupts the wait, so only the newest retry resolves.
       const wait = notBefore - Date.now();
       return wait > 0 ? Effect.andThen(Effect.sleep(wait), resolve) : resolve;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { natsPairingCode, natsRouteBaseUrl, type NatsRoute } from "./natsRoute.ts";
 import { buildPairingAppLink, readPairingAppLink, resolveRemotePairingTarget } from "./remote.ts";
 
 describe("remote", () => {
@@ -13,6 +14,43 @@ describe("remote", () => {
       httpBaseUrl: "https://remote.example.com/",
       wsBaseUrl: "wss://remote.example.com/",
     });
+  });
+
+  it("reads a NATS route from the code part of a pairing link, and only for its own address", () => {
+    const route: NatsRoute = {
+      server: "wss://broker.example.com",
+      environmentId: "env-1",
+      auth: { type: "creds", creds: "secret" },
+    };
+    const host = natsRouteBaseUrl(route);
+    const pairingCode = natsPairingCode("CODE", route);
+    expect(resolveRemotePairingTarget({ host, pairingCode })).toMatchObject({
+      credential: "CODE",
+      httpBaseUrl: host,
+      nats: route,
+    });
+    expect(() =>
+      resolveRemotePairingTarget({ host, pairingCode: pairingCode.slice(0, -8) }),
+    ).toThrow("incomplete");
+    // Too long to find another broker with the same name, and no field can run into the next.
+    expect(new URL(host).hostname).toMatch(/^[0-9a-f]{40}\.nats\.invalid$/);
+    expect(natsRouteBaseUrl({ ...route, environmentId: "env-1 a" })).not.toBe(
+      natsRouteBaseUrl({ ...route, subjectPrefix: "a" }),
+    );
+    const wildcard = { ...route, subjectPrefix: "acme.>" };
+    expect(() =>
+      resolveRemotePairingTarget({
+        host: natsRouteBaseUrl(wildcard),
+        pairingCode: natsPairingCode("CODE", wildcard),
+      }),
+    ).toThrow("incomplete");
+    const plaintext = { ...route, server: "ws://broker.example.com" };
+    expect(() =>
+      resolveRemotePairingTarget({
+        host: natsRouteBaseUrl(plaintext),
+        pairingCode: natsPairingCode("CODE", plaintext),
+      }),
+    ).toThrow("incomplete");
   });
 
   it("accepts pairing urls that still use a query token", () => {

@@ -98,8 +98,12 @@ export const ThreadPullRequestWatchInstructionsInput = TrimmedString.check(
 
 export const ThreadPullRequestWatch = Schema.Struct({
   startedAt: IsoDateTime,
+  /** When the agent last asked for this watch again while it was already on. */
+  requestedAt: Schema.optional(IsoDateTime),
   headSha: Schema.NullOr(TrimmedNonEmptyString),
   failedChecks: Schema.Array(TrimmedNonEmptyString),
+  /** Attempt IDs in failedChecks order, when the host identifies individual attempts. */
+  failedAttemptIds: Schema.optional(Schema.Array(Schema.NullOr(TrimmedNonEmptyString))),
   passed: Schema.Boolean,
   passedChecks: Schema.Array(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -114,6 +118,10 @@ export const ThreadPullRequestWatch = Schema.Struct({
   remarksThrough: IsoDateTime,
   /** Reported remarks at remarksThrough, so late arrivals at that timestamp still count. */
   remarkIds: Schema.Array(TrimmedNonEmptyString),
+  /** Failed pre-merge checks last reported from a CodeRabbit comment, which it repeats on edits. */
+  reportedPreMergeFailures: Schema.optional(
+    Schema.Struct({ remarkId: TrimmedNonEmptyString, digest: TrimmedNonEmptyString }),
+  ),
   conflicting: Schema.Boolean,
   rebaseRequired: Schema.optional(Schema.Boolean),
   /** Last removal seen; null after an empty read, absent before the first read. */
@@ -121,8 +129,8 @@ export const ThreadPullRequestWatch = Schema.Struct({
   /** Consecutive comment-only wakes; limited to prevent bot loops. */
   wakes: NonNegativeInt,
   /**
-   * Record pre-existing conflicts and check results on the first reliable read.
-   * Checks waiting on a maintainer still need a notification.
+   * Record pre-existing check results on the first reliable read without a notification.
+   * Conflicts, required rebases and checks waiting on a maintainer still need one.
    */
   awaitingBaseline: Schema.optional(Schema.Literals(["all", "checks"])),
   /**
@@ -137,6 +145,11 @@ export const ThreadPullRequestWatch = Schema.Struct({
    * watch keep its thread waiting; absent on watches not read since it existed.
    */
   checksPending: Schema.optional(Schema.Boolean),
+  /**
+   * Checks were running before a push, so none showing up on the new head is news on any host.
+   * Unset once a check shows up or the agent is told.
+   */
+  checksExpected: Schema.optional(Schema.Boolean),
   /** When a push cleared the checks answer, until the host catches up. */
   pushedAt: Schema.optional(IsoDateTime),
   /** How long the watch holds its thread. Absent means until every check finished. */

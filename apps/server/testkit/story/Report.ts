@@ -60,6 +60,8 @@ export const describeStep = (step: Step): string => {
       return `${step.threadId}: stop command ${step.itemId}`;
     case "StopCommandOutcome":
       return `stop command ${step.expected}`;
+    case "FailWrites":
+      return step.failing ? "event writes fail" : "event writes work again";
     case "ResumeQueuedRuns":
       return "resumeQueuedRuns";
     case "Advance":

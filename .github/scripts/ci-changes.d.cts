@@ -24,6 +24,7 @@ export function decide(
     desktop_gpui: boolean;
     mobile_gpui: boolean;
     release_smoke: boolean;
+    ghostty: boolean;
     mobile_native: boolean;
   };
 };

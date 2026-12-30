@@ -354,11 +354,23 @@ pub struct EndedWatch {
     )]
     pub checks_awaited_since: ::std::option::Option<::std::string::String>,
     #[serde(
+        rename = "checksExpected",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub checks_expected: ::std::option::Option<bool>,
+    #[serde(
         rename = "checksPending",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub checks_pending: ::std::option::Option<bool>,
     pub conflicting: bool,
+    #[serde(
+        rename = "failedAttemptIds",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub failed_attempt_ids: ::std::option::Option<
+        ::std::vec::Vec<::std::option::Option<::std::string::String>>,
+    >,
     #[serde(rename = "failedChecks")]
     pub failed_checks: ::std::vec::Vec<::std::string::String>,
     #[serde(rename = "headSha", deserialize_with = "::std::option::Option::deserialize")]
@@ -392,6 +404,18 @@ pub struct EndedWatch {
     pub remark_ids: ::std::vec::Vec<::std::string::String>,
     #[serde(rename = "remarksThrough")]
     pub remarks_through: ::std::string::String,
+    #[serde(
+        rename = "reportedPreMergeFailures",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub reported_pre_merge_failures: ::std::option::Option<
+        EndedWatchReportedPreMergeFailures,
+    >,
+    #[serde(
+        rename = "requestedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub requested_at: ::std::option::Option<::std::string::String>,
     #[serde(rename = "startedAt")]
     pub started_at: ::std::string::String,
     #[serde(
@@ -457,6 +481,13 @@ impl ::std::convert::TryFrom<::std::string::String> for EndedWatchAwaitingBaseli
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+///`EndedWatchReportedPreMergeFailures`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct EndedWatchReportedPreMergeFailures {
+    pub digest: ::std::string::String,
+    #[serde(rename = "remarkId")]
+    pub remark_id: ::std::string::String,
 }
 ///`EndedWatchUntil`
 #[derive(
@@ -946,6 +977,11 @@ pub struct Goal {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub resume_on_wake: ::std::option::Option<bool>,
+    #[serde(
+        rename = "startedAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub started_at: ::std::option::Option<::std::string::String>,
     pub status: GoalStatus,
     #[serde(
         rename = "timeUsedSeconds",
@@ -1110,6 +1146,26 @@ impl ::std::convert::TryFrom<::std::string::String> for GroupIconObjectKind {
         value: ::std::string::String,
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
+    }
+}
+///`GuestShareListError`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum GuestShareListError {
+    OrchestrationV2GetShellSnapshotErrorEncoded(
+        OrchestrationV2GetShellSnapshotErrorEncoded,
+    ),
+    EnvironmentAuthorizationErrorEncoded(EnvironmentAuthorizationErrorEncoded),
+}
+impl ::std::convert::From<OrchestrationV2GetShellSnapshotErrorEncoded>
+for GuestShareListError {
+    fn from(value: OrchestrationV2GetShellSnapshotErrorEncoded) -> Self {
+        Self::OrchestrationV2GetShellSnapshotErrorEncoded(value)
+    }
+}
+impl ::std::convert::From<EnvironmentAuthorizationErrorEncoded> for GuestShareListError {
+    fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
+        Self::EnvironmentAuthorizationErrorEncoded(value)
     }
 }
 ///`Handoff`
@@ -2575,27 +2631,6 @@ impl<'de> ::serde::Deserialize<'de> for OpensPicksItemQuery {
             })
     }
 }
-///`OrchestrationGetArchivedShellSnapshotError`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-#[serde(untagged)]
-pub enum OrchestrationGetArchivedShellSnapshotError {
-    OrchestrationV2GetShellSnapshotErrorEncoded(
-        OrchestrationV2GetShellSnapshotErrorEncoded,
-    ),
-    EnvironmentAuthorizationErrorEncoded(EnvironmentAuthorizationErrorEncoded),
-}
-impl ::std::convert::From<OrchestrationV2GetShellSnapshotErrorEncoded>
-for OrchestrationGetArchivedShellSnapshotError {
-    fn from(value: OrchestrationV2GetShellSnapshotErrorEncoded) -> Self {
-        Self::OrchestrationV2GetShellSnapshotErrorEncoded(value)
-    }
-}
-impl ::std::convert::From<EnvironmentAuthorizationErrorEncoded>
-for OrchestrationGetArchivedShellSnapshotError {
-    fn from(value: EnvironmentAuthorizationErrorEncoded) -> Self {
-        Self::EnvironmentAuthorizationErrorEncoded(value)
-    }
-}
 ///`OrchestrationGetArchivedShellSnapshotPayload`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default)]
 pub struct OrchestrationGetArchivedShellSnapshotPayload {
@@ -2783,6 +2818,8 @@ pub enum OrchestrationSubscribeShellSuccess {
         thread_id: ::std::string::String,
     },
     Variant8 {
+        #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+        deleted: ::std::option::Option<bool>,
         kind: OrchestrationSubscribeShellSuccessVariant8Kind,
         location: OrchestrationSubscribeShellSuccessVariant8Location,
         sequence: i64,
@@ -3504,6 +3541,11 @@ pub struct OrchestrationSubscribeShellSuccessVariant7Patch {
     )]
     pub last_error_code: ::std::option::Option<::std::string::String>,
     #[serde(
+        rename = "lastResultAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub last_result_at: ::std::option::Option<::std::string::String>,
+    #[serde(
         rename = "lastTitleRegeneration",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -3533,6 +3575,11 @@ pub struct OrchestrationSubscribeShellSuccessVariant7Patch {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub latest_run_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestRunPermissionDenied",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_permission_denied: ::std::option::Option<bool>,
     #[serde(
         rename = "latestRunQuiet",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -3590,6 +3637,13 @@ pub struct OrchestrationSubscribeShellSuccessVariant7Patch {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub model_selection: ::std::option::Option<ModelSelection>,
+    #[serde(
+        rename = "movedFrom",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub moved_from: ::std::option::Option<
+        OrchestrationSubscribeShellSuccessVariant7PatchMovedFrom,
+    >,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub opens: ::std::option::Option<Opens>,
     #[serde(
@@ -4301,6 +4355,14 @@ for OrchestrationSubscribeShellSuccessVariant7PatchLastErrorClass {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+///`OrchestrationSubscribeShellSuccessVariant7PatchMovedFrom`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OrchestrationSubscribeShellSuccessVariant7PatchMovedFrom {
+    #[serde(rename = "environmentId")]
+    pub environment_id: ::std::string::String,
+    #[serde(rename = "threadId")]
+    pub thread_id: ::std::string::String,
 }
 ///`OrchestrationSubscribeShellSuccessVariant7PatchRuntimeMode`
 #[derive(
@@ -8292,6 +8354,11 @@ pub struct ThreadsEntry2 {
     )]
     pub last_error_code: ::std::option::Option<::std::string::String>,
     #[serde(
+        rename = "lastResultAt",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub last_result_at: ::std::option::Option<::std::string::String>,
+    #[serde(
         rename = "lastTitleRegeneration",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
@@ -8321,6 +8388,11 @@ pub struct ThreadsEntry2 {
         deserialize_with = "::std::option::Option::deserialize"
     )]
     pub latest_run_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        rename = "latestRunPermissionDenied",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub latest_run_permission_denied: ::std::option::Option<bool>,
     #[serde(
         rename = "latestRunQuiet",
         skip_serializing_if = "::std::option::Option::is_none"
@@ -8374,6 +8446,11 @@ pub struct ThreadsEntry2 {
     pub linked_pull_request: ::std::option::Option<LinkedPullRequest>,
     #[serde(rename = "modelSelection")]
     pub model_selection: ModelSelection,
+    #[serde(
+        rename = "movedFrom",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub moved_from: ::std::option::Option<ThreadsEntry2MovedFrom>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub opens: ::std::option::Option<Opens>,
     #[serde(
@@ -9029,6 +9106,14 @@ impl ::std::convert::TryFrom<::std::string::String> for ThreadsEntry2LastErrorCl
         value.parse()
     }
 }
+///`ThreadsEntry2MovedFrom`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ThreadsEntry2MovedFrom {
+    #[serde(rename = "environmentId")]
+    pub environment_id: ::std::string::String,
+    #[serde(rename = "threadId")]
+    pub thread_id: ::std::string::String,
+}
 ///`ThreadsEntry2RuntimeMode`
 #[derive(
     ::serde::Deserialize,
@@ -9328,6 +9413,11 @@ pub struct WorkActivity {
     )]
     pub started_at: ::std::option::Option<::std::string::String>,
     pub state: WorkActivityState,
+    #[serde(
+        rename = "stuckSubagent",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub stuck_subagent: ::std::option::Option<WorkActivityStuckSubagent>,
 }
 ///`WorkActivityEvidence`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -9658,6 +9748,16 @@ impl ::std::convert::TryFrom<::std::string::String> for WorkActivityState {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+///`WorkActivityStuckSubagent`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct WorkActivityStuckSubagent {
+    #[serde(rename = "childThreadId")]
+    pub child_thread_id: ::std::string::String,
+    pub since: ::std::string::String,
+    #[serde(rename = "subagentId")]
+    pub subagent_id: ::std::string::String,
+    pub title: ::std::string::String,
 }
 ///`WorkflowRun`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]

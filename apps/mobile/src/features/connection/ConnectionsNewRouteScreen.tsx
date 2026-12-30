@@ -13,7 +13,7 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useRef, useState } from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
@@ -123,7 +123,8 @@ function PairingForm({
     };
   }, []);
   const [scannerLocked, setScannerLocked] = useState(false);
-  const showSignIn = account === "signed-out" || account === "loading";
+  const addsRoute = routeFor !== undefined && linked === null;
+  const showSignIn = !addsRoute && (account === "signed-out" || account === "loading");
   const signInFirst = showSignIn && !routeFor && !routePairingUrl;
   // Wait for a tap when sign-in comes first, and park the camera after a good scan.
   const [scannerPaused, setScannerPaused] = useState(signInFirst);
@@ -244,12 +245,20 @@ function PairingForm({
 
   return (
     <SettingsScreen
-      title={linked ? gt`Connect to ${{ environment: linked.label }}` : gt`Add environment`}
+      title={
+        linked
+          ? gt`Connect to ${{ environment: linked.label }}`
+          : addsRoute
+            ? gt`Add route`
+            : gt`Add environment`
+      }
       actions={[
         {
           accessibilityLabel: connecting
             ? gt({ context: "connection status" })`Connecting`
-            : gt`Add environment`,
+            : addsRoute
+              ? gt`Add route`
+              : gt`Add environment`,
           loading: connecting,
           icon: "checkmark",
           tintColor: headerIconColor,
@@ -301,16 +310,24 @@ function PairingForm({
                 onChangeText={handleHostChange}
               />
               <View className="ml-4 border-t border-border-subtle" />
-              <PairingInputRow
-                label={gt({ context: "pairing code field" })`Code`}
-                placeholder={gt`Pairing code`}
-                returnKeyType="go"
-                value={codeInput}
-                onChangeText={handleCodeChange}
-                onSubmitEditing={() => {
-                  if (!connectDisabled) void handleSubmit();
-                }}
-              />
+              {codeInput.includes("~") ? (
+                // The part after `~` is a broker sign-in, so it is never put on screen.
+                <NatsCodeRow
+                  code={codeInput.slice(0, codeInput.indexOf("~"))}
+                  onClear={() => handleCodeChange("")}
+                />
+              ) : (
+                <PairingInputRow
+                  label={gt({ context: "pairing code field" })`Code`}
+                  placeholder={gt`Pairing code`}
+                  returnKeyType="go"
+                  value={codeInput}
+                  onChangeText={handleCodeChange}
+                  onSubmitEditing={() => {
+                    if (!connectDisabled) void handleSubmit();
+                  }}
+                />
+              )}
             </View>
             <Text
               accessibilityLiveRegion="polite"
@@ -326,7 +343,7 @@ function PairingForm({
             </Text>
           </View>
 
-          {account === "signed-in" ? <T3ConnectSection /> : null}
+          {account === "signed-in" && !addsRoute ? <T3ConnectSection /> : null}
           {!signInFirst ? signIn : null}
         </View>
       </ScrollView>
@@ -460,6 +477,29 @@ function T3ConnectSection() {
         onRemoveEnvironment={onRemoveEnvironmentPress}
         showHeader={false}
       />
+    </View>
+  );
+}
+
+function NatsCodeRow(props: { readonly code: string; readonly onClear: () => void }) {
+  const gt = useGT();
+  return (
+    <View className="min-h-[48px] flex-row items-center gap-3 px-4">
+      <Text className="w-20 text-base leading-[23px] text-foreground-muted">
+        {gt({ context: "pairing code field" })`Code`}
+      </Text>
+      <Text className="flex-1 text-base leading-[23px] text-foreground" numberOfLines={1}>
+        {gt`${{ code: props.code }} with NATS sign-in`}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Clear code`}
+        hitSlop={12}
+        onPress={props.onClear}
+        className="active:opacity-70"
+      >
+        <SymbolView name="xmark" size={15} tintColorClassName="accent-icon-muted" />
+      </Pressable>
     </View>
   );
 }

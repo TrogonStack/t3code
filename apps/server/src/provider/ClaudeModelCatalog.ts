@@ -1,11 +1,10 @@
-import {
-  type CustomModelSetting,
-  type ModelCapabilities,
-  type ModelSelection,
-  ProviderDriverKind,
-  type ServerProviderModel,
-  type ServerProviderUpdateRequiredModel,
-} from "@t3tools/contracts";
+import type { CustomModelSetting, ModelCapabilities } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type {
+  ServerProviderModel,
+  ServerProviderUpdateRequiredModel,
+} from "@t3tools/contracts/server";
 import type { ModelInfo as ClaudeModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import * as Option from "effect/Option";
 import {
@@ -280,6 +279,40 @@ function stripClaudeBackendDecoration(wireModel: string): string {
     .replace(/^(?:[a-z-]+\.)?anthropic\./, "")
     .replace(/-v\d+(?::\d+)?$/, "")
     .replace(/@[^@]*$/, "");
+}
+
+/** The catalog models that `listedIds`, an endpoint's complete model list, leaves out. */
+export function claudeModelsNotListed(
+  catalog: ClaudeModelCatalog,
+  listedIds: ReadonlyArray<string>,
+  bedrock?: {
+    readonly reportedModels: ReadonlyArray<ServerProviderModel>;
+    readonly unavailableIds: ReadonlySet<string> | undefined;
+  },
+): ReadonlySet<string> {
+  const listed = new Set(
+    listedIds.map((id) =>
+      stripClaudeBackendDecoration(
+        stripClaudeContextWindowSuffix(id).toLowerCase().replace(/^.*\//, ""),
+      ).replace(/-\d{8}$/, ""),
+    ),
+  );
+  const unserved = new Set(
+    catalog.models.flatMap(({ model }) =>
+      [model.slug, ...(model.aliases ?? [])].some((id) => listed.has(id.toLowerCase()))
+        ? []
+        : [model.slug],
+    ),
+  );
+  if (bedrock) {
+    // With no profile metadata, limit discovery to the explicitly configured routes.
+    const routes = new Set(listedIds.map(stripClaudeContextWindowSuffix));
+    for (const { slug } of bedrock.reportedModels) {
+      const id = stripClaudeContextWindowSuffix(slug);
+      if (bedrock.unavailableIds?.has(id) ?? !routes.has(id)) unserved.add(slug);
+    }
+  }
+  return unserved;
 }
 
 /**

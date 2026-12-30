@@ -5,6 +5,7 @@ import {
   assetUrlStateFromResult,
   blockedAssetUrlState,
   EMPTY_ASSET_URL_ATOM,
+  holdAssetUrl,
   isAssetUrlRefused,
   makeRevisionedAssetUrlFamily,
   resolveAssetUrl,
@@ -13,9 +14,11 @@ import {
 } from "@t3tools/client-runtime/state/assets";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { AssetResource, EnvironmentId } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
-import { useState } from "react";
+import { AssetResource } from "@t3tools/contracts/assets";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import { useEffect, useState } from "react";
 
 import { assetEnvironment } from "~/state/assets";
 import { useFilesystemReadAccess } from "~/state/filesystem";
@@ -60,6 +63,12 @@ export function useAssetUrlState(
   };
 }
 
+/** Keeps a file saved over NATS for as long as this view may show it. */
+function useHeldAssetUrl(url: string | null) {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The file cache must know what is on screen, and only unmounting says that it no longer is.
+  useEffect(() => (url === null ? undefined : holdAssetUrl(url)), [url]);
+}
+
 const NO_CONNECTION_PHASE_ATOM = Atom.make<EnvironmentConnectionPhase | undefined>(undefined);
 
 /**
@@ -85,6 +94,7 @@ export function useShownImageAssetUrlState(
     isAssetUrlRefused(state, connectionPhase, state.waiting === true),
   );
   if (next !== shown) setShown(next);
+  useHeldAssetUrl(next?.state.url ?? null);
   return state._tag === "Success" ? state : (next?.state ?? state);
 }
 

@@ -14,7 +14,8 @@ import {
 } from "@t3tools/client-runtime/link-request";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
-import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { useGT, useMessages, plural, part, n } from "gt-react";
@@ -216,6 +217,8 @@ function routeKindLabel(kind: ConnectionRouteKind, gt: GT): string {
       return "Tailscale";
     case "vpn":
       return "VPN";
+    case "nats":
+      return "NATS";
     case "ssh":
       return "SSH";
     case "public":

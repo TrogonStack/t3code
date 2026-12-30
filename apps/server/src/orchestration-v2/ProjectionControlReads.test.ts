@@ -4,8 +4,6 @@ import {
   MessageId,
   NodeId,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
@@ -13,8 +11,9 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
-  type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -250,6 +249,42 @@ it.effect("finds the active root turn without an attempt reverse link", () =>
       payload: { ...turnEvent.payload, status: "completed", completedAt: now },
     });
     assert.isUndefined((yield* store.getRunningTurnContext(threadId)).providerTurn);
+  }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
+);
+
+it.effect("a run's own activity leaves out the subagents it waits on", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    yield* Effect.forEach(fixtureEvents(now), (event) => store.apply(event), { discard: true });
+    const item = (id: string, type: string, status: string, minute: number) =>
+      sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, node_id, ordinal, type, status, updated_at, payload_json)
+        VALUES (${id}, ${threadId}, ${runId}, ${nodeId}, ${100 + minute}, ${type}, ${status},
+          ${`2030-01-01T00:0${minute}:00.000Z`}, '{}')`;
+    const read = store.getRunOwnActivity(threadId, runId).pipe(
+      Effect.map((own) => ({
+        at: own.lastItemAt === undefined ? undefined : DateTime.formatIso(own.lastItemAt),
+        toolOpen: own.toolOpen,
+        workedAt: own.lastWorkAt === undefined ? undefined : DateTime.formatIso(own.lastWorkAt),
+      })),
+    );
+    yield* item("own:done", "command_execution", "completed", 1);
+    yield* item("own:text", "reasoning", "running", 2);
+    yield* item("child", "subagent", "running", 5);
+    yield* item("own:alert", "notification", "completed", 4);
+    assert.deepEqual(yield* read, {
+      at: "2030-01-01T00:04:00.000Z",
+      toolOpen: false,
+      workedAt: "2030-01-01T00:02:00.000Z",
+    });
+    yield* item("own:tool", "command_execution", "running", 3);
+    assert.deepEqual(yield* read, {
+      at: "2030-01-01T00:04:00.000Z",
+      toolOpen: true,
+      workedAt: "2030-01-01T00:03:00.000Z",
+    });
   }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
 );
 

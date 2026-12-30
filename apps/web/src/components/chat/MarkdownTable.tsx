@@ -142,7 +142,12 @@ export function MarkdownTable({ children, minWidth, style, ...props }: MarkdownT
   return (
     <div ref={containerRef} className="chat-markdown-table-container">
       <div className="chat-markdown-table-breakout">
-        <ScrollArea radius="none" chainVerticalScroll scrollFade className="w-full max-w-full">
+        <ScrollArea
+          radius="none"
+          chainVerticalScroll
+          scrollFade="horizontal"
+          className="w-full max-w-full"
+        >
           <table {...props} style={tableStyle}>
             {children}
           </table>

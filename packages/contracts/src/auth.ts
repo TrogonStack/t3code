@@ -331,6 +331,10 @@ export const AuthPairingCredentialResult = Schema.Struct({
   purpose: Schema.optionalKey(Schema.Literal("peer-link")),
   /** Set when the code approves one agent sign-in at this level. Older servers omit it. */
   access: Schema.optionalKey(AuthMcpClientAccess),
+  /** The same code for a device that connects over NATS. `credential` also carries its sign-in. */
+  nats: Schema.optionalKey(
+    Schema.Struct({ httpBaseUrl: TrimmedNonEmptyString, credential: TrimmedNonEmptyString }),
+  ),
 });
 export type AuthPairingCredentialResult = typeof AuthPairingCredentialResult.Type;
 
@@ -399,6 +403,11 @@ export const AuthClientSession = Schema.Struct({
   lastConnectedAt: Schema.NullOr(Schema.DateTimeUtc),
   connected: Schema.Boolean,
   current: Schema.Boolean,
+  /**
+   * The device key the session is bound to, which `AuthConnectDevice` names too. Revoking a session
+   * that has one ends every session of that key. Absent without a key, and from older servers.
+   */
+  proofKeyThumbprint: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type AuthClientSession = typeof AuthClientSession.Type;
 

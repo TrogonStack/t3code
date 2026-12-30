@@ -1,6 +1,6 @@
 {
   "name": "t3",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -53,6 +53,7 @@
     "@t3tools/issue-tracker-linear": "workspace:*",
     "@t3tools/provider-acp": "workspace:*",
     "@t3tools/provider-acp-registry": "workspace:*",
+    "@t3tools/provider-copilot": "workspace:*",
     "@t3tools/provider-core": "workspace:*",
     "@t3tools/provider-cursor": "workspace:*",
     "@t3tools/provider-fx": "workspace:*",
@@ -63,6 +64,7 @@
     "@t3tools/provider-trogonai": "workspace:*",
     "@t3tools/source-control-azure-devops": "workspace:*",
     "@t3tools/source-control-bitbucket": "workspace:*",
+    "@t3tools/source-control-bitbucket-data-center": "workspace:*",
     "@t3tools/source-control-core": "workspace:*",
     "@t3tools/source-control-cursor-origin": "workspace:*",
     "@t3tools/source-control-definitions": "workspace:*",
@@ -87,7 +89,7 @@
     "speech-rule-engine": "4.1.5",
     "stream-chain": "^4.2.5",
     "stream-json": "3.7.0",
-    "tar": "8.0.2",
+    "tar": "8.2.2",
     "tldts": "catalog:",
     "transcribe-cpp": "0.6.0",
     "undici": "catalog:",
@@ -123,6 +125,6 @@
     "vitest": "catalog:"
   },
   "engines": {
-    "node": "^22.16 || ^23.11 || >=24.10"
+    "node": "^24.24 || >=26.15"
   }
 }

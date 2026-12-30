@@ -1,10 +1,9 @@
+import type { SecretReference } from "@t3tools/contracts/secretReference";
+import { secretSettingsFields, type ServerSettings } from "@t3tools/contracts/settings";
 import {
   isSecretReference,
   secretReferencesInSettings,
-  secretSettingsFields,
-  type SecretReference,
-  type ServerSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settingsSecretValue";
 import type * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
 
@@ -83,19 +82,18 @@ function collectSourceControlHostSecretReferences(
 }
 
 /** Replaces each secret provider reference in one host kind's credential fields with the secret it names. */
-export const resolveSourceControlHostSecrets = Effect.fn("SourceControlHost.resolveSecrets")(
-  function* (
-    resolver: SecretResolver.SecretResolver["Service"],
-    hosts: SourceControlHostsSettings,
-    kind: string,
-  ) {
-    const schema = hostSettingsSchemas.get(kind);
-    const fields = hosts[kind];
-    if (schema === undefined || fields === undefined) return hosts;
-    const resolved = yield* resolveSettingsSecrets(resolver, schema, fields);
-    return resolved === fields ? hosts : { ...hosts, [kind]: resolved };
-  },
-);
+// Untraced: runs on every credential read; actual secret-provider I/O traces inside SecretResolver.
+export const resolveSourceControlHostSecrets = Effect.fnUntraced(function* (
+  resolver: SecretResolver.SecretResolver["Service"],
+  hosts: SourceControlHostsSettings,
+  kind: string,
+) {
+  const schema = hostSettingsSchemas.get(kind);
+  const fields = hosts[kind];
+  if (schema === undefined || fields === undefined) return hosts;
+  const resolved = yield* resolveSettingsSecrets(resolver, schema, fields);
+  return resolved === fields ? hosts : { ...hosts, [kind]: resolved };
+});
 
 const collectUsageLimitSecretReferences = (
   sources: ServerSettings["usageLimitSources"],
@@ -124,6 +122,7 @@ export const invalidateSettingsSecrets = Effect.fn("SettingsSecrets.invalidate")
       | "easDeviceHosts"
       | "simlockDeviceHosts"
       | "cloudSpeechCredentials"
+      | "nats"
     >,
     E
   >,
@@ -137,6 +136,7 @@ export const invalidateSettingsSecrets = Effect.fn("SettingsSecrets.invalidate")
       ),
       ...collectDeviceHostSecretReferences(current),
       ...Object.values(current.cloudSpeechCredentials).filter(isSecretReference),
+      ...[current.nats.host.secret, current.nats.device.secret].filter(isSecretReference),
     ]),
     Effect.orElseSucceed(() => undefined),
   );

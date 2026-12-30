@@ -1,3 +1,4 @@
+import { t3Fetch } from "@t3tools/shared/transport";
 import { base64Bytes } from "../../lib/base64";
 import type { ArchiveEntry } from "./binaryPreviewProtocol";
 import { isPreviewError, PreviewError } from "./previewFailure";
@@ -62,7 +63,7 @@ export async function httpByteSource(
 ): Promise<ByteSource> {
   let fetched = 0;
   const get = async (range: string, requestSignal = signal) => {
-    const response = await fetch(src, {
+    const response = await t3Fetch(src, {
       headers: { Range: range },
       cache: "no-store",
       signal: requestSignal ?? null,

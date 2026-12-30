@@ -13,13 +13,13 @@ import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { expandGithubEmojiAliases } from "@t3tools/client-runtime/pull-request-markdown";
 import { pullRequestReviewerEntries } from "@t3tools/client-runtime/pull-request-reviewers";
 import { matchesPullRequestCommentFilter } from "@t3tools/client-runtime/pull-request-activity-filter";
+import type { GuideDiffFocus } from "@t3tools/client-runtime/review-guide-tour";
 import { orderByTime } from "@t3tools/client-runtime/time-order";
 import {
   allowedPullRequestUpdateMethods,
   canPerformPullRequestAction,
   type PullRequestActionSubject,
 } from "@t3tools/client-runtime/pull-request-actions";
-
 import {
   isEscapedAlertQuote,
   isMarkdownHardBreak,
@@ -33,10 +33,14 @@ import {
   type ChangeRequestTerminology,
 } from "@t3tools/client-runtime/source-control-clients";
 import * as Schema from "effect/Schema";
-import type { AsyncResult } from "effect/reactivity";
+import type * as AsyncResult from "effect/reactivity/AsyncResult";
 import {
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
-  GitCommandError,
+  type PullRequestContextMetadata,
+} from "@t3tools/contracts/composerContext";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import { GitCommandError, type VcsRef } from "@t3tools/contracts/git";
+import {
   PullRequestDetail,
   PullRequestOperationError,
   type PullRequestAction,
@@ -46,34 +50,30 @@ import {
   type PullRequestComment,
   type PullRequestActivity,
   type PullRequestCommit,
-  type PullRequestContextMetadata,
   type PullRequestDetailView,
   type PullRequestMergeability,
   type PullRequestReaction,
   type PullRequestMergeMethod,
   type PullRequestRef,
-  type PullRequestRefusal,
-  type RepositoryIdentity,
   type PullRequestConversationThread,
   type PullRequestReviewThread,
   type PullRequestState,
   type PullRequestUpdateMethod,
-  SourceControlProviderKind,
-  type ThreadLinkedPullRequest,
-  type ThreadPullRequestLink,
-  type VcsRef,
-} from "@t3tools/contracts";
+  type PullRequestRefusal,
+} from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type {
+  ThreadLinkedPullRequest,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts/threadPullRequest";
 import {
   resolveThreadCurrentPullRequestLink,
   threadPullRequestKeysEqual,
   visibleThreadPullRequests,
 } from "@t3tools/client-runtime/thread-pull-requests";
-
 import { type M, mSource, msg, select } from "gt-react";
-
 import type { MessageResolver } from "~/i18n/messages";
 import { inferReviewCommentFenceLanguage, type ReviewCommentContext } from "~/reviewCommentContext";
-
 import { changeRequestTermKind } from "./changeRequestTerm";
 
 export const PULL_REQUEST_MERGE_METHOD_LABELS: Record<PullRequestMergeMethod, string> = {
@@ -386,9 +386,13 @@ export function resolveThreadPanelPullRequestAction(
   return canPerformPullRequestAction(detail, "merge") ? "merge" : null;
 }
 
+// One saved order for the Summary comments and the Timeline, kept across pull requests.
+export const PULL_REQUEST_COMMENT_ORDER_STORAGE_KEY = "t3code:pull-request-comment-order:v1";
+export const PullRequestCommentOrderSchema = Schema.Literals(["newest", "oldest"]);
+
 export function orderPullRequestComments<T extends { readonly createdAt: string }>(
   comments: ReadonlyArray<T>,
-  order: "newest" | "oldest",
+  order: typeof PullRequestCommentOrderSchema.Type,
 ): ReadonlyArray<T> {
   return order === "newest" ? comments.toReversed() : comments;
 }
@@ -1434,6 +1438,13 @@ export function buildPullRequestContext(input: PullRequestContextMetadata): Revi
   return pullRequestContextComment(input, []);
 }
 
+/** A file the Code tab is asked to show, at one of its lines when given. `nonce` tells asks apart. */
+export interface PullRequestCodeReveal {
+  readonly path: string;
+  readonly at?: GuideDiffFocus | undefined;
+  readonly nonce: number;
+}
+
 /** A remark the reader can bring into the chat: a conversation on a line, or one comment. */
 export type PullRequestChatSubject = Extract<PullRequestFinding, { kind: "thread" | "comment" }>;
 
@@ -1602,7 +1613,7 @@ export function buildAddSelectionToAgentHandoff(input: {
   readonly request: string;
 }): FixFindingsHandoff {
   return {
-    prompt: bounded(input.request),
+    prompt: input.request,
     reviewComments: [
       pullRequestContextComment(input, []),
       {
@@ -1807,8 +1818,6 @@ export function pullRequestActionNeedsHostRefresh(action: PullRequestAction): bo
   return ACTION_NEEDS_HOST_REFRESH[action];
 }
 
-type SnapshotStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
-
 export function resolvePullRequestReferenceHost(
   reference: PullRequestRef,
   identity: RepositoryIdentity | null | undefined,
@@ -1818,99 +1827,11 @@ export function resolvePullRequestReferenceHost(
   return host === null ? reference : { ...reference, host };
 }
 
-interface PullRequestDetailSnapshotRef {
-  readonly host?: string | undefined;
-  readonly projectId: string;
-  readonly repository: string;
-  readonly number: number;
-}
-
-const pullRequestDetailSnapshotKey = (
-  environmentId: string,
-  reference: PullRequestDetailSnapshotRef,
-) =>
-  reference.host
-    ? `t3.pullRequests.detail:${JSON.stringify([environmentId, reference.projectId, reference.host.toLowerCase(), reference.repository.toLowerCase(), reference.number])}`
-    : `t3.pullRequests.detail:${environmentId}:${reference.projectId}:${reference.repository}#${reference.number}`;
-
-const decodeDetailSnapshot = Schema.decodeUnknownOption(PullRequestDetail);
-
-export function readPullRequestDetailSnapshot(
-  storage: SnapshotStorage | undefined,
-  environmentId: string,
-  reference: PullRequestDetailSnapshotRef,
-): PullRequestDetail | null {
-  try {
-    const raw =
-      storage?.getItem(pullRequestDetailSnapshotKey(environmentId, reference)) ??
-      (reference.host === undefined
-        ? null
-        : storage?.getItem(
-            pullRequestDetailSnapshotKey(environmentId, { ...reference, host: undefined }),
-          ));
-    if (!raw) return null;
-    const decoded = decodeDetailSnapshot(JSON.parse(raw));
-    return decoded._tag === "Some"
-      ? resolveDisplayedPullRequestDetail({ live: null, cached: decoded.value, reference })
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-const PULL_REQUEST_DETAIL_SNAPSHOT_INDEX_KEY = "t3.pullRequests.recentDetails";
-const PULL_REQUEST_DETAIL_SNAPSHOT_LIMIT = 20;
-
-function readPullRequestDetailSnapshotIndex(storage: SnapshotStorage): string[] {
-  try {
-    const keys: unknown = JSON.parse(
-      storage.getItem(PULL_REQUEST_DETAIL_SNAPSHOT_INDEX_KEY) ?? "[]",
-    );
-    return Array.isArray(keys) ? keys.filter((key): key is string => typeof key === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-export function writePullRequestDetailSnapshot(
-  storage: SnapshotStorage | undefined,
-  environmentId: string,
-  reference: PullRequestDetailSnapshotRef,
-  detail: PullRequestDetail,
-): void {
-  if (!storage) return;
-  try {
-    const key = pullRequestDetailSnapshotKey(environmentId, reference);
-    const recent = readPullRequestDetailSnapshotIndex(storage).filter((entry) => entry !== key);
-    recent.push(key);
-    for (const evicted of recent.splice(0, recent.length - PULL_REQUEST_DETAIL_SNAPSHOT_LIMIT)) {
-      storage.removeItem(evicted);
-    }
-    storage.setItem(PULL_REQUEST_DETAIL_SNAPSHOT_INDEX_KEY, JSON.stringify(recent));
-    storage.setItem(key, JSON.stringify(detail));
-  } catch {}
-}
-
-export function resolveDisplayedPullRequestDetail(input: {
-  readonly live: PullRequestDetail | null;
-  readonly cached: PullRequestDetail | null;
-  readonly reference: PullRequestDetailSnapshotRef;
-}): PullRequestDetail | null {
-  if (input.live !== null) return input.live;
-  if (
-    input.cached === null ||
-    input.cached.projectId !== input.reference.projectId ||
-    input.cached.repository.toLowerCase() !== input.reference.repository.toLowerCase() ||
-    input.cached.number !== input.reference.number
-  ) {
-    return null;
-  }
-  if (input.reference.host === undefined) return input.cached;
-  const link = sourceControlClients.parseChangeRequestUrl(input.cached.url)?.link;
-  return link !== undefined && (link.authority ?? link.host) === input.reference.host.toLowerCase()
-    ? input.cached
-    : null;
-}
+export {
+  readPullRequestDetailSnapshot,
+  resolveDisplayedPullRequestDetail,
+  writePullRequestDetailSnapshot,
+} from "./pullRequestSnapshotStorage";
 
 export function pullRequestTabUsesActivity(tab: PullRequestDetailTab): boolean {
   return tab !== "guide" && tab !== "artifacts";

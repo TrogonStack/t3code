@@ -1,7 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { CommandId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -96,7 +97,9 @@ if (args[2] === "acquire") {
           commit: "ab".repeat(20),
           branch: "first",
         };
+        assert.isFalse(yield* service.isManagedPath(checkout));
         assert.deepEqual(yield* service.acquire(firstClaim), { path: checkout, refName: "first" });
+        assert.isTrue(yield* service.isManagedPath(checkout));
         const binding = JSON.stringify({ worktreePath: checkout });
         yield* sql`
         INSERT INTO orchestration_v2_projection_threads (thread_id, payload_json)
@@ -560,5 +563,12 @@ it.effect(
       assert.isTrue(yield* service.isGuestWorkspacePath(path.join(alias, "future-file")));
       assert.isTrue(yield* service.isGuestWorkspacePath(fixture, "subtree"));
       assert.isFalse(yield* service.isGuestWorkspacePath(path.join(fixture, "unrelated")));
+
+      const laterControl = path.join(fixture, "later-control");
+      yield* fs.makeDirectory(laterControl);
+      assert.isFalse(yield* service.isGuestWorkspacePath(laterControl));
+      yield* sql`INSERT INTO broker_sandbox_conversations (thread_id,resource_id,request_id,project_id,provider_instance_id,control_root,created_at_ms) VALUES ('later-thread','sandbox','later-request','project','agent',${laterControl},1)`;
+      yield* service.invalidateGuestWorkspaceRoots;
+      assert.isTrue(yield* service.isGuestWorkspacePath(laterControl));
     }).pipe(Effect.provide(fixtureLayer)),
 );

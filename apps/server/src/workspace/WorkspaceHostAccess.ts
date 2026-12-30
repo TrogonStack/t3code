@@ -40,10 +40,8 @@ export class WorkspaceHostAccess extends Context.Reference<
     ),
 }) {}
 
-export const assertPath = Effect.fn("WorkspaceHostAccess.assertPath")(function* (
-  target: string,
-  scope: Scope = "entry",
-) {
+// Untraced: guard called on every host filesystem, Git, and search path inside already-traced operations.
+export const assertPath = Effect.fnUntraced(function* (target: string, scope: Scope = "entry") {
   const isGuestPath = yield* WorkspaceHostAccess;
   const restricted = yield* isGuestPath(target, scope);
   if (restricted) return yield* new WorkspaceHostAccessError({ reason: "guest-workspace" });

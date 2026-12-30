@@ -5,7 +5,9 @@ import {
   isTailnetHost,
   normalizeHostname,
 } from "@t3tools/shared/hostClassification";
-import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts";
+import type { NatsRoute } from "@t3tools/shared/natsRoute";
+import { parseUrl } from "@t3tools/shared/url";
+import type { DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
 import * as Option from "effect/Option";
 
 import {
@@ -31,9 +33,10 @@ export type ConnectionRouteKind =
   | "tailnet"
   | "vpn"
   | "public"
+  | "nats"
   | "ssh";
 
-const RELAY_ROUTE_ID = "relay";
+export const RELAY_ROUTE_ID = "relay";
 
 export function connectionRouteId(target: ConnectionTarget): string {
   switch (target._tag) {
@@ -50,6 +53,9 @@ export function connectionRouteId(target: ConnectionTarget): string {
 export function connectionRoutes(entry: ConnectionCatalogEntry): ReadonlyArray<ConnectionRoute> {
   return [{ target: entry.target, profile: entry.profile }, ...(entry.alternateRoutes ?? [])];
 }
+
+export const natsRoutes = (entry: ConnectionCatalogEntry): ReadonlyArray<NatsRoute> =>
+  connectionRoutes(entry).flatMap((route) => natsRouteOf(route) ?? []);
 
 export function entryWithRoutes(
   entry: ConnectionCatalogEntry,
@@ -121,7 +127,7 @@ function routeHostname(route: ConnectionRoute): string | null {
   }
 }
 
-function directAddressKind(hostname: string, tailscale = false) {
+export function directAddressKind(hostname: string, tailscale = false) {
   if (isLocalLoopbackHost(hostname)) return "loopback";
   if (tailscale || isTailnetHost(hostname)) return "tailnet";
   if (isSharedAddressSpaceHost(hostname)) return "vpn";
@@ -142,6 +148,7 @@ export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind
       const hostname = routeHostname(route);
       if (hostname === null) return "public";
       const profile = Option.getOrNull(route.profile);
+      if (profile?._tag === "BearerConnectionProfile" && profile.nats !== undefined) return "nats";
       return directAddressKind(
         hostname,
         profile?._tag === "BearerConnectionProfile" && profile.network === "tailscale",
@@ -208,8 +215,9 @@ const ROUTE_KIND_RANK: Record<ConnectionRouteKind, number> = {
   tailnet: 2,
   vpn: 2,
   public: 3,
-  ssh: 4,
-  relay: 5,
+  nats: 4,
+  ssh: 5,
+  relay: 6,
 };
 
 export function insertRoute(
@@ -245,13 +253,42 @@ export function findRouteToSameAddress(
   route: ConnectionRoute,
 ): ConnectionRoute | undefined {
   const key = routeAddressKey(route);
-  return key === null ? undefined : routes.find((existing) => routeAddressKey(existing) === key);
+  if (key === null) return undefined;
+  return (
+    routes.find((existing) => routeAddressKey(existing) === key) ??
+    routes.find((existing) => lacksHostKeyOf(existing, route))
+  );
+}
+
+const natsRouteOf = ({ profile }: ConnectionRoute): NatsRoute | undefined => {
+  const saved = Option.getOrNull(profile);
+  return saved?._tag === "BearerConnectionProfile" ? saved.nats : undefined;
+};
+
+/**
+ * Saved before links carried the host's key. It cannot connect anymore, so a link that is otherwise
+ * the same, sign-in included, has to be able to replace it.
+ */
+function lacksHostKeyOf(existing: ConnectionRoute, route: ConnectionRoute): boolean {
+  const saved = natsRouteOf(existing);
+  const incoming = natsRouteOf(route);
+  if (saved === undefined || saved.hostKey !== undefined || incoming === undefined) return false;
+  const { hostKey: _hostKey, unencrypted: _unencrypted, ...rest } = incoming;
+  return JSON.stringify(saved) === JSON.stringify(rest);
 }
 
 function routeAddressKey(route: ConnectionRoute): string | null {
   const profile = Option.getOrNull(route.profile);
   switch (profile?._tag) {
     case "BearerConnectionProfile":
+      // Pairing only gets this far when the host proved the key in the link, so a new sign-in for
+      // the same key still leads to the same host.
+      if (profile.nats !== undefined) {
+        const { server, environmentId, subjectPrefix, hostKey } = profile.nats;
+        return hostKey === undefined
+          ? `nats:${JSON.stringify(profile.nats)}`
+          : `nats:${JSON.stringify([server, environmentId, subjectPrefix ?? null, hostKey])}`;
+      }
       return `bearer:${profile.httpBaseUrl.replace(/\/+$/, "")}`;
     case "SshConnectionProfile":
       return `ssh:${sshTargetKey(profile.target)}`;
@@ -260,13 +297,15 @@ function routeAddressKey(route: ConnectionRoute): string | null {
   }
 }
 
-const T3_CONNECT_NAME = "T3 Connect";
+export const T3_CONNECT_NAME = "T3 Connect";
 
-/** @public */
-export function connectionRouteLabelText(route: ConnectionRoute, resolve: M = mSource): string {
-  switch (connectionRouteKind(route)) {
-    case "relay":
-      return T3_CONNECT_NAME;
+/** What a direct address is called; a public one by its hostname. */
+export function addressLabelText(
+  kind: ReturnType<typeof directAddressKind>,
+  httpBaseUrl: string | null,
+  resolve: M = mSource,
+): string {
+  switch (kind) {
     case "loopback":
       return resolve(msg("This device"));
     case "lan":
@@ -274,19 +313,35 @@ export function connectionRouteLabelText(route: ConnectionRoute, resolve: M = mS
     case "tailnet":
       // Tailscale Serve answers over HTTPS on the machine's name; the same machine's
       // plain address is another route, so the two are told apart.
-      return routeHttpBaseUrl(route)?.startsWith("https:") === true
+      return httpBaseUrl?.startsWith("https:") === true
         ? resolve(msg("Tailscale HTTPS"))
         : "Tailscale";
     case "vpn":
       return "VPN";
+    case "public":
+      return (
+        (httpBaseUrl === null ? null : (parseUrl(httpBaseUrl)?.hostname ?? null)) ??
+        resolve(msg("Remote link"))
+      );
+  }
+}
+
+/** @public */
+export function connectionRouteLabelText(route: ConnectionRoute, resolve: M = mSource): string {
+  const kind = connectionRouteKind(route);
+  switch (kind) {
+    case "relay":
+      return T3_CONNECT_NAME;
     case "ssh": {
       const profile = Option.getOrNull(route.profile);
       return profile?._tag === "SshConnectionProfile"
         ? `SSH ${profile.target.username ? `${profile.target.username}@` : ""}${profile.target.hostname}`
         : "SSH";
     }
-    case "public":
-      return routeHostname(route) ?? resolve(msg("Remote link"));
+    case "nats":
+      return "NATS";
+    default:
+      return addressLabelText(kind, routeHttpBaseUrl(route), resolve);
   }
 }
 
@@ -295,8 +350,20 @@ export function connectionRouteAddress(route: ConnectionRoute): string | null {
     const profile = Option.getOrNull(route.profile);
     return profile?._tag === "SshConnectionProfile" ? profile.target.alias : null;
   }
-  return routeHttpBaseUrl(route);
+  const profile = Option.getOrNull(route.profile);
+  return profile?._tag === "BearerConnectionProfile" && profile.nats !== undefined
+    ? profile.nats.server
+    : routeHttpBaseUrl(route);
 }
+
+/**
+ * Whether a person can edit the main route's address: T3 Connect manages its own, and a NATS one
+ * comes from the pairing link with its sign-in.
+ */
+export const hasEditableAddress = (entry: ConnectionCatalogEntry) =>
+  !hasRelayRoute(entry) &&
+  entry.target._tag === "BearerConnectionTarget" &&
+  connectionRouteKind(entry) !== "nats";
 
 /** Learned routes alone must not make relay environments manually retryable. */
 export const hasSavedBearerRoute = (entry: ConnectionCatalogEntry) =>
@@ -510,6 +577,26 @@ export function credentialConnectionId(connectionId: string): string {
 export function isLearned(route: ConnectionRoute): boolean {
   const profile = Option.getOrNull(route.profile);
   return profile?._tag === "BearerConnectionProfile" && profile.learned === true;
+}
+
+/**
+ * The route whose address the user typed, and can change. One found through another route borrows
+ * that route's sign-in, and T3 Connect keeps its own routes current.
+ */
+export const typedAddressRoute = (entry: ConnectionCatalogEntry): ConnectionRoute | undefined =>
+  connectionRoutes(entry).find(
+    (route) =>
+      route.target._tag === "BearerConnectionTarget" &&
+      !isLearned(route) &&
+      connectionRouteKind(route) !== "nats",
+  );
+
+/** Whether a route's address can be changed here. T3 Connect keeps the ones it knows current. */
+export function canEditRouteAddress(entry: ConnectionCatalogEntry, routeId: string): boolean {
+  const typed = typedAddressRoute(entry);
+  return (
+    typed !== undefined && !hasRelayRoute(entry) && connectionRouteId(typed.target) === routeId
+  );
 }
 
 export function isRelayLearnedRoute(route: ConnectionRoute): boolean {

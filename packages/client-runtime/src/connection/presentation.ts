@@ -1,4 +1,4 @@
-import type { ServerConfig } from "@t3tools/contracts";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as Option from "effect/Option";
 import { mSource, msg } from "gt-i18n";
@@ -150,6 +150,35 @@ export function connectionStatusTitle(
   return connectionStatusText({ ...connection, error: null }, resolve);
 }
 
+/** An environment's status in a list: one short line. Its own page says what went wrong. */
+export function connectionListStatus(
+  connection: Pick<EnvironmentConnectionPresentation, "phase"> & {
+    readonly error: string | null;
+    readonly awaitingApproval?: boolean | undefined;
+  },
+  enabled: boolean,
+  resolve: M = mSource,
+): string {
+  if (!enabled && connection.phase !== "unsupported") {
+    return resolve(msg({ context: "environment is switched off" })`Off`);
+  }
+  if (connection.error !== null && connection.awaitingApproval !== true) {
+    if (connection.phase === "connecting" || connection.phase === "reconnecting") {
+      return resolve(msg("Can't connect · trying again"));
+    }
+    if (connection.phase === "error") return resolve(msg("Can't connect"));
+  }
+  return connectionStatusTitle(
+    {
+      phase: connection.phase,
+      error: null,
+      traceId: null,
+      ...(connection.awaitingApproval === true ? { awaitingApproval: true } : {}),
+    },
+    resolve,
+  );
+}
+
 /**
  * The T3 Connect address wins whenever it is known: it works for agents anywhere, while the
  * connected route is often a LAN or loopback address. SSH routes ride a local forward that
@@ -212,7 +241,7 @@ export function connectionCatalogDisplayUrl(entry: ConnectionCatalogEntry): stri
       return null;
     case "BearerConnectionTarget":
       return Option.isSome(entry.profile) && entry.profile.value._tag === "BearerConnectionProfile"
-        ? entry.profile.value.httpBaseUrl
+        ? (entry.profile.value.nats?.server ?? entry.profile.value.httpBaseUrl)
         : null;
     case "SshConnectionTarget":
       return Option.isSome(entry.profile) && entry.profile.value._tag === "SshConnectionProfile"

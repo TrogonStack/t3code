@@ -1,3 +1,4 @@
+import { NatsStatus, NatsStatusInput } from "./nats.ts";
 import {
   InboxOutboxAction,
   InboxPatchInput,
@@ -15,6 +16,7 @@ import {
   BrokerSandboxExecInput,
   BrokerSandboxExecResult,
   BrokerSandboxList,
+  BrokerSandboxListInput,
   BrokerSandboxListConversationsInput,
   BrokerSandboxListConversationsResult,
   BrokerSandboxResource,
@@ -275,6 +277,7 @@ import {
   GuestShareCreateError,
   GuestShareCreateInput,
   GuestShareCreateResult,
+  GuestShareListResult,
 } from "./guestShare.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
 import {
@@ -476,6 +479,7 @@ import {
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
+import { WrappedHistory, WrappedReadError } from "./wrapped.ts";
 import {
   StorageCleanupReport,
   DatabaseReclaimError,
@@ -748,6 +752,7 @@ export const WS_METHODS = {
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
+  serverGetWrappedHistory: "server.getWrappedHistory",
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
@@ -762,6 +767,7 @@ export const WS_METHODS = {
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksSubscribeClock: "scheduledTasks.subscribeClock",
+  serverSubscribeNatsStatus: "server.subscribeNatsStatus",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
@@ -774,6 +780,7 @@ export const WS_METHODS = {
   secretsStorePasted: "secrets.storePasted",
   agentFeedbackAnswerRequest: "agentFeedback.answerRequest",
   guestShareCreate: "guestShare.create",
+  guestShareList: "guestShare.list",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
 
@@ -1389,7 +1396,7 @@ const WsSandboxesListConversationsRpc = Rpc.make(WS_METHODS.sandboxesListConvers
 });
 
 const WsSandboxesListRpc = Rpc.make(WS_METHODS.sandboxesList, {
-  payload: Schema.Struct({}),
+  payload: BrokerSandboxListInput,
   success: BrokerSandboxList,
   error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
 });
@@ -1399,7 +1406,7 @@ const WsSandboxesCreateRpc = Rpc.make(WS_METHODS.sandboxesCreate, {
   error: Schema.Union([BrokerSandboxError, EnvironmentAuthorizationError]),
 });
 const WsSandboxesServiceStatusRpc = Rpc.make(WS_METHODS.sandboxesServiceStatus, {
-  payload: Schema.Struct({}),
+  payload: BrokerSandboxListInput,
   success: SandboxServiceStatus,
   error: EnvironmentAuthorizationError,
 });
@@ -1494,6 +1501,12 @@ const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates
   payload: Schema.Struct({}),
   success: UsagePricing,
   error: EnvironmentAuthorizationError,
+});
+
+const WsServerGetWrappedHistoryRpc = Rpc.make(WS_METHODS.serverGetWrappedHistory, {
+  payload: Schema.Struct({}),
+  success: WrappedHistory,
+  error: Schema.Union([EnvironmentAuthorizationError, WrappedReadError]),
 });
 
 const WsServerSignalProcessRpc = Rpc.make(WS_METHODS.serverSignalProcess, {
@@ -2888,6 +2901,13 @@ const WsScheduledTasksSubscribeClockRpc = Rpc.make(WS_METHODS.scheduledTasksSubs
   stream: true,
 });
 
+const WsServerSubscribeNatsStatusRpc = Rpc.make(WS_METHODS.serverSubscribeNatsStatus, {
+  payload: NatsStatusInput,
+  success: NatsStatus,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsScheduledTasksUpsertRpc = Rpc.make(WS_METHODS.scheduledTasksUpsert, {
   payload: ScheduledTaskUpsertInput,
   success: ScheduledTaskMutationResult,
@@ -2944,6 +2964,12 @@ const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
   error: Schema.Union([GuestShareCreateError, EnvironmentAuthorizationError]),
+});
+
+const WsGuestShareListRpc = Rpc.make(WS_METHODS.guestShareList, {
+  payload: Schema.Struct({}),
+  success: GuestShareListResult,
+  error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
 });
 
 const WsSecretsAnswerRequestRpc = Rpc.make(WS_METHODS.secretsAnswerRequest, {
@@ -3018,6 +3044,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsIssueTrackersConnectRpc,
   WsIssueTrackersBindProjectRpc,
   WsGuestShareCreateRpc,
+  WsGuestShareListRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,
   WsServerGetSandboxInventoryRpc,
@@ -3101,6 +3128,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
+  WsServerGetWrappedHistoryRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
@@ -3114,6 +3142,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsDeleteDefinitionRpc,
   WsScheduledTasksSubscribeRpc,
   WsScheduledTasksSubscribeClockRpc,
+  WsServerSubscribeNatsStatusRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,

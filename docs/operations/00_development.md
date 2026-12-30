@@ -107,6 +107,44 @@ Set `gitCommand` to the absolute Git executable in the pinned image to enable th
 
 Guest slots support provider turns over ACP. Host-side terminals, project setup, and checkpoints are disabled for guest slots. T3 confirms deletion of the guest lease before releasing its slot when you remove the workspace.
 
+### TrogoN sandboxes (fork)
+
+Install `sandbox` for the account that runs the T3 server and set `T3CODE_SANDBOX_CONFIG` on the server to the absolute path of an operator-controlled JSON file:
+
+```json
+{
+  "binary": "/usr/local/bin/sandbox",
+  "profile": "demo",
+  "images": { "firecracker": "guest:base" }
+}
+```
+
+The server asks `sandbox describe` which providers the profile offers. `provider` limits the profile to one of them, and `image` sets that provider's image; `image` without `provider` is a configuration error. `images` overrides the image per provider; without an override the platform's default applies. A provider without a usable image, or one that cannot block all network access, is listed but cannot create sandboxes. Add a `conversation` object with `projectId` and `modelSelection` to allow conversations in a sandbox.
+
+To reach the sandbox broker over NATS instead, without the CLI or gateway, replace `binary` and `profile` with `nats`:
+
+```json
+{
+  "nats": {
+    "tenant": "acme",
+    "url": "tls://nats.example.com:4222",
+    "credentials": "/etc/t3code/sandbox.creds",
+    "apiKey": { "provider": "onepassword", "reference": "op://vault/sandbox/api-key" }
+  },
+  "images": { "firecracker": "guest:base" }
+}
+```
+
+`credentials` (a NATS `.creds` file) and `apiKey` are each an absolute file path or a reference to a configured secret provider, never the secret itself. Omit `url` to use the server's own NATS connection from Settings or `T3CODE_NATS_URL`, including its sign-in unless `credentials` replaces it. A `url` here gets no sign-in but `credentials`. With `credentials`, only the address is taken from the server's connection.
+
+`apiKey` needs `url` or `T3CODE_NATS_URL`: an address saved in Settings can be changed by whoever edits Settings, so the key is never sent there. Without a key, whoever edits that address also chooses where new sandboxes run; set `url` to prevent it. The NATS subject prefix does not apply to sandbox subjects.
+
+The NATS user needs to publish `sandbox.capability.list`, `sandbox.operation.capabilities`, `sandbox.lease.request`, `sandbox.lease.get_by_name`, `sandbox.lease.run_command.*` and `sandbox.lease.delete.*`, and to subscribe to `_INBOX.>`. Give each tenant its own user: the broker does not limit subjects to a tenant.
+
+Sandboxes belong to the tenant and URL, or CLI and profile, that created them. After changing either, the old ones are listed but cannot be changed. An older T3 Code cannot manage sandboxes created over NATS, so delete them before downgrading, or let them expire.
+
+A CLI or broker without `describe` only works with `provider` set to `e2b` and an `image`. Apps that predate provider selection show E2B sandboxes only. Restart the T3 server after editing the file.
+
 ### Reusable dev credential
 
 Only use this on a hostname where you trust every service (browsers share cookies across ports on the same hostname). Generate one secret once and put it in the main checkout's gitignored `.env` (which `t3.json` links into worktrees):

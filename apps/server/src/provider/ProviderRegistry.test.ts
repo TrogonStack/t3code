@@ -4,7 +4,6 @@ import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { describe, it, assert, expect } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -23,21 +22,19 @@ import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ServerProvider, type ServerProviderUpdateState } from "@t3tools/contracts/server";
 import {
-  EnvironmentId,
   ClaudeSettings,
   CodexSettings,
   DEFAULT_SERVER_SETTINGS,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ServerSettings,
-  ServerProvider,
-  type ServerProviderSlashCommand,
-  type ServerProviderUpdateState,
   type ServerSettings as ContractServerSettings,
-} from "@t3tools/contracts";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import { ChildProcessSpawner } from "effect/process";
+} from "@t3tools/contracts/settings";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { WindowsShellEnvironment } from "@t3tools/shared/shell";
 import { deepMerge } from "@t3tools/shared/Struct";
@@ -50,7 +47,17 @@ import {
   type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
-import { checkClaudeProviderStatus, probeClaudeWorkspaceSnapshot } from "./ClaudeProvider.ts";
+import {
+  listClaudeBedrockModels,
+  resolveClaudeBedrockGateway,
+} from "./Drivers/ClaudeEndpointModels.ts";
+import { resolveClaudeProcessSettings } from "./Drivers/ClaudeHome.ts";
+import {
+  type ClaudeCapabilitiesProbe,
+  checkClaudeProviderStatus,
+  makePendingClaudeProvider,
+  probeClaudeWorkspaceSnapshot,
+} from "./ClaudeProvider.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -68,6 +75,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
+  hydrateCachedProvider,
   readProviderStatusCache,
   resolveProviderStatusCachePath,
   writeProviderStatusCache,
@@ -86,6 +94,7 @@ import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/
 import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ProviderHostPathWatcher from "./ProviderHostPathWatcher.ts";
+import { runUnlessUpdating } from "./providerMaintenanceCommandCoordinator.ts";
 import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { providerHostEnvironment } from "../policy/managedProviders.ts";
 
@@ -322,17 +331,7 @@ function booleanDescriptor(id: string, label: string) {
   };
 }
 
-type TestClaudeCapabilities = {
-  readonly email: string | undefined;
-  readonly subscriptionType: string | undefined;
-  readonly tokenSource: string | undefined;
-  readonly apiKeySource: string | undefined;
-  readonly apiProvider: string | undefined;
-  readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
-  readonly models?: ReadonlyArray<ModelInfo>;
-};
-
-function claudeCapabilities(overrides: Partial<TestClaudeCapabilities> = {}) {
+function claudeCapabilities(overrides: Partial<ClaudeCapabilitiesProbe> = {}) {
   return () =>
     Effect.succeed({
       email: undefined,
@@ -622,6 +621,35 @@ it.layer(
   Layer.mergeAll(layerTestNodeServices, ServerSettingsModule.layerTest(), layerTestHttpClient),
 )("ProviderRegistry", (it) => {
   describe("checkCodexProviderStatus", () => {
+    it.effect.each([
+      { reasoningEffort: "low", expected: "low" },
+      { reasoningEffort: "none", expected: "high" },
+    ])(
+      "uses a configured Codex effort of $reasoningEffort only on models that advertise it",
+      ({ reasoningEffort, expected }) =>
+        Effect.gen(function* () {
+          const status = yield* checkCodexProviderStatus(
+            decodeCodexSettings({ customModels: ["private-model"] }),
+            () => Effect.succeed(makeCodexProbeSnapshot({ reasoningEffort })),
+          );
+          const defaults = status.models.map((model) => {
+            const effort = model.capabilities?.optionDescriptors?.find(
+              (descriptor) => descriptor.id === "reasoningEffort",
+            );
+            assert.ok(effort?.type === "select");
+            return [
+              model.slug,
+              effort.currentValue,
+              effort.options.filter((option) => option.isDefault).map((option) => option.id),
+            ];
+          });
+          assert.deepEqual(defaults, [
+            ["gpt-live-codex", expected, [expected]],
+            ["private-model", "high", ["high"]],
+          ]);
+        }),
+    );
+
     it.effect("uses the app-server account and model list for provider status", () =>
       Effect.gen(function* () {
         const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
@@ -2081,6 +2109,8 @@ it.layer(
         const updateEvents = yield* Ref.make<ReadonlyArray<string>>([]);
         const hookFails = yield* Ref.make(false);
         const installerRefreshes = yield* Ref.make(0);
+        // The lock is machine-wide, so another run of this test must not share it.
+        const installerLockKey = `shared-installer-${process.pid}`;
         const settings = yield* ServerSettingsModule.ServerSettingsService;
         const makeInstance = (name: string) =>
           Effect.gen(function* () {
@@ -2124,7 +2154,17 @@ it.layer(
                       // Both instances sit on one installation.
                       refreshLatestVersionSource: {
                         key: "shared-installer",
-                        run: Ref.update(installerRefreshes, (count) => count + 1),
+                        lockKey: installerLockKey,
+                        // Counts twice if the refresh does not hold the lock, so an updater could start.
+                        run: Ref.update(installerRefreshes, (count) => count + 1).pipe(
+                          Effect.andThen(
+                            runUnlessUpdating(
+                              installerLockKey,
+                              Ref.update(installerRefreshes, (count) => count + 1),
+                            ),
+                          ),
+                          Effect.asVoid,
+                        ),
                       },
                     }),
                   ),
@@ -2298,6 +2338,16 @@ it.layer(
             refreshed.map((provider) => provider.instanceId),
             first.instance.instanceId,
           );
+
+          // A check during an update leaves the installer alone; the next one refreshes it.
+          yield* ProviderLatestVersions.ProviderLatestVersions.use((versions) =>
+            versions.invalidate("shared-installer"),
+          );
+          const refreshesBefore = yield* Ref.get(installerRefreshes);
+          yield* runUnlessUpdating(installerLockKey, registry.invalidateModelCaches({}));
+          assert.strictEqual(yield* Ref.get(installerRefreshes), refreshesBefore);
+          yield* registry.invalidateModelCaches({});
+          assert.strictEqual(yield* Ref.get(installerRefreshes), refreshesBefore + 1);
         }).pipe(
           Effect.provide(
             ProviderRegistry.layer.pipe(
@@ -2575,6 +2625,110 @@ it.layer(
         }),
     );
 
+    it.effect("publishes a usage access answer for an instance the registry kept live", () =>
+      Effect.gen(function* () {
+        const driverKind = ProviderDriverKind.make("pi");
+        const instanceId = ProviderInstanceId.make("usage-access");
+        // Like a driver that already asked for access, it has nothing new to publish.
+        const snapshot = {
+          instanceId,
+          driver: driverKind,
+          status: "ready",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated" },
+          checkedAt: "2026-10-03T00:00:00.000Z",
+          version: "1.0.0",
+          models: [],
+          slashCommands: [],
+          skills: [],
+          usageLimits: {
+            checkedAt: "2026-10-03T00:00:00.000Z",
+            windows: [],
+            needsUsageAccess: true,
+          },
+        } as const satisfies ServerProvider;
+        const driver: AnyProviderDriver = {
+          driverKind,
+          metadata: { displayName: "Usage access fixture" },
+          configSchema: Schema.Unknown,
+          defaultConfig: () => ({}),
+          create: () =>
+            Effect.succeed({
+              instanceId,
+              driverKind,
+              enabled: true,
+              displayName: undefined,
+              continuationIdentity: { driverKind, continuationKey: `${driverKind}:usage-access` },
+              snapshot: {
+                resolveMaintenance: () =>
+                  Effect.succeed(
+                    makeManualOnlyProviderMaintenanceCapabilities({
+                      provider: driverKind,
+                      packageName: null,
+                    }),
+                  ),
+                getSnapshot: Effect.succeed(snapshot),
+                refresh: Effect.succeed(snapshot),
+                streamChanges: Stream.empty,
+                applyUsageLimits: () => Effect.void,
+              },
+              orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+              textGeneration: {} as ProviderInstance["textGeneration"],
+            } satisfies ProviderInstance),
+        };
+        const entry = { driver: driverKind, enabled: true };
+        const built = yield* ProviderInstanceRegistry.makeProviderInstanceRegistry({
+          drivers: [driver],
+          configMap: { [instanceId]: entry },
+        }).pipe(
+          Effect.provide(
+            SecretResolver.layer({ drivers: [], secretProviders: Effect.succeed({}) }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const registry = yield* ProviderRegistry.ProviderRegistry;
+          const [unanswered] = yield* registry.getProviders;
+          expect(unanswered?.usageLimits).toEqual(snapshot.usageLimits);
+          const answer = Effect.fnUntraced(function* (
+            usageAccess: "allowed" | "denied",
+            denied: true | undefined,
+          ) {
+            const published = yield* registry.streamChanges.pipe(
+              Stream.filter(([row]) => row?.usageLimits?.usageAccessDenied === denied),
+              Stream.runHead,
+              Effect.forkChild({ startImmediately: true }),
+            );
+            yield* built.mutator.reconcile({ [instanceId]: { ...entry, usageAccess } });
+            yield* Fiber.join(published);
+          });
+          yield* answer("denied", true);
+          yield* answer("allowed", undefined);
+        }).pipe(
+          Effect.provide(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, built.registry),
+              ),
+              Layer.provide(
+                Layer.succeed(
+                  ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator,
+                  built.mutator,
+                ),
+              ),
+            ),
+          ),
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-usage-access-" }).pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      ),
+    );
+
     it.effect("rescans a requested cwd whose snapshot is still current", () =>
       Effect.gen(function* () {
         const h = yield* makeWorkspaceRescanHarness;
@@ -2850,6 +3004,167 @@ it.layer(
           assert.strictEqual(yield* Ref.get(refreshCalls), 4);
         }).pipe(Effect.provide(runtimeServices));
       }),
+    );
+
+    it.effect(
+      "keeps a post-update refresh snapshot when an older streamed snapshot is queued behind a slow cache write",
+      () =>
+        Effect.gen(function* () {
+          const driver = ProviderDriverKind.make("antigravity");
+          const instanceId = ProviderInstanceId.make("antigravity");
+          const make = (version: string, second: number): ServerProvider => ({
+            instanceId,
+            driver,
+            status: "ready",
+            enabled: true,
+            installed: true,
+            auth: { status: "authenticated" },
+            checkedAt: `2026-06-10T00:00:0${second}.000Z`,
+            version,
+            models: [],
+            slashCommands: [],
+            skills: [],
+          });
+          const snapshotRef = yield* Ref.make<ServerProvider>(make("1.6.2", 0));
+          const changes = yield* PubSub.unbounded<ServerProvider>();
+          const publish = (provider: ServerProvider) =>
+            Ref.set(snapshotRef, provider).pipe(Effect.andThen(PubSub.publish(changes, provider)));
+          const instance = {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: { driverKind: driver, continuationKey: "antigravity" },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Ref.get(snapshotRef),
+              refresh: Effect.suspend(() => {
+                const fresh = make("1.6.3", 3);
+                return publish(fresh).pipe(Effect.as(fresh));
+              }),
+              streamChanges: Stream.fromPubSub(changes),
+              applyUsageLimits: () => Effect.void,
+            },
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
+          } satisfies ProviderInstance;
+
+          const gated = yield* Ref.make(false);
+          const writes = yield* Queue.unbounded<Deferred.Deferred<void>>();
+          const layerSlowDisk = Layer.effect(
+            FileSystem.FileSystem,
+            Effect.map(FileSystem.FileSystem, (fs) => ({
+              ...fs,
+              makeTempDirectory: (
+                ...args: Parameters<FileSystem.FileSystem["makeTempDirectory"]>
+              ) =>
+                Effect.gen(function* () {
+                  if (yield* Ref.get(gated)) {
+                    const release = yield* Deferred.make<void>();
+                    yield* Queue.offer(writes, release);
+                    yield* Deferred.await(release);
+                  }
+                  return yield* fs.makeTempDirectory(...args);
+                }),
+            })),
+          ).pipe(Layer.provide(NodeServices.layer));
+
+          const lookupsUntilHold = yield* Ref.make(Infinity);
+          const staleDrained = yield* Deferred.make<void>();
+          yield* Effect.gen(function* () {
+            const registry = yield* ProviderRegistry.ProviderRegistry;
+            assert.strictEqual((yield* registry.getProviders)[0]?.version, "1.6.2");
+            yield* Ref.set(gated, true);
+            yield* publish(make("1.6.2", 1));
+            const streamWrite = yield* Queue.take(writes);
+            yield* publish({
+              ...make("1.6.2", 2),
+              versionAdvisory: {
+                status: "current",
+                currentVersion: "1.6.2",
+                latestVersion: "1.6.2",
+                updateCommand: null,
+                canUpdate: true,
+                checkedAt: "2026-06-10T00:00:02.000Z",
+                message: null,
+              },
+            });
+
+            const update = yield* registry
+              .refreshAfterUpdate(driver, instanceId)
+              .pipe(Effect.forkChild);
+            const probeWrite = yield* Queue.take(writes);
+            assert.strictEqual((yield* registry.getProviders)[0]?.version, "1.6.3");
+            const failedUpdate = {
+              status: "failed",
+              startedAt: "2026-06-10T00:00:03.000Z",
+              finishedAt: "2026-06-10T00:00:04.000Z",
+              message: "update failed",
+              output: null,
+            } satisfies ServerProviderUpdateState;
+            yield* registry.setProviderMaintenanceActionState({
+              instanceIds: [instanceId],
+              action: "update",
+              state: failedUpdate,
+            });
+
+            // The older cache write finishes last, then the queued stale snapshot is handled.
+            yield* Ref.set(gated, false);
+            yield* Deferred.succeed(probeWrite, undefined);
+            assert.strictEqual((yield* Fiber.join(update))[0]?.version, "1.6.3");
+            // Only the stream looks the instance up from here: the stale entry, then the probe's.
+            yield* Ref.set(lookupsUntilHold, 2);
+            yield* Deferred.succeed(streamWrite, undefined);
+            yield* Deferred.await(staleDrained);
+            const finalProvider = (yield* registry.getProviders)[0];
+            assert.strictEqual(finalProvider?.version, "1.6.3");
+            // The dropped snapshot says "current", which would otherwise clear the failure.
+            assert.deepStrictEqual(finalProvider?.updateState, failedUpdate);
+            const { providerStatusCacheDir } = yield* ServerConfig.ServerConfig;
+            const cached = yield* readProviderStatusCache(
+              yield* resolveProviderStatusCachePath({
+                cacheDir: providerStatusCacheDir,
+                instanceId,
+              }),
+            );
+            assert.strictEqual(cached?.version, "1.6.3");
+          }).pipe(
+            Effect.provide(
+              ProviderRegistry.layer.pipe(
+                Layer.provide(layerUnusedMutator),
+                Layer.provideMerge(
+                  Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                    getInstance: (id) =>
+                      Effect.gen(function* () {
+                        if (id !== instanceId) return undefined;
+                        // Hold the streamed probe, or it would repair an overwritten version.
+                        if ((yield* Ref.updateAndGet(lookupsUntilHold, (n) => n - 1)) === 0) {
+                          yield* Deferred.succeed(staleDrained, undefined);
+                          return yield* Effect.never;
+                        }
+                        return instance;
+                      }),
+                    listInstances: Effect.succeed([instance]),
+                    listUnavailable: Effect.succeed([]),
+                    streamChanges: Stream.empty,
+                    subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
+                  }),
+                ),
+                Layer.provideMerge(
+                  ServerConfig.layerTest(process.cwd(), { prefix: "t3-stale-snapshot-" }),
+                ),
+                Layer.provideMerge(layerSlowDisk),
+                Layer.provideMerge(NodeServices.layer),
+              ),
+            ),
+          );
+        }),
     );
 
     it.effect("keeps an enriched snapshot that streams in before a manual refresh returns", () =>
@@ -3505,6 +3820,40 @@ it.layer(
   });
 
   describe("checkClaudeProviderStatus", () => {
+    it.effect("explains a missing Claude binary without exposing wrapper output", () =>
+      Effect.gen(function* () {
+        for (const [stderr, missing] of [
+          ["Error: claude native binary not installed.\nprivate-token", true],
+          ["private-token", false],
+        ] as const) {
+          const status = yield* checkClaudeProviderStatus(defaultClaudeSettings).pipe(
+            Effect.provide(layerMockSpawner(() => ({ stdout: "", stderr, code: 1 }))),
+          );
+          assert.strictEqual(status.status, "error");
+          assert.strictEqual(
+            status.message?.startsWith("Error: claude native binary not installed."),
+            missing,
+          );
+          assert.ok(!status.message?.includes("private-token"));
+        }
+      }),
+    );
+
+    it.effect("reports an unexecutable Claude launcher without disclosing its path", () =>
+      Effect.gen(function* () {
+        const spawner = ChildProcessSpawner.make(() =>
+          Effect.die(Object.assign(new Error("spawn /private/path"), { code: "ENOEXEC" })),
+        );
+        const status = yield* checkClaudeProviderStatus(defaultClaudeSettings).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+        assert.strictEqual(status.status, "error");
+        assert.strictEqual(status.installed, true);
+        assert.ok(status.message?.includes("ENOEXEC"));
+        assert.ok(!status.message?.includes("/private/path"));
+      }),
+    );
+
     it.effect("runs the Claude version and capabilities checks concurrently (#40141)", () =>
       Effect.gen(function* () {
         const versionStarted = yield* Deferred.make<void>();
@@ -3702,7 +4051,312 @@ it.layer(
       ),
     );
 
-    it.effect("uses the settings endpoint before the process endpoint", () =>
+    it.effect("only sends a Bedrock bearer supplied alongside its gateway", () =>
+      Effect.gen(function* () {
+        const host = {
+          CLAUDE_CODE_USE_BEDROCK: "1",
+          ANTHROPIC_BEDROCK_BASE_URL: "https://host.example",
+          AWS_BEARER_TOKEN_BEDROCK: "host-token",
+        };
+        const endpoint = {
+          name: "ANTHROPIC_BEDROCK_BASE_URL",
+          value: "https://instance.example",
+          sensitive: false,
+        };
+        const bearer = {
+          name: "AWS_BEARER_TOKEN_BEDROCK",
+          value: "instance-token",
+          sensitive: true,
+        };
+        for (const [overrides, origin, authorization] of [
+          [[], host.ANTHROPIC_BEDROCK_BASE_URL, "Bearer host-token"],
+          [[endpoint, bearer], endpoint.value, "Bearer instance-token"],
+          [[endpoint], endpoint.value, undefined],
+          [[bearer], host.ANTHROPIC_BEDROCK_BASE_URL, undefined],
+          [[endpoint, { ...bearer, value: "" }], endpoint.value, undefined],
+        ] as const) {
+          const merged = yield* mergeProviderInstanceEnvironment(overrides, host);
+          const gateway = resolveClaudeBedrockGateway(merged, overrides, "linux");
+          assert.isDefined(gateway);
+          const requests: Array<[string, string | undefined]> = [];
+          yield* listClaudeBedrockModels(gateway).pipe(
+            Effect.provideService(
+              HttpClient.HttpClient,
+              HttpClient.make((request) => {
+                requests.push([new URL(request.url).origin, request.headers["authorization"]]);
+                return Effect.succeed(
+                  HttpClientResponse.fromWeb(request, new Response(null, { status: 403 })),
+                );
+              }),
+            ),
+          );
+          assert.deepStrictEqual(requests, [[origin, authorization]]);
+        }
+      }),
+    );
+
+    it.effect(
+      "keeps denied Bedrock profiles out of the Claude catalog and its saved snapshot",
+      () =>
+        Effect.gen(function* () {
+          const base = "https://gateway.example/proxy";
+          const allowed = "global.anthropic.claude-opus-5-5";
+          const unlisted = "global.anthropic.claude-custom";
+          const profile = (inferenceProfileId: string, model: string) => ({
+            inferenceProfileId,
+            inferenceProfileArn: `arn:aws:bedrock:us-east-1:123456789012:inference-profile/${inferenceProfileId}`,
+            models: [
+              { modelArn: `arn:aws:bedrock:us-east-1::foundation-model/anthropic.${model}` },
+            ],
+            status: "ACTIVE",
+          });
+          const denied = profile("global.route-a", "claude-opus-5-6");
+          const extra = profile("global.route-b", "claude-sonnet-5-5");
+          const profiles = [
+            profile(allowed, "claude-opus-5-5"),
+            extra,
+            denied,
+            profile("global.route-c", "claude-sonnet-5-5"),
+            profile("us.route-d", "claude-opus-5-6"),
+          ];
+          const settings = {
+            ...defaultClaudeSettings,
+            customModels: [{ slug: "private-route", name: "Custom" }],
+          };
+          const environment = {
+            CLAUDE_CODE_USE_BEDROCK: "1",
+            ANTHROPIC_BEDROCK_BASE_URL: base + "/",
+            ANTHROPIC_BEDROCK_REGION_PREFIX: "global",
+            ANTHROPIC_DEFAULT_OPUS_MODEL: `${allowed}[1m]`,
+            ANTHROPIC_AUTH_TOKEN: "unrelated",
+          };
+          const identity = {
+            instanceId: ProviderInstanceId.make("claudeAgent_cloud"),
+            driver: ProviderDriverKind.make("claudeAgent"),
+          };
+          const conflictingHost = {
+            CLAUDE_CODE_USE_BEDROCK: "1",
+            ANTHROPIC_BEDROCK_BASE_URL: "https://host.example",
+            ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-6",
+            AWS_BEARER_TOKEN_BEDROCK: "host-token",
+          };
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const programFiles = yield* fs.makeTempDirectoryScoped();
+          const managedDir = path.join(programFiles, "ClaudeCode");
+          yield* fs.makeDirectory(managedDir);
+          yield* fs.writeFileString(
+            path.join(managedDir, "managed-settings.json"),
+            JSON.stringify({ env: environment, apiKeyHelper: "sso-helper" }),
+          );
+          const managedHost = { ProgramFiles: programFiles };
+          const startupSettings = yield* resolveClaudeProcessSettings(
+            settings,
+            undefined,
+            managedHost,
+          );
+          assert.isUndefined(startupSettings.environment.ANTHROPIC_BEDROCK_BASE_URL);
+          const bedrockSettings = startupSettings.bedrock;
+          assert.isDefined(bedrockSettings);
+          const managedGateway = resolveClaudeBedrockGateway(
+            startupSettings.environment,
+            [],
+            "win32",
+            bedrockSettings,
+          );
+          assert.isDefined(managedGateway);
+          const check = (access: "allowed" | "denied" | "helper", host?: NodeJS.ProcessEnv) => {
+            const env = host ?? {
+              ...environment,
+              AWS_BEARER_TOKEN_BEDROCK: access === "helper" ? "" : "bedrock-token",
+            };
+            return checkClaudeProviderStatus(
+              settings,
+              claudeCapabilities({
+                apiProvider: "bedrock",
+                ...(host === conflictingHost ? { bedrockSettings } : {}),
+                models: [
+                  { value: "opus", resolvedModel: allowed, displayName: "Opus", description: "" },
+                  ...[
+                    allowed,
+                    denied.inferenceProfileId,
+                    denied.inferenceProfileArn,
+                    denied.models[0]!.modelArn,
+                    extra.models[0]!.modelArn,
+                    unlisted,
+                  ].map((value) => ({ value, displayName: value, description: "" })),
+                ],
+              }),
+              env,
+            ).pipe(
+              Effect.provideService(
+                HttpClient.HttpClient,
+                HttpClient.make((request) => {
+                  assert.strictEqual(
+                    request.headers["authorization"],
+                    host || access === "helper" ? undefined : "Bearer bedrock-token",
+                  );
+                  const url = new URL(request.url);
+                  assert.strictEqual(url.origin, new URL(base).origin);
+                  const list = url.pathname === "/proxy/inference-profiles";
+                  const id = url.pathname.split("/").at(-1)!;
+                  const detail = profiles.find((item) => item.inferenceProfileId === id);
+                  if (!list) {
+                    assert.isDefined(detail);
+                    assert.isTrue(id.startsWith("global."));
+                  }
+                  const response =
+                    access === "helper" ||
+                    (access === "denied" && (detail === denied || id === "global.route-c"))
+                      ? new Response(null, { status: 403 })
+                      : Response.json(list ? { inferenceProfileSummaries: profiles } : detail);
+                  return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+                }),
+              ),
+              Effect.map((draft): ServerProvider => ({ ...draft, ...identity })),
+            );
+          };
+          const previous = yield* check("allowed");
+          assert.include(
+            previous.models.map((model) => model.slug),
+            "claude-opus-5-6",
+          );
+          const pending = yield* makePendingClaudeProvider(
+            settings,
+            BUNDLED_CLAUDE_MODEL_CATALOG,
+            managedGateway.routes,
+          );
+          const startup = hydrateCachedProvider({
+            cachedProvider: previous,
+            fallbackProvider: { ...pending, ...identity },
+          });
+          const slugs = (provider: ServerProvider) =>
+            new Set(provider.models.map((model) => model.slug));
+          const configured = ["claude-opus-5-5", "private-route"];
+          assert.deepStrictEqual(slugs(startup), new Set(configured));
+          for (const access of ["denied", "helper"] as const) {
+            const current = yield* check(access);
+            for (const host of [managedHost, conflictingHost]) {
+              assert.deepStrictEqual(slugs(yield* check(access, host)), slugs(current));
+            }
+            const restored = hydrateCachedProvider({
+              cachedProvider: current,
+              fallbackProvider: previous,
+            });
+            for (const provider of [
+              current,
+              restored,
+              ProviderRegistry.mergeProviderSnapshot(previous, current),
+            ]) {
+              assert.deepStrictEqual(
+                slugs(provider),
+                new Set([
+                  ...configured,
+                  allowed,
+                  ...(access === "helper"
+                    ? []
+                    : ["claude-sonnet-5-5", extra.models[0]!.modelArn, unlisted]),
+                ]),
+              );
+            }
+          }
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.scoped,
+          Effect.provide(layerMockSpawner(() => ({ stdout: "9.0.0\n", stderr: "", code: 0 }))),
+        ),
+    );
+
+    it.effect.each([
+      {
+        list: "without Claude models",
+        response: { data: [{ id: "DeepSeek-V4.1-Flash" }] },
+        expected: ["DeepSeek-V4.1-Flash"],
+      },
+      {
+        list: "with a dated and a prefixed Claude model",
+        response: {
+          data: [{ id: "claude-opus-4-5-20251101" }, { id: "anthropic/claude-sonnet-5" }],
+        },
+        expected: ["claude-opus-4-5", "claude-sonnet-5", "DeepSeek-V4.1-Flash"],
+      },
+      {
+        list: "with a wildcard",
+        response: { data: [{ id: "anthropic/*" }] },
+        expected: undefined,
+      },
+      {
+        list: "with more pages",
+        response: { data: [{ id: "claude-sonnet-5" }], has_more: true },
+        expected: undefined,
+      },
+      { list: "that is empty", response: { data: [] }, expected: undefined },
+    ])("offers the built-in models of an endpoint list $list", ({ response, expected }) =>
+      Effect.gen(function* () {
+        const requests: Array<{ url: string; authorization: string | undefined }> = [];
+        const customModels = [{ slug: "DeepSeek-V4.1-Flash", name: "DeepSeek" }];
+        const check = (body: unknown) =>
+          checkClaudeProviderStatus(
+            { ...defaultClaudeSettings, customModels },
+            claudeCapabilities({
+              models: [
+                {
+                  value: "opus",
+                  resolvedModel: "DeepSeek-V4.1-Flash",
+                  displayName: "Opus",
+                  description: "",
+                },
+              ],
+            }),
+            {
+              ANTHROPIC_BASE_URL: "https://gateway.example/proxy/",
+              ANTHROPIC_AUTH_TOKEN: "endpoint-token",
+            },
+          ).pipe(
+            Effect.provideService(
+              HttpClient.HttpClient,
+              HttpClient.make((request) => {
+                requests.push({
+                  url: request.url,
+                  authorization: request.headers["authorization"],
+                });
+                return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body)));
+              }),
+            ),
+            Effect.map((draft): ServerProvider => ({
+              ...draft,
+              instanceId: ProviderInstanceId.make("claudeAgent_gateway"),
+              driver: ProviderDriverKind.make("claudeAgent"),
+            })),
+          );
+        const slugs = (provider: ServerProvider) => provider.models.map((model) => model.slug);
+
+        const unfiltered = yield* check({ error: "not a model list" });
+        assert.include(slugs(unfiltered), "claude-opus-5-6");
+        const listed = yield* check(response);
+
+        assert.deepStrictEqual(new Set(slugs(listed)), new Set(expected ?? slugs(unfiltered)));
+        assert.deepStrictEqual(requests.at(-1), {
+          url: "https://gateway.example/proxy/v1/models?limit=1000",
+          authorization: "Bearer endpoint-token",
+        });
+        // The saved snapshot from before the list was read must not bring them back.
+        assert.deepStrictEqual(
+          new Set(slugs(ProviderRegistry.mergeProviderSnapshot(unfiltered, listed))),
+          new Set(slugs(listed)),
+        );
+      }).pipe(
+        Effect.provide(
+          layerMockSpawner((args) => {
+            const joined = args.join(" ");
+            if (joined === "--version") return { stdout: "9.0.0\n", stderr: "", code: 0 };
+            throw new Error(`Unexpected args: ${joined}`);
+          }),
+        ),
+      ),
+    );
+
+    it.effect.each(["firstParty", "gateway"])("uses the settings endpoint: %s", (apiProvider) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -3724,10 +4378,10 @@ it.layer(
           claudeCapabilities({
             tokenSource: "ANTHROPIC_AUTH_TOKEN",
             apiKeySource: "none",
-            apiProvider: "firstParty",
+            apiProvider,
           }),
           { ANTHROPIC_BASE_URL: "https://api.anthropic.com" },
-          stateDir,
+          { cwd: stateDir },
         );
         assert.strictEqual(status.status, "ready");
         assert.strictEqual(status.auth.type, "customEndpoint");

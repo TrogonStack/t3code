@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { AuthOrchestrationReadScope, type ServerSandboxInventory } from "@t3tools/contracts";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { type ServerSandboxInventory } from "@t3tools/contracts/server";
 import {
   AlertCircleIcon,
   LockKeyholeIcon,
@@ -69,6 +70,15 @@ export function EnvironmentSandboxSummary({
   );
 }
 
+function usesWorkspacePools(inventory: ServerSandboxInventory | null) {
+  return (
+    inventory !== null &&
+    (inventory.configurationStatus === "error" ||
+      inventory.projects.length > 0 ||
+      inventory.workspaces.length > 0)
+  );
+}
+
 function NativeEnvironmentSandboxSummary({
   environment,
 }: {
@@ -77,8 +87,7 @@ function NativeEnvironmentSandboxSummary({
   const inventory = useSandboxInventory(environment);
   if (!inventory.connected || !inventory.supported || !inventory.canRead) return null;
   const data = inventory.error === null ? inventory.data : null;
-  if (data?.configurationStatus === "not-configured" && data.workspaces.length === 0) return null;
-  if (data === null && inventory.error === null) return null;
+  if (inventory.error === null && !usesWorkspacePools(data)) return null;
   return (
     <SandboxSummary environmentId={environment.environmentId} data={data} error={inventory.error} />
   );
@@ -133,8 +142,8 @@ export function SandboxesSettings() {
       <SettingsSection {...setting("sandboxes")} variant="plain">
         <p className="text-sm text-muted-foreground">
           <T>
-            Each T3 environment manages its own workspace pools and thread sandboxes. Connecting to
-            a remote environment shows the sandboxes it manages.
+            Sandboxes run commands isolated from the rest of the machine. Each environment has its
+            own.
           </T>
         </p>
       </SettingsSection>
@@ -164,10 +173,15 @@ export function SandboxesSettings() {
 
 function EnvironmentSandboxes({ environment }: { environment: EnvironmentPresentation }) {
   const query = useSandboxInventory(environment);
+  // The sandbox card already covers an offline, locked or loading environment.
+  const hasSandboxCard =
+    environment.serverConfig?.environment.capabilities.brokerSandboxes === true;
   return (
     <>
       <BrokerSandboxesSettings environment={environment} />
-      <SandboxEnvironmentPanel environment={environment} query={query} />
+      {!hasSandboxCard || query.error !== null || usesWorkspacePools(query.data) ? (
+        <SandboxEnvironmentPanel environment={environment} query={query} />
+      ) : null}
     </>
   );
 }
@@ -192,29 +206,23 @@ export function SandboxEnvironmentPanel({
     <>
       <SettingsSection
         id={sandboxSectionId(environment)}
-        title={gt`Managed by ${{ environment: environment.label }}`}
+        title={gt`Thread workspaces on ${{ environment: environment.label }}`}
         icon={<BoxIcon className="size-4" aria-hidden />}
         headerAction={
           query.connected && query.supported && query.canRead ? (
-            <div className="flex items-center gap-1">
-              <Button size="xs" variant="ghost-muted" render={<Link to="/settings/connections" />}>
-                <T>Environments</T>
-                <ArrowUpRightIcon className="size-3" aria-hidden />
-              </Button>
-              <Button
-                variant="ghost-muted"
-                size="xs"
-                disabled={query.isPending}
-                onClick={query.refresh}
-              >
-                {query.isPending ? (
-                  <Spinner size="sm" />
-                ) : (
-                  <RefreshCwIcon className="size-3" aria-hidden />
-                )}
-                <T>Refresh</T>
-              </Button>
-            </div>
+            <Button
+              variant="ghost-muted"
+              size="xs"
+              disabled={query.isPending}
+              onClick={query.refresh}
+            >
+              {query.isPending ? (
+                <Spinner size="sm" />
+              ) : (
+                <RefreshCwIcon className="size-3" aria-hidden />
+              )}
+              <T>Refresh</T>
+            </Button>
           ) : null
         }
       >
@@ -285,7 +293,7 @@ function SandboxInventory({
       ) : null}
       {inventory.workspaces.length === 0 ? (
         <SettingsRow
-          title={gt`No workspace reservations.`}
+          title={gt`No thread workspaces`}
           description={
             inventory.configurationStatus === "not-configured"
               ? gt`Configure workspace pools on this environment to run threads in managed workspaces and sandboxes.`
@@ -302,12 +310,6 @@ function SandboxInventory({
           />
         ))
       )}
-      <p className="px-4 py-3 text-xs text-muted-foreground">
-        <T>
-          The sandbox service has not reported an execution host. States reflect recorded lease
-          operations; refresh does not check worker health.
-        </T>
-      </p>
     </>
   );
 }
@@ -324,7 +326,7 @@ function WorkspacePools({
   return (
     <FoldedSettingsSection
       id={`sandbox-pools-${environment.environmentId}`}
-      title={gt`Workspace pools managed by ${{ environment: environment.label }}`}
+      title={gt`Workspace pools on ${{ environment: environment.label }}`}
       summary={gt`${plural({ count: poolCount }, { one: part`${{ count: poolCount }} pool`, other: part`${{ count: poolCount }} pools` })}`}
       headerPlacement="outside"
     >
@@ -447,14 +449,7 @@ function WorkspaceReservation({
           </span>
         </span>
       }
-      status={
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <WorkspaceState workspace={workspace} />
-          <span className="text-xs text-muted-foreground">
-            <T>Execution host: Not reported</T>
-          </span>
-        </div>
-      }
+      status={<WorkspaceState workspace={workspace} />}
       control={
         sample ? (
           <span className="text-xs text-muted-foreground">

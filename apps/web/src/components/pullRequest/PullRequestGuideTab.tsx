@@ -1,7 +1,10 @@
-import type { EnvironmentId, PullRequestRef, PullRequestReviewGuideStop } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages } from "gt-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
+import type { PullRequestReviewGuideStop } from "@t3tools/contracts/pullRequestReviewGuide";
+import { Link } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 import { ScrollTextIcon, TriangleAlertIcon } from "lucide-react";
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
 import type { ShortcutMatchContext } from "~/keybindings";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
@@ -12,7 +15,7 @@ import { Spinner } from "../ui/spinner";
 import type { ExcerptCommenting } from "./guide/GuideExcerpt";
 import { GuideProseContext } from "./guide/GuideProse";
 import { GuideTour } from "./guide/GuideTour";
-import { useReviewGuideWriter } from "./guide/useReviewGuideWriter";
+import type { useReviewGuideWriter } from "./guide/useReviewGuideWriter";
 import {
   nextPendingReviewCommentId,
   pullRequestReviewKey,
@@ -24,7 +27,7 @@ import type { PullRequestCompletionScope } from "./PullRequestMarkdownTextarea";
 export function PullRequestGuideTab({
   environmentId,
   reference,
-  title,
+  writer,
   workspaceRoot,
   active,
   getShortcutContext,
@@ -32,6 +35,7 @@ export function PullRequestGuideTab({
   rangeComments,
   completionScope,
   onAskAboutLines,
+  agentIsDefault = false,
   onAskAboutStop,
   onFinishReview,
   onOpenFile,
@@ -39,7 +43,7 @@ export function PullRequestGuideTab({
 }: {
   environmentId: EnvironmentId;
   reference: PullRequestRef;
-  title: string | null;
+  writer: ReturnType<typeof useReviewGuideWriter>;
   workspaceRoot: string;
   active: boolean;
   getShortcutContext: () => ShortcutMatchContext;
@@ -47,6 +51,7 @@ export function PullRequestGuideTab({
   rangeComments: boolean;
   completionScope: PullRequestCompletionScope | null;
   onAskAboutLines: ((comment: ReviewCommentContext, request: string) => void) | null;
+  agentIsDefault?: boolean;
   onAskAboutStop:
     | ((stop: PullRequestReviewGuideStop, index: number, question: string) => void)
     | null;
@@ -55,12 +60,7 @@ export function PullRequestGuideTab({
   onTourShown?: (() => void) | undefined;
 }) {
   const gt = useGT();
-  const resolve = useMessages();
-  const { query, data, running, canWrite, write } = useReviewGuideWriter({
-    environmentId,
-    reference,
-    title,
-  });
+  const { data, error, isPending, running, canWrite, write } = writer;
   const reviewKey = pullRequestReviewKey(reference);
   const pending = usePendingReviewComments(reference);
   const addComment = usePullRequestReviewStore((store) => store.addComment);
@@ -84,8 +84,12 @@ export function PullRequestGuideTab({
             }),
           onRemove: (commentId) => removeComment(reviewKey, commentId),
           onAskAgent: onAskAboutLines,
+          agentIsDefault,
         };
-  const guide = data?.guide ?? null;
+  // Keep unsent inline comments mounted while disabled and until the query answers on re-enable.
+  const [lastGuide, setLastGuide] = useState(data?.guide ?? null);
+  const guide = data === null && error === null ? lastGuide : (data?.guide ?? null);
+  if (guide !== lastGuide) setLastGuide(guide);
   const tourShown = active && guide !== null;
   const reportTourShown = useEffectEvent(() => onTourShown?.());
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the parent once the loaded guide tour is on screen, which data arrival can cause
@@ -97,6 +101,12 @@ export function PullRequestGuideTab({
   const stale = guide !== null && currentHeadSha !== null && currentHeadSha !== guide.headSha;
   const failure =
     runState?._tag === "Failed" && runState.headSha === currentHeadSha ? runState.detail : null;
+  const guideSettings = {
+    to: "/settings/source-control",
+    search: { machine: environmentId },
+    hash: "review-guides",
+    className: "underline underline-offset-2 hover:text-foreground",
+  } as const;
   const writeButton = (label: string, size: "sm" | "xs") =>
     canWrite ? (
       <Button size={size} variant="outline" disabled={running} onClick={() => void write()}>
@@ -106,7 +116,7 @@ export function PullRequestGuideTab({
     ) : null;
 
   if (guide === null) {
-    if (query.isPending && data === null) {
+    if (isPending && data === null) {
       return (
         <div
           tabIndex={-1}
@@ -131,13 +141,18 @@ export function PullRequestGuideTab({
               : gt`Could not write a review guide`}
         </p>
         <p className="max-w-md text-xs text-muted-foreground">
-          {running
-            ? (query.error ??
-              gt`An agent is reading the change. A large one takes a few minutes. You can leave; you will be told when it is ready.`)
-            : failure === null
-              ? (query.error ??
-                gt`A guide is a tour of the change: stops through the code in reading order, with the calls only a maintainer can make.`)
-              : resolve(FAILURE_HINT)}
+          {running ? (
+            (error ??
+            gt`An agent is reading the change. A large one takes a few minutes. You can leave; you will be told when it is ready.`)
+          ) : failure === null ? (
+            (error ??
+            gt`A guide is a tour of the change: stops through the code in reading order, with the calls only a maintainer can make.`)
+          ) : (
+            <T>
+              Check the review guide model in{" "}
+              <Link {...guideSettings}>Settings → Source control & issues</Link>.
+            </T>
+          )}
         </p>
         {writeButton(failure === null ? gt`Write guide` : gt`Try again`, "sm")}
         {failure === null || running ? null : <FailureDetails detail={failure} />}
@@ -156,7 +171,12 @@ export function PullRequestGuideTab({
             gt`Written before the latest push.`
           ) : (
             <>
-              {gt`Could not rewrite this guide. Check the review guide model in Settings → Source control.`}
+              <p>
+                <T>
+                  Could not rewrite this guide. Check the review guide model in{" "}
+                  <Link {...guideSettings}>Settings → Source control & issues</Link>.
+                </T>
+              </p>
               <FailureDetails detail={failure} />
             </>
           )}
@@ -189,8 +209,6 @@ export function PullRequestGuideTab({
     </GuideProseContext>
   );
 }
-
-const FAILURE_HINT = msg("Check the review guide model in Settings → Source control & issues.");
 
 function FailureDetails({ detail }: { detail: string }) {
   return (

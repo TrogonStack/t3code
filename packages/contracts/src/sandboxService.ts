@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 
 import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
-import { BrokerSandboxList } from "./brokerSandbox.ts";
+import { BrokerSandboxList, SandboxProviderId } from "./brokerSandbox.ts";
 
 export const SandboxBrokerSummary = Schema.Struct({
   configured: BrokerSandboxList.fields.configured,
@@ -30,7 +30,10 @@ export type SandboxInventorySummary = typeof SandboxInventorySummary.Type;
 
 export const SandboxProfileStatus = Schema.Struct({
   profile: TrimmedNonEmptyString.check(Schema.isPattern(/^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/)),
-  provider: Schema.Literals(["e2b", "darwin_vm"]),
+  // Absent when a profile offers several providers.
+  provider: Schema.optionalKey(SandboxProviderId),
+  providerName: Schema.optionalKey(TrimmedNonEmptyString),
+  transport: Schema.optionalKey(Schema.Literal("nats")),
   connection: Schema.Literals(["connected", "configuration-error", "unreachable", "unsupported"]),
   workerHeartbeat: Schema.Literals(["seen", "missing", "unknown"]),
   checkedAt: IsoDateTime,
