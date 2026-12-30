@@ -120,7 +120,7 @@ writes. Use storage that honors flush requests.
 ## Check the clock status
 
 Open **Settings → Services** to inspect the active task clock for each server.
-The Trogon scheduler shows its connection, timer synchronization, owner, and
+The Trogon scheduler shows its connection, whether all timers are set, owner, and
 configured endpoint and authentication provider. **Scheduled tasks** links to
 these details from its clock status. Configuration comes from the server's
 environment variables; changing it requires a server restart.
