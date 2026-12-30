@@ -53,6 +53,10 @@ import {
 } from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
 import {
+  listClaudeBedrockModels,
+  resolveClaudeBedrockGateway,
+} from "./Drivers/ClaudeEndpointModels.ts";
+import {
   checkClaudeProviderStatus,
   makePendingClaudeProvider,
   probeClaudeWorkspaceSnapshot,
@@ -4060,6 +4064,50 @@ it.layer(
       ),
     );
 
+    it.effect("only sends a Bedrock bearer supplied alongside its gateway", () =>
+      Effect.gen(function* () {
+        const host = {
+          CLAUDE_CODE_USE_BEDROCK: "1",
+          ANTHROPIC_BEDROCK_BASE_URL: "https://host.example",
+          AWS_BEARER_TOKEN_BEDROCK: "host-token",
+        };
+        const endpoint = {
+          name: "ANTHROPIC_BEDROCK_BASE_URL",
+          value: "https://instance.example",
+          sensitive: false,
+        };
+        const bearer = {
+          name: "AWS_BEARER_TOKEN_BEDROCK",
+          value: "instance-token",
+          sensitive: true,
+        };
+        for (const [overrides, origin, authorization] of [
+          [[], host.ANTHROPIC_BEDROCK_BASE_URL, "Bearer host-token"],
+          [[endpoint, bearer], endpoint.value, "Bearer instance-token"],
+          [[endpoint], endpoint.value, undefined],
+          [[bearer], host.ANTHROPIC_BEDROCK_BASE_URL, undefined],
+          [[endpoint, { ...bearer, value: "" }], endpoint.value, undefined],
+        ] as const) {
+          const merged = yield* mergeProviderInstanceEnvironment(overrides, host);
+          const gateway = resolveClaudeBedrockGateway(merged, overrides, "linux");
+          assert.isDefined(gateway);
+          const requests: Array<[string, string | undefined]> = [];
+          yield* listClaudeBedrockModels(gateway).pipe(
+            Effect.provideService(
+              HttpClient.HttpClient,
+              HttpClient.make((request) => {
+                requests.push([new URL(request.url).origin, request.headers["authorization"]]);
+                return Effect.succeed(
+                  HttpClientResponse.fromWeb(request, new Response(null, { status: 403 })),
+                );
+              }),
+            ),
+          );
+          assert.deepStrictEqual(requests, [[origin, authorization]]);
+        }
+      }),
+    );
+
     it.effect(
       "keeps denied Bedrock profiles out of the Claude catalog and its saved snapshot",
       () =>
@@ -4087,8 +4135,12 @@ it.layer(
             inferenceProfileId,
             status: "ACTIVE",
           });
-          const check = (access: "allowed" | "denied" | "helper") =>
-            checkClaudeProviderStatus(
+          const check = (access: "allowed" | "denied" | "helper") => {
+            const env = {
+              ...environment,
+              AWS_BEARER_TOKEN_BEDROCK: access === "helper" ? "" : "bedrock-token",
+            };
+            return checkClaudeProviderStatus(
               settings,
               claudeCapabilities({
                 apiProvider: "bedrock",
@@ -4097,10 +4149,8 @@ it.layer(
                   { value: denied, displayName: "Claude", description: "" },
                 ],
               }),
-              {
-                ...environment,
-                AWS_BEARER_TOKEN_BEDROCK: access === "helper" ? "" : "bedrock-token",
-              },
+              env,
+              { bedrockGateway: resolveClaudeBedrockGateway(env, [], "linux") },
             ).pipe(
               Effect.provideService(
                 HttpClient.HttpClient,
@@ -4133,6 +4183,7 @@ it.layer(
               ),
               Effect.map((draft): ServerProvider => ({ ...draft, ...identity })),
             );
+          };
           const previous = yield* check("allowed");
           assert.include(
             previous.models.map((model) => model.slug),
@@ -4141,7 +4192,7 @@ it.layer(
           const pending = yield* makePendingClaudeProvider(
             settings,
             BUNDLED_CLAUDE_MODEL_CATALOG,
-            environment,
+            resolveClaudeBedrockGateway(environment, [], "linux")?.routes,
           );
           const startup = hydrateCachedProvider({
             cachedProvider: previous,
@@ -4287,7 +4338,7 @@ it.layer(
             apiProvider,
           }),
           { ANTHROPIC_BASE_URL: "https://api.anthropic.com" },
-          stateDir,
+          { cwd: stateDir },
         );
         assert.strictEqual(status.status, "ready");
         assert.strictEqual(status.auth.type, "customEndpoint");

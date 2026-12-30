@@ -3,8 +3,10 @@
  * before offering those models.
  * @module provider/Drivers/ClaudeEndpointModels
  */
+import type { ResolvedProviderInstanceEnvironment } from "@t3tools/contracts/providerInstance";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
@@ -55,6 +57,46 @@ export const listClaudeEndpointModels = Effect.fn("listClaudeEndpointModels")(fu
     : ids;
 });
 
+export interface ClaudeBedrockGateway {
+  readonly baseUrl: string;
+  readonly bearer: Redacted.Redacted<string> | undefined;
+  readonly regionPrefix: string | undefined;
+  readonly routes: ReadonlyArray<string> | undefined;
+}
+
+export function resolveClaudeBedrockGateway(
+  environment: NodeJS.ProcessEnv,
+  instance: ResolvedProviderInstanceEnvironment,
+  platform: NodeJS.Platform,
+): ClaudeBedrockGateway | undefined {
+  const baseUrl = environment.ANTHROPIC_BEDROCK_BASE_URL?.trim();
+  if (!baseUrl || !/^(1|true)$/i.test(environment.CLAUDE_CODE_USE_BEDROCK?.trim() ?? ""))
+    return undefined;
+
+  // An instance override of either field breaks the inherited credential pair.
+  const override = (key: string) =>
+    instance.findLast(({ name }) => (platform === "win32" ? name.toUpperCase() : name) === key);
+  const instanceUrl = override("ANTHROPIC_BEDROCK_BASE_URL");
+  const instanceBearer = override("AWS_BEARER_TOKEN_BEDROCK");
+  let token: string | undefined;
+  if (instanceUrl) {
+    token = instanceBearer?.value?.trim();
+  } else if (!instanceBearer) {
+    token = environment.AWS_BEARER_TOKEN_BEDROCK?.trim();
+  }
+
+  // Passive checks cannot run apiKeyHelper. Keep the configured routes available if discovery fails.
+  const routes = Object.entries(environment).flatMap(([key, value]) =>
+    /^ANTHROPIC_DEFAULT_[A-Z]+_MODEL$/.test(key) && value?.trim() ? [value.trim()] : [],
+  );
+  return {
+    baseUrl: baseUrl.replace(/\/+$/, ""),
+    bearer: token ? Redacted.make(token) : undefined,
+    regionPrefix: environment.ANTHROPIC_BEDROCK_REGION_PREFIX?.trim().replace(/\.$/, ""),
+    routes: routes.length > 0 ? routes : undefined,
+  };
+}
+
 const BedrockProfile = Schema.Struct({ inferenceProfileId: Schema.String, status: Schema.String });
 const BedrockProfileList = Schema.Struct({
   inferenceProfileSummaries: Schema.Array(BedrockProfile),
@@ -64,15 +106,13 @@ const BedrockProfileList = Schema.Struct({
 // ListInferenceProfiles can return ACTIVE profiles the caller cannot read. Check metadata only:
 // model invocations cost money and require a separate permission.
 export const listClaudeBedrockModels = Effect.fn("listClaudeBedrockModels")(
-  function* (baseUrl: string, environment: NodeJS.ProcessEnv) {
+  function* ({ baseUrl, bearer, regionPrefix }: ClaudeBedrockGateway) {
     const client = yield* HttpClient.HttpClient;
-    const ownsCredentials = environment.ANTHROPIC_BEDROCK_BASE_URL?.trim() === baseUrl.trim();
-    const token = ownsCredentials ? environment.AWS_BEARER_TOKEN_BEDROCK?.trim() : undefined;
     const headers = {
       accept: "application/json",
-      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(bearer ? { authorization: `Bearer ${Redacted.value(bearer)}` } : {}),
     };
-    const url = `${baseUrl.trim().replace(/\/+$/, "")}/inference-profiles`;
+    const url = `${baseUrl}/inference-profiles`;
     const list = yield* client
       .get(`${url}?type=SYSTEM_DEFINED`, { headers })
       .pipe(
@@ -80,11 +120,10 @@ export const listClaudeBedrockModels = Effect.fn("listClaudeBedrockModels")(
         Effect.flatMap(HttpClientResponse.schemaBodyJson(BedrockProfileList)),
       );
     if (list.nextToken) return undefined;
-    const prefix = environment.ANTHROPIC_BEDROCK_REGION_PREFIX?.trim().replace(/\.$/, "");
     const ids = new Set<string>();
     for (const { inferenceProfileId: id, status } of list.inferenceProfileSummaries) {
       if (status !== "ACTIVE" || !/^[a-z0-9-]+\.anthropic\.claude-[a-z0-9.:-]+$/.test(id)) continue;
-      if (!prefix || id.startsWith(`${prefix}.`)) ids.add(id);
+      if (!regionPrefix || id.startsWith(`${regionPrefix}.`)) ids.add(id);
     }
     if (ids.size === 0 || ids.size > 32) return undefined;
 

@@ -56,6 +56,7 @@ import {
   verifyClaudeOAuthToken,
 } from "./Drivers/ClaudeCredential.ts";
 import {
+  type ClaudeBedrockGateway,
   listClaudeBedrockModels,
   listClaudeEndpointModels,
 } from "./Drivers/ClaudeEndpointModels.ts";
@@ -110,18 +111,6 @@ function claudeProviderModels(
   ).map((model) =>
     model.isCustom ? { ...model, capabilities: withUltracodeToggle(model.capabilities) } : model,
   );
-}
-
-// Passive probes cannot run apiKeyHelper. Until the gateway confirms more profiles,
-// prefer explicit Bedrock routes over a first-party catalog that grows with each release.
-function bedrockGateway(environment: NodeJS.ProcessEnv) {
-  const baseUrl = environment.ANTHROPIC_BEDROCK_BASE_URL?.trim();
-  if (!baseUrl || !/^(1|true)$/i.test(environment.CLAUDE_CODE_USE_BEDROCK?.trim() ?? ""))
-    return undefined;
-  const routes = Object.entries(environment).flatMap(([key, value]) =>
-    /^ANTHROPIC_DEFAULT_[A-Z]+_MODEL$/.test(key) && value?.trim() ? [value.trim()] : [],
-  );
-  return { baseUrl, routes: routes.length > 0 ? routes : undefined };
 }
 
 const CLAUDE_PRESENTATION = {
@@ -873,11 +862,22 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     claudeSettings: ClaudeSettings,
   ) => Effect.Effect<ClaudeCapabilitiesProbe | undefined, ClaudeCapabilitiesProbeError>,
   environment?: NodeJS.ProcessEnv,
-  cwd?: string,
-  modelCatalog: ClaudeModelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
-  /** Shared with the adapter so turn events reuse the scoped-bucket names this probe saw. */
-  scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>,
-  resolveResetCredits?: (version: string) => Effect.Effect<ServerProviderResetCredits | undefined>,
+  {
+    cwd,
+    modelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
+    scopedLimitNames,
+    resolveResetCredits,
+    bedrockGateway,
+  }: {
+    readonly cwd?: string;
+    readonly modelCatalog?: ClaudeModelCatalog;
+    /** Shared with the adapter so turn events reuse the scoped-bucket names this probe saw. */
+    readonly scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>;
+    readonly resolveResetCredits?: (
+      version: string,
+    ) => Effect.Effect<ServerProviderResetCredits | undefined>;
+    readonly bedrockGateway?: ClaudeBedrockGateway | undefined;
+  } = {},
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
@@ -888,10 +888,9 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   | Scope.Scope
 > {
   const resolvedEnvironment = environment ?? process.env;
-  const gateway = bedrockGateway(resolvedEnvironment);
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
-  const unavailableUntilProbed = gateway?.routes
-    ? claudeModelsNotListed(modelCatalog, gateway.routes)
+  const unavailableUntilProbed = bedrockGateway?.routes
+    ? claudeModelsNotListed(modelCatalog, bedrockGateway.routes)
     : new Set<string>();
   const allModels = claudeProviderModels(
     modelCatalog.models
@@ -1157,13 +1156,13 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     parsedVersion
       ? yield* resolveResetCredits(parsedVersion)
       : undefined;
-  const listedModels = gateway
-    ? ((yield* listClaudeBedrockModels(gateway.baseUrl, resolvedEnvironment)) ?? gateway.routes)
+  const listedModels = bedrockGateway
+    ? ((yield* listClaudeBedrockModels(bedrockGateway)) ?? bedrockGateway.routes)
     : customApiEndpoint && baseUrl
       ? yield* listClaudeEndpointModels(baseUrl, resolvedEnvironment)
       : undefined;
   const unserved = listedModels
-    ? claudeModelsNotListed(modelCatalog, listedModels, gateway ? reportedModels : [])
+    ? claudeModelsNotListed(modelCatalog, listedModels, bedrockGateway ? reportedModels : [])
     : unavailableUntilProbed;
   const provider = buildServerProvider({
     presentation: CLAUDE_PRESENTATION,
@@ -1203,10 +1202,9 @@ export const makePendingClaudeProvider = Effect.fn("ClaudeProvider.makePendingCl
   function* (
     claudeSettings: ClaudeSettings,
     modelCatalog: ClaudeModelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
-    environment: NodeJS.ProcessEnv = {},
+    routes?: ReadonlyArray<string>,
   ): Effect.fn.Return<ServerProviderDraft> {
     const checkedAt = yield* nowIso;
-    const routes = bedrockGateway(environment)?.routes;
     const unserved = routes ? claudeModelsNotListed(modelCatalog, routes) : new Set<string>();
     const models = claudeProviderModels(
       modelCatalog.models.map((entry) => entry.model).filter((model) => !unserved.has(model.slug)),
