@@ -17,6 +17,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   keepUnknownOverrideKeys,
   ProjectSettingsOverrides,
+  isUnconfiguredDefaultInstanceEnabled,
   resolveProviderInstanceEnabled,
   ResponseStreamingMode,
   ServerSettings,
@@ -274,8 +275,12 @@ export function applyProviderInstanceMutation(
   }
   const driver = providerInstances[mutation.instanceId]?.driver;
   delete providerInstances[mutation.instanceId];
-  // Resetting a built-in default keeps its per-project switches; a custom id may be reused.
-  if (driver === undefined || mutation.instanceId === defaultInstanceIdForDriver(driver)) {
+  // Codex and Claude reset instead of going away, which keeps their per-project switches.
+  if (
+    driver === undefined ||
+    (mutation.instanceId === defaultInstanceIdForDriver(driver) &&
+      isUnconfiguredDefaultInstanceEnabled(mutation.instanceId))
+  ) {
     return { ...settings, providerInstances };
   }
   // A new instance given the same id must not inherit anything that named the removed one.

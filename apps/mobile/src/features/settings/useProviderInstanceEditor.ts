@@ -12,6 +12,7 @@ import {
   deriveProviderInstanceRows,
   planProviderInstanceUpdate,
   providerInstanceFailureText,
+  providerInstanceResets,
   removedInstanceManagedAgent,
   settleProviderInstanceSave,
 } from "@t3tools/client-runtime/provider-instance-settings";
@@ -145,18 +146,19 @@ export function useProviderInstanceEditor(
           result._tag === "Success" ? { instance: undefined } : null,
         ),
       );
+      const resets = providerInstanceResets(row);
       if (result._tag === "Failure") {
         const error = providerInstanceFailureText(result, m);
         if (error !== null) {
           Dialog.alert(
-            row.isDefault ? gt`Could not reset provider` : gt`Could not remove provider`,
+            resets ? gt`Could not reset provider` : gt`Could not remove provider`,
             error,
           );
         }
         return false;
       }
       const agentId =
-        row.isDefault || row.explicitInstance === undefined
+        resets || row.explicitInstance === undefined
           ? null
           : removedInstanceManagedAgent(row.explicitInstance);
       if (agentId === null) return true;

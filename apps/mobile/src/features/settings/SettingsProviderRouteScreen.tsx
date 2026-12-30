@@ -7,6 +7,7 @@ import {
   isProviderSwitchFixed,
   providerEnvironmentUnavailableText,
   providerInstanceRemovalPrompt,
+  providerInstanceResets,
   readCodexSetupMode,
   resolveRemoteOperateAccess,
   selectedProjectIds,
@@ -301,12 +302,13 @@ function ProviderDetail(props: {
   const closeSheet = () => setSheet(null);
   const managedCodex = row.driver === "codex" && readCodexSetupMode(instance.config) === "managed";
 
+  const resets = providerInstanceResets(row);
   const confirmRemoval = () => {
     const { question, consequence } = providerInstanceRemovalPrompt(row, m);
     void Dialog.confirm({
       title: question,
       message: consequence,
-      confirmText: row.isDefault
+      confirmText: resets
         ? gt({ context: "verb, restore the default settings" })`Reset`
         : gt`Remove`,
       destructive: true,
@@ -314,7 +316,7 @@ function ProviderDetail(props: {
         void remove().then((removed) => {
           if (!removed) return;
           setDraft(clearedProviderDraft);
-          if (!row.isDefault && navigation.isFocused()) {
+          if (!resets && navigation.isFocused()) {
             leavingRef.current = true;
             leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsProviderAccounts");
           }
@@ -524,12 +526,12 @@ function ProviderDetail(props: {
             onPick={pickColor}
           />
         </SettingsSection>
-        {row.isDefault && row.explicitInstance === undefined ? null : (
+        {row.explicitInstance === undefined ? null : (
           <SettingsSection footer={description.removalDenial}>
             <ListActionRow
-              icon={row.isDefault ? "arrow.uturn.backward" : "trash"}
+              icon={resets ? "arrow.uturn.backward" : "trash"}
               tone="danger"
-              label={row.isDefault ? gt`Reset to defaults` : gt`Remove provider`}
+              label={resets ? gt`Reset to defaults` : gt`Remove provider`}
               disabled={disabled || description.removalDenial !== undefined}
               onPress={confirmRemoval}
             />

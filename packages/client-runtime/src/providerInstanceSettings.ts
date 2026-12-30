@@ -22,6 +22,7 @@ import type { ServerConfig, ServerProvider } from "@t3tools/contracts/server";
 import {
   DEFAULT_SERVER_SETTINGS,
   disallowedProviderMessage,
+  isUnconfiguredDefaultInstanceEnabled,
   requiredScopesForServerSettingsPatch,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -307,16 +308,20 @@ export const canManageProviderAccount = (
 
 const CURSOR_DRIVER = ProviderDriverKind.make("cursor");
 const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
-const ALWAYS_LISTED_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
 
 export interface ProviderInstanceRow {
   readonly instanceId: ProviderInstanceId;
   /** Undefined for a default slot the user never configured. */
   readonly explicitInstance: ProviderInstanceConfig | undefined;
   readonly driver: ProviderDriverKind;
-  /** A default slot resets instead of being deleted. */
+  /** The driver's own slot, which has the driver's id. */
   readonly isDefault: boolean;
 }
+
+/** Codex and Claude stay listed without settings, so theirs reset; every other row goes away. */
+export const providerInstanceResets = (
+  row: Pick<ProviderInstanceRow, "instanceId" | "isDefault">,
+): boolean => row.isDefault && isUnconfiguredDefaultInstanceEnabled(row.instanceId);
 
 /** Every instance Settings → Providers lists for an environment; `targetInstanceId` always shows. */
 export function deriveProviderInstanceRows(
@@ -355,9 +360,8 @@ export function deriveProviderInstanceRows(
     if (
       hasDefaultSlot &&
       !slotTakenByOtherDriver &&
-      (ALWAYS_LISTED_DRIVERS.has(driver) ||
-        explicitInstance !== undefined ||
-        resolveProviderInstanceEnabled({ driver }) ||
+      (explicitInstance !== undefined ||
+        isUnconfiguredDefaultInstanceEnabled(defaultInstanceId) ||
         defaultInstanceId === targetInstanceId)
     ) {
       rows.push({ instanceId: defaultInstanceId, explicitInstance, driver, isDefault: true });
@@ -574,31 +578,17 @@ export function providerInstanceFailureText(
     : resolve(msg("The settings update failed."));
 }
 
-/** What confirming a delete, or a default instance's reset, asks. */
+/** What confirming a delete, or a reset, asks. */
 export function providerInstanceRemovalPrompt(
-  { explicitInstance, driver, isDefault }: ProviderInstanceRow,
+  row: ProviderInstanceRow,
   resolve: M = mSource,
 ): { readonly question: string; readonly consequence: string } {
-  const instance = explicitInstance ?? { driver };
-  const provider = providerInstanceName(instance);
-  const removed = msg("Its saved settings, including any custom command, will be removed.");
-  if (!isDefault) {
-    return {
-      question: resolve(msg`Remove the ${{ provider }} provider?`),
-      consequence: resolve(removed),
-    };
-  }
-  const turnsOff =
-    resolveProviderInstanceEnabled(instance) && !resolveProviderInstanceEnabled({ driver });
+  const provider = providerInstanceName(row.explicitInstance ?? { driver: row.driver });
   return {
-    question: resolve(msg`Reset the ${{ provider }} provider to its defaults?`),
-    consequence: resolve(
-      turnsOff
-        ? msg(
-            "Its saved settings, including any custom command, will be removed. It will also be turned off.",
-          )
-        : removed,
-    ),
+    question: providerInstanceResets(row)
+      ? resolve(msg`Reset the ${{ provider }} provider to its defaults?`)
+      : resolve(msg`Remove the ${{ provider }} provider?`),
+    consequence: resolve(msg("Its saved settings, including any custom command, will be removed.")),
   };
 }
 
