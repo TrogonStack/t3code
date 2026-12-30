@@ -4,7 +4,7 @@ import { mSource, msg, part, plural, select, type M } from "gt-i18n";
 export interface ScheduledTaskClockPresentation {
   readonly tone: "ok" | "warning";
   readonly summary: string;
-  /** What is wrong, one sentence each. Empty while the clock is in sync. */
+  /** What is wrong, one sentence each. Empty while the clock is healthy. */
   readonly issues: ReadonlyArray<string>;
 }
 
@@ -134,7 +134,7 @@ export function presentScheduledTaskService(
 
   return {
     name: resolve(msg("Trogon scheduler")),
-    description: resolve(msg("Keeps scheduled task timers in sync with Trogon.")),
+    description: resolve(msg("Trogon tracks when scheduled tasks are due. This server runs them.")),
     connectionLabel: resolve(
       msg`${select(
         { connection },
@@ -146,13 +146,16 @@ export function presentScheduledTaskService(
       issues.length > 0
         ? resolve(msg("The scheduler needs attention."))
         : synchronized
-          ? resolve(msg("Timers are in sync."))
+          ? resolve(msg("All timers are set in Trogon."))
           : connection === "connecting"
             ? resolve(msg("Waiting for the scheduler connection."))
-            : resolve(msg("Waiting for the first timer sync.")),
+            : resolve(msg("Setting timers in Trogon.")),
     issues,
     details,
-    ...(status.lastSyncedAt !== undefined ? { lastSyncedAt: status.lastSyncedAt } : {}),
+    // Syncs run on changes, not on a schedule, so an old time on a healthy clock looks stale.
+    ...(status.lastSyncedAt !== undefined && (issues.length > 0 || !synchronized)
+      ? { lastSyncedAt: status.lastSyncedAt }
+      : {}),
     configurationAvailable: configuration !== undefined,
   };
 }

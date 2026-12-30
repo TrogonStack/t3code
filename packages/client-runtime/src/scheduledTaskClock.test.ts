@@ -20,9 +20,13 @@ describe("presentScheduledTaskClock", () => {
       "neutral",
     );
     expect(presentScheduledTaskService(trogon).tone).toBe("neutral");
+    const lastSyncedAt = "2026-12-15T03:00:00Z";
+    const healthy = presentScheduledTaskService({ ...trogon, lastSyncedAt });
+    expect(healthy.tone).toBe("ok");
+    expect(healthy.lastSyncedAt).toBeUndefined();
     expect(
-      presentScheduledTaskService({ ...trogon, lastSyncedAt: "2026-12-15T03:00:00Z" }).tone,
-    ).toBe("ok");
+      presentScheduledTaskService({ ...trogon, lastSyncedAt, unboundTasks: 1 }).lastSyncedAt,
+    ).toBe(lastSyncedAt);
     expect(presentScheduledTaskService(trogon).configurationAvailable).toBe(false);
   });
 
