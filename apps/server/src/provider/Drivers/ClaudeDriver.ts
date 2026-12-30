@@ -70,7 +70,7 @@ import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
-  mergeClaudeProcessEnvironment,
+  resolveClaudeProcessSettings,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
@@ -133,7 +133,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const modelCatalog = catalogService
       .current(DRIVER_KIND)
       .pipe(Effect.map(resolveClaudeModelCatalog));
-    const processEnv = yield* mergeClaudeProcessEnvironment(
+    const { environment: processEnv, bedrock } = yield* resolveClaudeProcessSettings(
       { ...config, enabled },
       environment,
       process.env,
@@ -142,6 +142,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       processEnv,
       environment,
       yield* HostProcess.Platform,
+      bedrock,
     );
     const fallbackContinuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
@@ -318,7 +319,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
             checkClaudeProviderStatus(effectiveConfig, () => resolveCapabilities, processEnv, {
               cwd: stateDir,
               modelCatalog: catalog,
-              bedrockGateway,
+              instanceEnvironment: environment,
               scopedLimitNames,
               // Reset credits need Claude's sign-in token, which T3 reads only with usage access.
               resolveResetCredits: (version) =>

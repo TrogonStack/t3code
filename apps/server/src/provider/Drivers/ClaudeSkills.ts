@@ -912,20 +912,45 @@ const SettingsEnv = Schema.Struct({
   CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS: Schema.optional(Schema.Unknown),
 });
 const decodeSettingsEnv = Schema.decodeUnknownEffect(
-  fromLenientJson(Schema.Struct({ env: Schema.optional(SettingsEnv) })),
+  fromLenientJson(
+    Schema.Struct({ env: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) }),
+  ),
 );
+const decodeKnownEnv = Schema.decodeUnknownOption(SettingsEnv);
+
+export interface ClaudeBedrockSettings {
+  enabled?: string;
+  baseUrl?: string;
+  regionPrefix?: string;
+  overridesBearer?: true;
+  defaults?: Record<string, string>;
+}
+
+export function claudeBedrockSettings(env: unknown, settings: ClaudeBedrockSettings = {}) {
+  if (!env || typeof env !== "object") return undefined;
+  for (const [key, value] of Object.entries(env)) {
+    if (key === "AWS_BEARER_TOKEN_BEDROCK") settings.overridesBearer = true;
+    if (typeof value !== "string") continue;
+    if (key === "CLAUDE_CODE_USE_BEDROCK") settings.enabled = value;
+    else if (key === "ANTHROPIC_BEDROCK_BASE_URL") settings.baseUrl = value;
+    else if (key === "ANTHROPIC_BEDROCK_REGION_PREFIX") settings.regionPrefix = value;
+    else if (/^ANTHROPIC_DEFAULT_[A-Z]+_MODEL$/.test(key)) (settings.defaults ??= {})[key] = value;
+  }
+  return Object.keys(settings).length ? settings : undefined;
+}
 
 /** The `env` values T3 Code reads from Claude's user and managed settings; later files win. */
 export const readClaudeSettingsEnv = Effect.fn("readClaudeSettingsEnv")(function* (
   config: Pick<ClaudeSettings, "homePath">,
   cwd: string | undefined,
   environment: NodeJS.ProcessEnv,
-): Effect.fn.Return<typeof SettingsEnv.Type, never, FileSystem.FileSystem | Path.Path> {
+) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const configDirPath = yield* resolveClaudeConfigDirPath(config, environment, cwd);
   const settingsEnv: typeof SettingsEnv.Type = {};
+  let bedrock: ClaudeBedrockSettings | undefined;
   for (const settingsPath of claudeSettingsPaths(
     path,
     configDirPath,
@@ -938,9 +963,11 @@ export const readClaudeSettingsEnv = Effect.fn("readClaudeSettingsEnv")(function
       .pipe(Effect.orElseSucceed(() => undefined));
     if (contents === undefined) continue;
     const parsed = yield* decodeSettingsEnv(contents).pipe(Effect.orElseSucceed(() => undefined));
-    Object.assign(settingsEnv, parsed?.env);
+    if (!parsed?.env) continue;
+    Object.assign(settingsEnv, Option.getOrUndefined(decodeKnownEnv(parsed.env)));
+    bedrock = claudeBedrockSettings(parsed.env, bedrock);
   }
-  return settingsEnv;
+  return { ...settingsEnv, bedrock };
 });
 
 const decodeSettingsRecord = Schema.decodeUnknownEffect(

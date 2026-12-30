@@ -1,4 +1,5 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
+import type { ResolvedProviderInstanceEnvironment } from "@t3tools/contracts/providerInstance";
 import type { ModelCapabilities } from "@t3tools/contracts/model";
 import type { ServerProviderResetCredits } from "@t3tools/contracts/providerUsageLimits";
 import type {
@@ -56,7 +57,7 @@ import {
   verifyClaudeOAuthToken,
 } from "./Drivers/ClaudeCredential.ts";
 import {
-  type ClaudeBedrockGateway,
+  resolveClaudeBedrockGateway,
   listClaudeBedrockModels,
   listClaudeEndpointModels,
 } from "./Drivers/ClaudeEndpointModels.ts";
@@ -67,6 +68,8 @@ import {
   makeClaudeEnvironment,
 } from "./Drivers/ClaudeHome.ts";
 import {
+  type ClaudeBedrockSettings,
+  claudeBedrockSettings,
   claudeLaunchArgParseOptions,
   customClaudeApiEndpointHost,
   discoverClaudeSkills,
@@ -385,17 +388,14 @@ export type ClaudeCapabilitiesProbe = {
   readonly effortCapSources?: ReadonlyArray<ClaudeEffortCapSource>;
   /** `ANTHROPIC_BASE_URL` in Claude Code's merged settings (or the launch --settings one when unavailable), so launch and managed settings rank as the CLI ranks them. */
   readonly settingsBaseUrl?: string;
+  readonly bedrockSettings?: ClaudeBedrockSettings;
 };
 
-function claudeEffectiveBaseUrl(settings: { readonly effective?: unknown } | undefined) {
-  const env =
-    settings?.effective && typeof settings.effective === "object" && "env" in settings.effective
-      ? settings.effective.env
-      : undefined;
-  return env && typeof env === "object" && "ANTHROPIC_BASE_URL" in env
-    ? typeof env.ANTHROPIC_BASE_URL === "string"
-      ? env.ANTHROPIC_BASE_URL
-      : undefined
+function claudeEffectiveEnv(settings: { readonly effective?: unknown } | undefined) {
+  return settings?.effective &&
+    typeof settings.effective === "object" &&
+    "env" in settings.effective
+    ? settings.effective.env
     : undefined;
 }
 
@@ -760,7 +760,14 @@ const probeClaudeCapabilities = (
           settingsResult && Result.isSuccess(settingsResult) ? settingsResult.success : undefined;
         const effortCapSources = parseClaudeEffortCapSources(settings);
         // Without the CLI's merged settings, the launch endpoint still outranks user files and env.
-        const settingsBaseUrl = settings ? claudeEffectiveBaseUrl(settings) : launchBaseUrl;
+        const env = claudeEffectiveEnv(settings);
+        const settingsBaseUrl = settings
+          ? Predicate.hasProperty(env, "ANTHROPIC_BASE_URL") &&
+            typeof env.ANTHROPIC_BASE_URL === "string"
+            ? env.ANTHROPIC_BASE_URL
+            : undefined
+          : launchBaseUrl;
+        const bedrockSettings = claudeBedrockSettings(env);
         const account = init.account as
           | {
               readonly email?: string;
@@ -781,6 +788,7 @@ const probeClaudeCapabilities = (
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
           ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
+          ...(bedrockSettings ? { bedrockSettings } : {}),
         } satisfies ClaudeCapabilitiesProbe;
       }).pipe(
         Effect.tap(() =>
@@ -867,7 +875,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     modelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
     scopedLimitNames,
     resolveResetCredits,
-    bedrockGateway,
+    instanceEnvironment = [],
   }: {
     readonly cwd?: string;
     readonly modelCatalog?: ClaudeModelCatalog;
@@ -876,7 +884,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     readonly resolveResetCredits?: (
       version: string,
     ) => Effect.Effect<ServerProviderResetCredits | undefined>;
-    readonly bedrockGateway?: ClaudeBedrockGateway | undefined;
+    readonly instanceEnvironment?: ResolvedProviderInstanceEnvironment;
   } = {},
 ): Effect.fn.Return<
   ServerProviderDraft,
@@ -889,9 +897,16 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
 > {
   const resolvedEnvironment = environment ?? process.env;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
-  const unavailableUntilProbed = bedrockGateway?.routes
-    ? claudeModelsNotListed(modelCatalog, bedrockGateway.routes)
-    : new Set<string>();
+  const platform = yield* HostProcess.Platform;
+  const settingsEnv = claudeSettings.enabled
+    ? yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)
+    : undefined;
+  const gatewayFor = (settings?: ClaudeBedrockSettings) =>
+    resolveClaudeBedrockGateway(resolvedEnvironment, instanceEnvironment, platform, settings);
+  const configuredGateway = gatewayFor(settingsEnv?.bedrock);
+  const unavailableFor = (routes?: ReadonlyArray<string>) =>
+    routes ? claudeModelsNotListed(modelCatalog, routes) : new Set<string>();
+  const unavailableUntilProbed = unavailableFor(configuredGateway?.routes);
   const allModels = claudeProviderModels(
     modelCatalog.models
       .map((entry) => entry.model)
@@ -1042,7 +1057,14 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
       ),
       capabilities?.effortCapSources ?? [],
     );
-  const models = modelsWithout(unavailableUntilProbed);
+  const bedrockGateway = capabilities?.bedrockSettings
+    ? gatewayFor(capabilities.bedrockSettings)
+    : configuredGateway;
+  const fallbackUnserved =
+    bedrockGateway === configuredGateway
+      ? unavailableUntilProbed
+      : unavailableFor(bedrockGateway?.routes);
+  const models = modelsWithout(fallbackUnserved);
   // Skills are scanned per project when a composer asks (probeClaudeWorkspaceSnapshot), not at startup.
   const skills: ServerProvider["skills"] = [];
   const slashCommands = [COMPACT_SLASH_COMMAND, ...(capabilities?.slashCommands ?? [])];
@@ -1074,7 +1096,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   // First-party account fields cannot verify custom endpoint credentials.
   const baseUrl =
     capabilities.settingsBaseUrl ??
-    (yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)).ANTHROPIC_BASE_URL ??
+    settingsEnv?.ANTHROPIC_BASE_URL ??
     resolvedEnvironment.ANTHROPIC_BASE_URL;
   const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
   const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
@@ -1168,7 +1190,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
         listedModels,
         bedrockGateway ? { reportedModels, unavailableIds: profiles?.unavailableIds } : undefined,
       )
-    : unavailableUntilProbed;
+    : fallbackUnserved;
   const provider = buildServerProvider({
     presentation: CLAUDE_PRESENTATION,
     enabled: claudeSettings.enabled,

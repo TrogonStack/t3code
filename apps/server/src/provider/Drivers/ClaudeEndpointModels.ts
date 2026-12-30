@@ -13,6 +13,8 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import { claudeBedrockSettings, type ClaudeBedrockSettings } from "./ClaudeSkills.ts";
+
 const LIST_TIMEOUT = Duration.seconds(3);
 
 const ModelList = Schema.Struct({
@@ -68,10 +70,11 @@ export function resolveClaudeBedrockGateway(
   environment: NodeJS.ProcessEnv,
   instance: ResolvedProviderInstanceEnvironment,
   platform: NodeJS.Platform,
+  settings: ClaudeBedrockSettings = {},
 ): ClaudeBedrockGateway | undefined {
-  const baseUrl = environment.ANTHROPIC_BEDROCK_BASE_URL?.trim();
-  if (!baseUrl || !/^(1|true)$/i.test(environment.CLAUDE_CODE_USE_BEDROCK?.trim() ?? ""))
-    return undefined;
+  const baseUrl = (settings.baseUrl ?? environment.ANTHROPIC_BEDROCK_BASE_URL)?.trim();
+  const enabled = settings.enabled ?? environment.CLAUDE_CODE_USE_BEDROCK;
+  if (!baseUrl || !/^(1|true)$/i.test(enabled?.trim() ?? "")) return undefined;
 
   // An instance override of either field breaks the inherited credential pair.
   const override = (key: string) =>
@@ -86,13 +89,21 @@ export function resolveClaudeBedrockGateway(
   }
 
   // Passive checks cannot run apiKeyHelper. Keep the configured routes available if discovery fails.
-  const routes = Object.entries(environment).flatMap(([key, value]) =>
-    /^ANTHROPIC_DEFAULT_[A-Z]+_MODEL$/.test(key) && value?.trim() ? [value.trim()] : [],
-  );
+  const routes = Object.values({
+    ...claudeBedrockSettings(environment)?.defaults,
+    ...settings.defaults,
+  })
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const regionPrefix = settings.regionPrefix ?? environment.ANTHROPIC_BEDROCK_REGION_PREFIX;
   return {
     baseUrl: baseUrl.replace(/\/+$/, ""),
-    bearer: token ? Redacted.make(token) : undefined,
-    regionPrefix: environment.ANTHROPIC_BEDROCK_REGION_PREFIX?.trim().replace(/\.$/, ""),
+    // Merged settings cannot prove a bearer and URL came from the same file.
+    bearer:
+      settings.baseUrl === undefined && !settings.overridesBearer && token
+        ? Redacted.make(token)
+        : undefined,
+    regionPrefix: regionPrefix?.trim().replace(/\.$/, ""),
     routes: routes.length > 0 ? routes : undefined,
   };
 }

@@ -4,7 +4,6 @@ import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { describe, it, assert, expect } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -25,11 +24,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import {
-  ServerProvider,
-  type ServerProviderSlashCommand,
-  type ServerProviderUpdateState,
-} from "@t3tools/contracts/server";
+import { ServerProvider, type ServerProviderUpdateState } from "@t3tools/contracts/server";
 import {
   ClaudeSettings,
   CodexSettings,
@@ -56,7 +51,9 @@ import {
   listClaudeBedrockModels,
   resolveClaudeBedrockGateway,
 } from "./Drivers/ClaudeEndpointModels.ts";
+import { resolveClaudeProcessSettings } from "./Drivers/ClaudeHome.ts";
 import {
+  type ClaudeCapabilitiesProbe,
   checkClaudeProviderStatus,
   makePendingClaudeProvider,
   probeClaudeWorkspaceSnapshot,
@@ -334,17 +331,7 @@ function booleanDescriptor(id: string, label: string) {
   };
 }
 
-type TestClaudeCapabilities = {
-  readonly email: string | undefined;
-  readonly subscriptionType: string | undefined;
-  readonly tokenSource: string | undefined;
-  readonly apiKeySource: string | undefined;
-  readonly apiProvider: string | undefined;
-  readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
-  readonly models?: ReadonlyArray<ModelInfo>;
-};
-
-function claudeCapabilities(overrides: Partial<TestClaudeCapabilities> = {}) {
+function claudeCapabilities(overrides: Partial<ClaudeCapabilitiesProbe> = {}) {
   return () =>
     Effect.succeed({
       email: undefined,
@@ -4147,8 +4134,39 @@ it.layer(
             instanceId: ProviderInstanceId.make("claudeAgent_cloud"),
             driver: ProviderDriverKind.make("claudeAgent"),
           };
-          const check = (access: "allowed" | "denied" | "helper") => {
-            const env = {
+          const conflictingHost = {
+            CLAUDE_CODE_USE_BEDROCK: "1",
+            ANTHROPIC_BEDROCK_BASE_URL: "https://host.example",
+            ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-6",
+            AWS_BEARER_TOKEN_BEDROCK: "host-token",
+          };
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const programFiles = yield* fs.makeTempDirectoryScoped();
+          const managedDir = path.join(programFiles, "ClaudeCode");
+          yield* fs.makeDirectory(managedDir);
+          yield* fs.writeFileString(
+            path.join(managedDir, "managed-settings.json"),
+            JSON.stringify({ env: environment, apiKeyHelper: "sso-helper" }),
+          );
+          const managedHost = { ProgramFiles: programFiles };
+          const startupSettings = yield* resolveClaudeProcessSettings(
+            settings,
+            undefined,
+            managedHost,
+          );
+          assert.isUndefined(startupSettings.environment.ANTHROPIC_BEDROCK_BASE_URL);
+          const bedrockSettings = startupSettings.bedrock;
+          assert.isDefined(bedrockSettings);
+          const managedGateway = resolveClaudeBedrockGateway(
+            startupSettings.environment,
+            [],
+            "win32",
+            bedrockSettings,
+          );
+          assert.isDefined(managedGateway);
+          const check = (access: "allowed" | "denied" | "helper", host?: NodeJS.ProcessEnv) => {
+            const env = host ?? {
               ...environment,
               AWS_BEARER_TOKEN_BEDROCK: access === "helper" ? "" : "bedrock-token",
             };
@@ -4156,6 +4174,7 @@ it.layer(
               settings,
               claudeCapabilities({
                 apiProvider: "bedrock",
+                ...(host === conflictingHost ? { bedrockSettings } : {}),
                 models: [
                   { value: "opus", resolvedModel: allowed, displayName: "Opus", description: "" },
                   ...[
@@ -4169,16 +4188,16 @@ it.layer(
                 ],
               }),
               env,
-              { bedrockGateway: resolveClaudeBedrockGateway(env, [], "linux") },
             ).pipe(
               Effect.provideService(
                 HttpClient.HttpClient,
                 HttpClient.make((request) => {
                   assert.strictEqual(
                     request.headers["authorization"],
-                    access === "helper" ? undefined : "Bearer bedrock-token",
+                    host || access === "helper" ? undefined : "Bearer bedrock-token",
                   );
                   const url = new URL(request.url);
+                  assert.strictEqual(url.origin, new URL(base).origin);
                   const list = url.pathname === "/proxy/inference-profiles";
                   const id = url.pathname.split("/").at(-1)!;
                   const detail = profiles.find((item) => item.inferenceProfileId === id);
@@ -4205,7 +4224,7 @@ it.layer(
           const pending = yield* makePendingClaudeProvider(
             settings,
             BUNDLED_CLAUDE_MODEL_CATALOG,
-            resolveClaudeBedrockGateway(environment, [], "linux")?.routes,
+            managedGateway.routes,
           );
           const startup = hydrateCachedProvider({
             cachedProvider: previous,
@@ -4217,6 +4236,9 @@ it.layer(
           assert.deepStrictEqual(slugs(startup), new Set(configured));
           for (const access of ["denied", "helper"] as const) {
             const current = yield* check(access);
+            for (const host of [managedHost, conflictingHost]) {
+              assert.deepStrictEqual(slugs(yield* check(access, host)), slugs(current));
+            }
             const restored = hydrateCachedProvider({
               cachedProvider: current,
               fallbackProvider: previous,
@@ -4239,6 +4261,8 @@ it.layer(
             }
           }
         }).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.scoped,
           Effect.provide(layerMockSpawner(() => ({ stdout: "9.0.0\n", stderr: "", code: 0 }))),
         ),
     );
