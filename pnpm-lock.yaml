@@ -1340,8 +1340,8 @@ importers:
         specifier: 3.7.0
         version: 3.7.0
       tar:
-        specifier: 8.0.2
-        version: 8.0.2
+        specifier: 8.2.2
+        version: 8.2.2
       tldts:
         specifier: 'catalog:'
         version: 7.4.2
@@ -15642,6 +15642,10 @@ packages:
     resolution: {integrity: sha512-1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==}
     engines: {node: '>=22'}
 
+  tar@8.2.2:
+    resolution: {integrity: sha512-SD0n5qq4mQyn/g6I2TpxzUPzMiCquZOH2E6dRmJ/E9PfV6XFz9Al2lKnGjFIBEVG69k8xnkBCmw+RmD1y7M90w==}
+    engines: {node: '>=22'}
+
   temp-file@3.4.0:
     resolution: {integrity: sha512-C5tjlC/HCtVUOi3KWVokd4vHVViOmGjtLwIh4MuzPo/nMYTV/p1urt3RnMz2IWXDdKEGJH3k5+KPxtqRsUYGtg==}
 
@@ -15863,8 +15867,8 @@ packages:
     engines: {node: '>=14.17'}
     hasBin: true
 
-  ua-parser-js@0.7.41:
-    resolution: {integrity: sha512-O3oYyCMPYgNNHuO7Jjk3uacJWZF8loBgwrfd/5LE/HyZ3lUIOdniQ7DNXJcIgZbwioZxk0fLfI4EVnetdiX5jg==}
+  ua-parser-js@0.7.42:
+    resolution: {integrity: sha512-ul+kFKZWeI3tW5+h4OQdzAOtNh8U8da1AHgoh4BC7u0vPm8dA5RRm1+Wk6Rz0jLXme7E5xgYkJNtOQWj5+szrg==}
     hasBin: true
 
   ufo@1.6.4:
@@ -24952,7 +24956,7 @@ snapshots:
   expo-device@58.0.5(861052346dfdd1a6f487b21362f64eab):
     dependencies:
       expo: 58.0.26(21442c6c0c06fd7f99a2e39b76bd3d1b)
-      ua-parser-js: 0.7.41
+      ua-parser-js: 0.7.42
     transitivePeerDependencies:
       - '@babel/core'
       - '@expo/dom-webview'
@@ -30018,6 +30022,8 @@ snapshots:
 
   tar@8.0.2: {}
 
+  tar@8.2.2: {}
+
   temp-file@3.4.0:
     dependencies:
       async-exit-hook: 2.0.1
@@ -30221,7 +30227,7 @@ snapshots:
 
   typescript@6.0.3: {}
 
-  ua-parser-js@0.7.41: {}
+  ua-parser-js@0.7.42: {}
 
   ufo@1.6.4: {}
 
