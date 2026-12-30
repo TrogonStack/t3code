@@ -53,6 +53,7 @@ import {
   type ProviderInstanceSave,
   type ProviderInstanceRow as ProviderInstanceRowModel,
   providerInstanceRemovalPrompt,
+  providerInstanceResets,
   readCodexSetupMode,
   removedInstanceManagedAgent,
   resolveProviderInstanceEnablement,
@@ -564,13 +565,14 @@ export function EnvironmentProviderSettings({
   const removeInstance = useStableCallback(async (row: ProviderInstanceRowModel) => {
     if (!(await confirmProviderInstanceRemoval(row))) return;
     const { instanceId } = row;
+    const resets = providerInstanceResets(row);
     const result = await persistProviderInstance({ operation: "remove", instanceId });
     if (result._tag === "Failure") {
       const error = providerInstanceFailureText(result, resolveNow);
       if (error === null) return;
       toastManager.add({
         type: "error",
-        title: row.isDefault ? gt`Could not reset provider` : gt`Could not remove provider`,
+        title: resets ? gt`Could not reset provider` : gt`Could not remove provider`,
         description: error,
       });
       return;
@@ -578,14 +580,14 @@ export function EnvironmentProviderSettings({
     const name = providerInstanceName(row.explicitInstance ?? { driver: row.driver });
     toastManager.add({
       type: "success",
-      title: row.isDefault
+      title: resets
         ? gt`${{ provider: name }} reset to its defaults`
         : gt`Removed ${{ provider: name }}`,
     });
     // The confirm and the save may outlast the page they were started from.
-    if (!row.isDefault && readOpenInstance() === instanceId) onOpenInstance(null);
+    if (!resets && readOpenInstance() === instanceId) onOpenInstance(null);
     const agentId =
-      row.isDefault || row.explicitInstance === undefined
+      resets || row.explicitInstance === undefined
         ? null
         : removedInstanceManagedAgent(row.explicitInstance);
     if (agentId === null) return;
@@ -1169,10 +1171,10 @@ function ProviderInstanceEntry({
       isUpdateDispatching={isUpdateDispatching}
       onUpdate={onUpdate}
       onRemove={
-        isDefault && explicitInstance === undefined
+        explicitInstance === undefined
           ? undefined
           : {
-              kind: isDefault ? "reset" : "remove",
+              kind: providerInstanceResets({ instanceId, isDefault }) ? "reset" : "remove",
               run: () =>
                 void actions.removeInstance({ instanceId, driver, explicitInstance, isDefault }),
             }

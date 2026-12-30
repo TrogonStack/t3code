@@ -198,10 +198,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }),
     ).pipe(Effect.provide(layerServerSettings())),
   );
-  it.effect("removing a custom provider instance drops the preferences that name it", () =>
+  it.effect.each(["pi_work", "pi"])("removing %s drops the preferences that name it", (id) =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
-      const removed = ProviderInstanceId.make("pi_work");
+      const removed = ProviderInstanceId.make(id);
       const kept = ProviderInstanceId.make("codex");
       const projectId = ProjectId.make("project-a");
       yield* service.updateProviderInstance({
@@ -221,6 +221,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         projectSettingsOverrides: {
           [projectId]: {
             defaultModelSelection: createModelSelection(removed, "anthropic/claude-fable-5-2"),
+            providerInstances: { [removed]: { enabled: true }, [kept]: { enabled: false } },
           },
         },
       });
@@ -235,7 +236,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.deepEqual(settings.providerModelPreferences, {
         [kept]: { hiddenModels: ["astra"], modelOrder: [] },
       });
-      assert.isUndefined(settings.projectSettingsOverrides[projectId]?.defaultModelSelection);
+      assert.deepEqual(settings.projectSettingsOverrides[projectId], {
+        providerInstances: { [kept]: { enabled: false } },
+      });
     }).pipe(Effect.provide(layerServerSettings())),
   );
 

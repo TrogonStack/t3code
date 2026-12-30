@@ -6,6 +6,7 @@ import {
   isProviderSwitchFixed,
   providerEnvironmentUnavailableText,
   providerInstanceRemovalPrompt,
+  providerInstanceResets,
   readCodexSetupMode,
   resolveRemoteOperateAccess,
   selectedProjectIds,
@@ -262,19 +263,20 @@ function ProviderDetail(props: {
     navigation.push("ProviderSecret", { environmentId, instanceId, settingId: id });
   const managedCodex = row.driver === "codex" && readCodexSetupMode(instance.config) === "managed";
 
+  const resets = providerInstanceResets(row);
   const confirmRemoval = async () => {
     const { question, consequence } = providerInstanceRemovalPrompt(row, m);
     const confirmed = await confirm({
       title: question,
       message: consequence,
-      confirmText: row.isDefault
+      confirmText: resets
         ? m(msg({ context: "verb, restore the default settings" })`Reset`)
         : m(msg("Remove")),
       destructive: true,
     });
     if (!confirmed || !(await remove())) return;
     setDraft(clearedProviderDraft);
-    if (!row.isDefault && navigation.isFocused()) {
+    if (!resets && navigation.isFocused()) {
       leavingRef.current = true;
       navigation.goBack();
     }
@@ -287,7 +289,7 @@ function ProviderDetail(props: {
   const denied = !enablement.enabled && !enablement.mixed && enableDenial !== undefined;
   const color = normalizeProviderAccentColor(instance.accentColor);
   const savedName = savedProviderText(instance, "displayName");
-  const canRemove = !row.isDefault || row.explicitInstance !== undefined;
+  const canRemove = row.explicitInstance !== undefined;
 
   const status = providerPageStatus(provider, enablement, instance.config, m);
   const restartNotice =
@@ -493,9 +495,9 @@ function ProviderDetail(props: {
     canRemove ? (
       <GroupedSection key="remove" {...footerOf(description.removalDenial)}>
         <ActionRow
-          icon={row.isDefault ? "arrow.uturn.backward" : "trash"}
+          icon={resets ? "arrow.uturn.backward" : "trash"}
           destructive
-          title={row.isDefault ? m(msg("Reset to defaults")) : m(msg("Remove provider"))}
+          title={resets ? m(msg("Reset to defaults")) : m(msg("Remove provider"))}
           disabled={disabled || description.removalDenial !== undefined}
           onPress={() => void confirmRemoval()}
         />
