@@ -133,41 +133,41 @@ function pendingResponsePlugin(): Plugin {
   };
 }
 
+// Vite's startup scan does not follow `new Worker(new URL(...))`. A dependency it first meets when a file preview opens
+// makes it re-bundle and reload the whole app, so list the lazy ones here.
+const lazyDependencies = [
+  "@base-ui/react/autocomplete",
+  "@pierre/diffs/ssr",
+  "saxes",
+  "@noble/ciphers/aes.js",
+  "@noble/hashes/hmac.js",
+  "@noble/hashes/legacy.js",
+  "@noble/hashes/pbkdf2.js",
+  "@noble/hashes/sha2.js",
+  "@noble/hashes/utils.js",
+  "@betteroffice/docx/editor",
+  "@betteroffice/docx/layout",
+  "@betteroffice/docx/layout/render",
+  "@betteroffice/docx/yrs",
+  "@betteroffice/fonts",
+  "@betteroffice/pptx",
+  "@betteroffice/xlsx",
+  "@betteroffice/xlsx/headless",
+  "fast-xml-parser",
+  "parse5",
+  "entities",
+  "dompurify",
+  "jszip",
+  "pdfjs-dist",
+  "sql.js",
+  "tiff",
+];
+
 const browserTestProject = {
   extends: true,
   plugins: [pendingResponsePlugin()],
-  // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
   optimizeDeps: {
-    include: [
-      "vite-plus/test/browser",
-      "@base-ui/react/autocomplete",
-      "@effect/vitest",
-      "@pierre/diffs/ssr",
-      "effect/testing",
-      "saxes",
-      "@noble/ciphers/aes.js",
-      "@noble/hashes/hmac.js",
-      "@noble/hashes/legacy.js",
-      "@noble/hashes/pbkdf2.js",
-      "@noble/hashes/sha2.js",
-      "@noble/hashes/utils.js",
-      "@betteroffice/docx/editor",
-      "@betteroffice/docx/layout",
-      "@betteroffice/docx/layout/render",
-      "@betteroffice/docx/yrs",
-      "@betteroffice/fonts",
-      "@betteroffice/pptx",
-      "@betteroffice/xlsx",
-      "@betteroffice/xlsx/headless",
-      "fast-xml-parser",
-      "parse5",
-      "entities",
-      "dompurify",
-      "jszip",
-      "pdfjs-dist",
-      "sql.js",
-      "tiff",
-    ],
+    include: ["vite-plus/test/browser", "@effect/vitest", "effect/testing"],
   },
   test: {
     name: "browser",
@@ -485,6 +485,7 @@ export default defineConfig(({ command, mode }) => {
         "effect/Array",
         "effect/Order",
         "react-dom/client",
+        ...lazyDependencies,
       ],
     },
     define: {
