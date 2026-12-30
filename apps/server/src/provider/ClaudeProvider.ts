@@ -1156,13 +1156,18 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     parsedVersion
       ? yield* resolveResetCredits(parsedVersion)
       : undefined;
+  const profiles = bedrockGateway ? yield* listClaudeBedrockModels(bedrockGateway) : undefined;
   const listedModels = bedrockGateway
-    ? ((yield* listClaudeBedrockModels(bedrockGateway)) ?? bedrockGateway.routes)
+    ? (profiles?.modelArns ?? bedrockGateway.routes)
     : customApiEndpoint && baseUrl
       ? yield* listClaudeEndpointModels(baseUrl, resolvedEnvironment)
       : undefined;
   const unserved = listedModels
-    ? claudeModelsNotListed(modelCatalog, listedModels, bedrockGateway ? reportedModels : [])
+    ? claudeModelsNotListed(
+        modelCatalog,
+        listedModels,
+        bedrockGateway ? { reportedModels, unavailableIds: profiles?.unavailableIds } : undefined,
+      )
     : unavailableUntilProbed;
   const provider = buildServerProvider({
     presentation: CLAUDE_PRESENTATION,

@@ -4114,8 +4114,24 @@ it.layer(
         Effect.gen(function* () {
           const base = "https://gateway.example/proxy";
           const allowed = "global.anthropic.claude-opus-5-5";
-          const denied = "global.anthropic.claude-opus-5-6";
-          const extra = "global.anthropic.claude-sonnet-5-5";
+          const unlisted = "global.anthropic.claude-custom";
+          const profile = (inferenceProfileId: string, model: string) => ({
+            inferenceProfileId,
+            inferenceProfileArn: `arn:aws:bedrock:us-east-1:123456789012:inference-profile/${inferenceProfileId}`,
+            models: [
+              { modelArn: `arn:aws:bedrock:us-east-1::foundation-model/anthropic.${model}` },
+            ],
+            status: "ACTIVE",
+          });
+          const denied = profile("global.route-a", "claude-opus-5-6");
+          const extra = profile("global.route-b", "claude-sonnet-5-5");
+          const profiles = [
+            profile(allowed, "claude-opus-5-5"),
+            extra,
+            denied,
+            profile("global.route-c", "claude-sonnet-5-5"),
+            profile("us.route-d", "claude-opus-5-6"),
+          ];
           const settings = {
             ...defaultClaudeSettings,
             customModels: [{ slug: "private-route", name: "Custom" }],
@@ -4124,17 +4140,13 @@ it.layer(
             CLAUDE_CODE_USE_BEDROCK: "1",
             ANTHROPIC_BEDROCK_BASE_URL: base + "/",
             ANTHROPIC_BEDROCK_REGION_PREFIX: "global",
-            ANTHROPIC_DEFAULT_OPUS_MODEL: allowed,
+            ANTHROPIC_DEFAULT_OPUS_MODEL: `${allowed}[1m]`,
             ANTHROPIC_AUTH_TOKEN: "unrelated",
           };
           const identity = {
             instanceId: ProviderInstanceId.make("claudeAgent_cloud"),
             driver: ProviderDriverKind.make("claudeAgent"),
           };
-          const profile = (inferenceProfileId: string) => ({
-            inferenceProfileId,
-            status: "ACTIVE",
-          });
           const check = (access: "allowed" | "denied" | "helper") => {
             const env = {
               ...environment,
@@ -4146,7 +4158,14 @@ it.layer(
                 apiProvider: "bedrock",
                 models: [
                   { value: "opus", resolvedModel: allowed, displayName: "Opus", description: "" },
-                  { value: denied, displayName: "Claude", description: "" },
+                  ...[
+                    allowed,
+                    denied.inferenceProfileId,
+                    denied.inferenceProfileArn,
+                    denied.models[0]!.modelArn,
+                    extra.models[0]!.modelArn,
+                    unlisted,
+                  ].map((value) => ({ value, displayName: value, description: "" })),
                 ],
               }),
               env,
@@ -4162,22 +4181,16 @@ it.layer(
                   const url = new URL(request.url);
                   const list = url.pathname === "/proxy/inference-profiles";
                   const id = url.pathname.split("/").at(-1)!;
-                  if (!list) assert.include([allowed, denied, extra], id);
+                  const detail = profiles.find((item) => item.inferenceProfileId === id);
+                  if (!list) {
+                    assert.isDefined(detail);
+                    assert.isTrue(id.startsWith("global."));
+                  }
                   const response =
-                    access === "helper" || (id === denied && access === "denied")
+                    access === "helper" ||
+                    (access === "denied" && (detail === denied || id === "global.route-c"))
                       ? new Response(null, { status: 403 })
-                      : Response.json(
-                          list
-                            ? {
-                                inferenceProfileSummaries: [
-                                  allowed,
-                                  extra,
-                                  denied,
-                                  "us.anthropic.claude-opus-5-6",
-                                ].map(profile),
-                              }
-                            : profile(id),
-                        );
+                      : Response.json(list ? { inferenceProfileSummaries: profiles } : detail);
                   return Effect.succeed(HttpClientResponse.fromWeb(request, response));
                 }),
               ),
@@ -4215,7 +4228,13 @@ it.layer(
             ]) {
               assert.deepStrictEqual(
                 slugs(provider),
-                new Set(access === "helper" ? configured : [...configured, "claude-sonnet-5-5"]),
+                new Set([
+                  ...configured,
+                  allowed,
+                  ...(access === "helper"
+                    ? []
+                    : ["claude-sonnet-5-5", extra.models[0]!.modelArn, unlisted]),
+                ]),
               );
             }
           }

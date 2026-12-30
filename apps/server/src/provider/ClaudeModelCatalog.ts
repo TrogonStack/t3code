@@ -285,7 +285,10 @@ function stripClaudeBackendDecoration(wireModel: string): string {
 export function claudeModelsNotListed(
   catalog: ClaudeModelCatalog,
   listedIds: ReadonlyArray<string>,
-  reportedProfiles: ReadonlyArray<ServerProviderModel> = [],
+  bedrock?: {
+    readonly reportedModels: ReadonlyArray<ServerProviderModel>;
+    readonly unavailableIds: ReadonlySet<string> | undefined;
+  },
 ): ReadonlySet<string> {
   const listed = new Set(
     listedIds.map((id) =>
@@ -301,11 +304,13 @@ export function claudeModelsNotListed(
         : [model.slug],
     ),
   );
-  // The CLI can report the same model again under its full Bedrock profile id.
-  for (const { slug } of reportedProfiles) {
-    const profile = stripClaudeContextWindowSuffix(slug);
-    if (/^[a-z0-9-]+\.anthropic\.claude-/.test(profile) && !listedIds.includes(profile))
-      unserved.add(slug);
+  if (bedrock) {
+    // With no profile metadata, limit discovery to the explicitly configured routes.
+    const routes = new Set(listedIds.map(stripClaudeContextWindowSuffix));
+    for (const { slug } of bedrock.reportedModels) {
+      const id = stripClaudeContextWindowSuffix(slug);
+      if (bedrock.unavailableIds?.has(id) ?? !routes.has(id)) unserved.add(slug);
+    }
   }
   return unserved;
 }

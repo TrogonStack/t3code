@@ -97,7 +97,12 @@ export function resolveClaudeBedrockGateway(
   };
 }
 
-const BedrockProfile = Schema.Struct({ inferenceProfileId: Schema.String, status: Schema.String });
+const BedrockProfile = Schema.Struct({
+  inferenceProfileId: Schema.NonEmptyString,
+  inferenceProfileArn: Schema.NonEmptyString,
+  models: Schema.Array(Schema.Struct({ modelArn: Schema.NonEmptyString })),
+  status: Schema.String,
+});
 const BedrockProfileList = Schema.Struct({
   inferenceProfileSummaries: Schema.Array(BedrockProfile),
   nextToken: Schema.optional(Schema.NullOr(Schema.String)),
@@ -120,29 +125,52 @@ export const listClaudeBedrockModels = Effect.fn("listClaudeBedrockModels")(
         Effect.flatMap(HttpClientResponse.schemaBodyJson(BedrockProfileList)),
       );
     if (list.nextToken) return undefined;
-    const ids = new Set<string>();
-    for (const { inferenceProfileId: id, status } of list.inferenceProfileSummaries) {
-      if (status !== "ACTIVE" || !/^[a-z0-9-]+\.anthropic\.claude-[a-z0-9.:-]+$/.test(id)) continue;
-      if (!regionPrefix || id.startsWith(`${regionPrefix}.`)) ids.add(id);
-    }
-    if (ids.size === 0 || ids.size > 32) return undefined;
+    const profiles = list.inferenceProfileSummaries.filter(({ models }) =>
+      models.some(({ modelArn }) => modelArn.includes(":foundation-model/anthropic.claude-")),
+    );
+    const candidates = profiles.filter(
+      ({ inferenceProfileId: id, status }) =>
+        status === "ACTIVE" && (!regionPrefix || id.startsWith(`${regionPrefix}.`)),
+    );
+    if (candidates.length === 0 || candidates.length > 32) return undefined;
 
-    const profiles = yield* Effect.forEach(
-      ids,
-      (id) =>
+    const results = yield* Effect.forEach(
+      candidates,
+      ({ inferenceProfileId: id, inferenceProfileArn }) =>
         Effect.gen(function* () {
+          if (id === "." || id === "..") return undefined;
           const response = yield* client.get(`${url}/${encodeURIComponent(id)}`, { headers });
           if (response.status === 403 || response.status === 404) return undefined;
           const detail = yield* HttpClientResponse.filterStatusOk(response).pipe(
             Effect.flatMap(HttpClientResponse.schemaBodyJson(BedrockProfile)),
           );
-          return detail.inferenceProfileId === id && detail.status === "ACTIVE" ? id : undefined;
+          return detail.inferenceProfileId === id &&
+            detail.inferenceProfileArn === inferenceProfileArn &&
+            detail.status === "ACTIVE"
+            ? detail
+            : undefined;
         }),
       { concurrency: 4 },
     );
     // A gateway can reject the entire control plane even when model calls work.
-    const readable = profiles.filter((id) => id !== undefined);
-    return readable.length > 0 ? readable : undefined;
+    const readable = results.filter((profile) => profile !== undefined);
+    if (readable.length === 0) return undefined;
+
+    // A foundation model can be reachable through more than one profile.
+    const identifiers = (profile: typeof BedrockProfile.Type) => [
+      profile.inferenceProfileId,
+      profile.inferenceProfileArn,
+      ...profile.models.flatMap(({ modelArn }) => [
+        modelArn,
+        modelArn.slice(modelArn.lastIndexOf("/") + 1),
+      ]),
+    ];
+    const unavailableIds = new Set(profiles.flatMap(identifiers));
+    for (const id of readable.flatMap(identifiers)) unavailableIds.delete(id);
+    return {
+      modelArns: readable.flatMap(({ models }) => models.map(({ modelArn }) => modelArn)),
+      unavailableIds,
+    };
   },
   Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
   Effect.timeout(Duration.seconds(8)),
