@@ -285,6 +285,10 @@ function stripClaudeBackendDecoration(wireModel: string): string {
 export function claudeModelsNotListed(
   catalog: ClaudeModelCatalog,
   listedIds: ReadonlyArray<string>,
+  bedrock?: {
+    readonly reportedModels: ReadonlyArray<ServerProviderModel>;
+    readonly unavailableIds: ReadonlySet<string> | undefined;
+  },
 ): ReadonlySet<string> {
   const listed = new Set(
     listedIds.map((id) =>
@@ -293,13 +297,22 @@ export function claudeModelsNotListed(
       ).replace(/-\d{8}$/, ""),
     ),
   );
-  return new Set(
+  const unserved = new Set(
     catalog.models.flatMap(({ model }) =>
       [model.slug, ...(model.aliases ?? [])].some((id) => listed.has(id.toLowerCase()))
         ? []
         : [model.slug],
     ),
   );
+  if (bedrock) {
+    // With no profile metadata, limit discovery to the explicitly configured routes.
+    const routes = new Set(listedIds.map(stripClaudeContextWindowSuffix));
+    for (const { slug } of bedrock.reportedModels) {
+      const id = stripClaudeContextWindowSuffix(slug);
+      if (bedrock.unavailableIds?.has(id) ?? !routes.has(id)) unserved.add(slug);
+    }
+  }
+  return unserved;
 }
 
 /**

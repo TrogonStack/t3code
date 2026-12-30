@@ -316,6 +316,27 @@ it.effect("keeps the launch --settings endpoint when Claude Code cannot report i
       },
     });
     assert.equal(managed.settingsBaseUrl, "http://127.0.0.1:2");
+    const bedrock = yield* probeWith("claude-settings-bedrock", {
+      getSettings: {
+        effective: {
+          apiKeyHelper: "sso-helper",
+          env: {
+            CLAUDE_CODE_USE_BEDROCK: "1",
+            ANTHROPIC_BEDROCK_BASE_URL: "https://managed.example",
+            ANTHROPIC_BEDROCK_REGION_PREFIX: "global",
+            ANTHROPIC_DEFAULT_OPUS_MODEL: "global.route",
+            AWS_BEARER_TOKEN_BEDROCK: "unrelated",
+          },
+        },
+      },
+    });
+    assert.deepEqual(bedrock.bedrockSettings, {
+      enabled: "1",
+      baseUrl: "https://managed.example",
+      regionPrefix: "global",
+      defaults: { ANTHROPIC_DEFAULT_OPUS_MODEL: "global.route" },
+      overridesBearer: true,
+    });
     const rejected = yield* probeWith("claude-settings-rejected", {
       getSettingsError: "Unsupported control request subtype: get_settings",
     });

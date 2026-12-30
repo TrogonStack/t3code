@@ -32,6 +32,7 @@ import {
   type ClaudeAdapterDriverEnv,
 } from "../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
 import { ProviderDriverError } from "../Errors.ts";
+import { resolveClaudeBedrockGateway } from "./ClaudeEndpointModels.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
@@ -69,7 +70,7 @@ import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
-  mergeClaudeProcessEnvironment,
+  resolveClaudeProcessSettings,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
 import { makeClaudeAuth } from "../ClaudeAuth.ts";
@@ -132,10 +133,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const modelCatalog = catalogService
       .current(DRIVER_KIND)
       .pipe(Effect.map(resolveClaudeModelCatalog));
-    const processEnv = yield* mergeClaudeProcessEnvironment(
+    const { environment: processEnv, bedrock } = yield* resolveClaudeProcessSettings(
       { ...config, enabled },
       environment,
       process.env,
+    );
+    const bedrockGateway = resolveClaudeBedrockGateway(
+      processEnv,
+      environment,
+      yield* HostProcess.Platform,
+      bedrock,
     );
     const fallbackContinuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
@@ -309,15 +316,13 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.andThen(
         modelCatalog.pipe(
           Effect.flatMap((catalog) =>
-            checkClaudeProviderStatus(
-              effectiveConfig,
-              () => resolveCapabilities,
-              processEnv,
-              stateDir,
-              catalog,
+            checkClaudeProviderStatus(effectiveConfig, () => resolveCapabilities, processEnv, {
+              cwd: stateDir,
+              modelCatalog: catalog,
+              instanceEnvironment: environment,
               scopedLimitNames,
               // Reset credits need Claude's sign-in token, which T3 reads only with usage access.
-              (version) =>
+              resolveResetCredits: (version) =>
                 usageAccess.pipe(
                   Effect.flatMap((allowed) =>
                     allowed
@@ -328,7 +333,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.provideService(Path.Path, path),
                 ),
-            ),
+            }),
           ),
           Effect.tap((provider) =>
             provider.auth.status === "unauthenticated"
@@ -419,7 +424,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
       initialSnapshot: (settings) =>
         modelCatalog.pipe(
-          Effect.flatMap((catalog) => makePendingClaudeProvider(settings.provider, catalog)),
+          Effect.flatMap((catalog) =>
+            makePendingClaudeProvider(settings.provider, catalog, bedrockGateway?.routes),
+          ),
           Effect.map(stampIdentity),
         ),
       checkProvider,

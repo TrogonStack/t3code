@@ -4,7 +4,6 @@ import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
 import { describe, it, assert, expect } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -25,11 +24,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import {
-  ServerProvider,
-  type ServerProviderSlashCommand,
-  type ServerProviderUpdateState,
-} from "@t3tools/contracts/server";
+import { ServerProvider, type ServerProviderUpdateState } from "@t3tools/contracts/server";
 import {
   ClaudeSettings,
   CodexSettings,
@@ -52,7 +47,17 @@ import {
   type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
-import { checkClaudeProviderStatus, probeClaudeWorkspaceSnapshot } from "./ClaudeProvider.ts";
+import {
+  listClaudeBedrockModels,
+  resolveClaudeBedrockGateway,
+} from "./Drivers/ClaudeEndpointModels.ts";
+import { resolveClaudeProcessSettings } from "./Drivers/ClaudeHome.ts";
+import {
+  type ClaudeCapabilitiesProbe,
+  checkClaudeProviderStatus,
+  makePendingClaudeProvider,
+  probeClaudeWorkspaceSnapshot,
+} from "./ClaudeProvider.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -70,6 +75,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
+  hydrateCachedProvider,
   readProviderStatusCache,
   resolveProviderStatusCachePath,
   writeProviderStatusCache,
@@ -325,17 +331,7 @@ function booleanDescriptor(id: string, label: string) {
   };
 }
 
-type TestClaudeCapabilities = {
-  readonly email: string | undefined;
-  readonly subscriptionType: string | undefined;
-  readonly tokenSource: string | undefined;
-  readonly apiKeySource: string | undefined;
-  readonly apiProvider: string | undefined;
-  readonly slashCommands: ReadonlyArray<ServerProviderSlashCommand>;
-  readonly models?: ReadonlyArray<ModelInfo>;
-};
-
-function claudeCapabilities(overrides: Partial<TestClaudeCapabilities> = {}) {
+function claudeCapabilities(overrides: Partial<ClaudeCapabilitiesProbe> = {}) {
   return () =>
     Effect.succeed({
       email: undefined,
@@ -4055,6 +4051,222 @@ it.layer(
       ),
     );
 
+    it.effect("only sends a Bedrock bearer supplied alongside its gateway", () =>
+      Effect.gen(function* () {
+        const host = {
+          CLAUDE_CODE_USE_BEDROCK: "1",
+          ANTHROPIC_BEDROCK_BASE_URL: "https://host.example",
+          AWS_BEARER_TOKEN_BEDROCK: "host-token",
+        };
+        const endpoint = {
+          name: "ANTHROPIC_BEDROCK_BASE_URL",
+          value: "https://instance.example",
+          sensitive: false,
+        };
+        const bearer = {
+          name: "AWS_BEARER_TOKEN_BEDROCK",
+          value: "instance-token",
+          sensitive: true,
+        };
+        for (const [overrides, origin, authorization] of [
+          [[], host.ANTHROPIC_BEDROCK_BASE_URL, "Bearer host-token"],
+          [[endpoint, bearer], endpoint.value, "Bearer instance-token"],
+          [[endpoint], endpoint.value, undefined],
+          [[bearer], host.ANTHROPIC_BEDROCK_BASE_URL, undefined],
+          [[endpoint, { ...bearer, value: "" }], endpoint.value, undefined],
+        ] as const) {
+          const merged = yield* mergeProviderInstanceEnvironment(overrides, host);
+          const gateway = resolveClaudeBedrockGateway(merged, overrides, "linux");
+          assert.isDefined(gateway);
+          const requests: Array<[string, string | undefined]> = [];
+          yield* listClaudeBedrockModels(gateway).pipe(
+            Effect.provideService(
+              HttpClient.HttpClient,
+              HttpClient.make((request) => {
+                requests.push([new URL(request.url).origin, request.headers["authorization"]]);
+                return Effect.succeed(
+                  HttpClientResponse.fromWeb(request, new Response(null, { status: 403 })),
+                );
+              }),
+            ),
+          );
+          assert.deepStrictEqual(requests, [[origin, authorization]]);
+        }
+      }),
+    );
+
+    it.effect(
+      "keeps denied Bedrock profiles out of the Claude catalog and its saved snapshot",
+      () =>
+        Effect.gen(function* () {
+          const base = "https://gateway.example/proxy";
+          const allowed = "global.anthropic.claude-opus-5-5";
+          const unlisted = "global.anthropic.claude-custom";
+          const profile = (inferenceProfileId: string, model: string) => ({
+            inferenceProfileId,
+            inferenceProfileArn: `arn:aws:bedrock:us-east-1:123456789012:inference-profile/${inferenceProfileId}`,
+            models: [
+              { modelArn: `arn:aws:bedrock:us-east-1::foundation-model/anthropic.${model}` },
+            ],
+            status: "ACTIVE",
+          });
+          const denied = profile("global.route-a", "claude-opus-5-6");
+          const extra = profile("global.route-b", "claude-sonnet-5-5");
+          const profiles = [
+            profile(allowed, "claude-opus-5-5"),
+            extra,
+            denied,
+            profile("global.route-c", "claude-sonnet-5-5"),
+            profile("us.route-d", "claude-opus-5-6"),
+          ];
+          const settings = {
+            ...defaultClaudeSettings,
+            customModels: [{ slug: "private-route", name: "Custom" }],
+          };
+          const environment = {
+            CLAUDE_CODE_USE_BEDROCK: "1",
+            ANTHROPIC_BEDROCK_BASE_URL: base + "/",
+            ANTHROPIC_BEDROCK_REGION_PREFIX: "global",
+            ANTHROPIC_DEFAULT_OPUS_MODEL: `${allowed}[1m]`,
+            ANTHROPIC_AUTH_TOKEN: "unrelated",
+          };
+          const identity = {
+            instanceId: ProviderInstanceId.make("claudeAgent_cloud"),
+            driver: ProviderDriverKind.make("claudeAgent"),
+          };
+          const conflictingHost = {
+            CLAUDE_CODE_USE_BEDROCK: "1",
+            ANTHROPIC_BEDROCK_BASE_URL: "https://host.example",
+            ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-6",
+            AWS_BEARER_TOKEN_BEDROCK: "host-token",
+          };
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const programFiles = yield* fs.makeTempDirectoryScoped();
+          const managedDir = path.join(programFiles, "ClaudeCode");
+          yield* fs.makeDirectory(managedDir);
+          yield* fs.writeFileString(
+            path.join(managedDir, "managed-settings.json"),
+            JSON.stringify({ env: environment, apiKeyHelper: "sso-helper" }),
+          );
+          const managedHost = { ProgramFiles: programFiles };
+          const startupSettings = yield* resolveClaudeProcessSettings(
+            settings,
+            undefined,
+            managedHost,
+          );
+          assert.isUndefined(startupSettings.environment.ANTHROPIC_BEDROCK_BASE_URL);
+          const bedrockSettings = startupSettings.bedrock;
+          assert.isDefined(bedrockSettings);
+          const managedGateway = resolveClaudeBedrockGateway(
+            startupSettings.environment,
+            [],
+            "win32",
+            bedrockSettings,
+          );
+          assert.isDefined(managedGateway);
+          const check = (access: "allowed" | "denied" | "helper", host?: NodeJS.ProcessEnv) => {
+            const env = host ?? {
+              ...environment,
+              AWS_BEARER_TOKEN_BEDROCK: access === "helper" ? "" : "bedrock-token",
+            };
+            return checkClaudeProviderStatus(
+              settings,
+              claudeCapabilities({
+                apiProvider: "bedrock",
+                ...(host === conflictingHost ? { bedrockSettings } : {}),
+                models: [
+                  { value: "opus", resolvedModel: allowed, displayName: "Opus", description: "" },
+                  ...[
+                    allowed,
+                    denied.inferenceProfileId,
+                    denied.inferenceProfileArn,
+                    denied.models[0]!.modelArn,
+                    extra.models[0]!.modelArn,
+                    unlisted,
+                  ].map((value) => ({ value, displayName: value, description: "" })),
+                ],
+              }),
+              env,
+            ).pipe(
+              Effect.provideService(
+                HttpClient.HttpClient,
+                HttpClient.make((request) => {
+                  assert.strictEqual(
+                    request.headers["authorization"],
+                    host || access === "helper" ? undefined : "Bearer bedrock-token",
+                  );
+                  const url = new URL(request.url);
+                  assert.strictEqual(url.origin, new URL(base).origin);
+                  const list = url.pathname === "/proxy/inference-profiles";
+                  const id = url.pathname.split("/").at(-1)!;
+                  const detail = profiles.find((item) => item.inferenceProfileId === id);
+                  if (!list) {
+                    assert.isDefined(detail);
+                    assert.isTrue(id.startsWith("global."));
+                  }
+                  const response =
+                    access === "helper" ||
+                    (access === "denied" && (detail === denied || id === "global.route-c"))
+                      ? new Response(null, { status: 403 })
+                      : Response.json(list ? { inferenceProfileSummaries: profiles } : detail);
+                  return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+                }),
+              ),
+              Effect.map((draft): ServerProvider => ({ ...draft, ...identity })),
+            );
+          };
+          const previous = yield* check("allowed");
+          assert.include(
+            previous.models.map((model) => model.slug),
+            "claude-opus-5-6",
+          );
+          const pending = yield* makePendingClaudeProvider(
+            settings,
+            BUNDLED_CLAUDE_MODEL_CATALOG,
+            managedGateway.routes,
+          );
+          const startup = hydrateCachedProvider({
+            cachedProvider: previous,
+            fallbackProvider: { ...pending, ...identity },
+          });
+          const slugs = (provider: ServerProvider) =>
+            new Set(provider.models.map((model) => model.slug));
+          const configured = ["claude-opus-5-5", "private-route"];
+          assert.deepStrictEqual(slugs(startup), new Set(configured));
+          for (const access of ["denied", "helper"] as const) {
+            const current = yield* check(access);
+            for (const host of [managedHost, conflictingHost]) {
+              assert.deepStrictEqual(slugs(yield* check(access, host)), slugs(current));
+            }
+            const restored = hydrateCachedProvider({
+              cachedProvider: current,
+              fallbackProvider: previous,
+            });
+            for (const provider of [
+              current,
+              restored,
+              ProviderRegistry.mergeProviderSnapshot(previous, current),
+            ]) {
+              assert.deepStrictEqual(
+                slugs(provider),
+                new Set([
+                  ...configured,
+                  allowed,
+                  ...(access === "helper"
+                    ? []
+                    : ["claude-sonnet-5-5", extra.models[0]!.modelArn, unlisted]),
+                ]),
+              );
+            }
+          }
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.scoped,
+          Effect.provide(layerMockSpawner(() => ({ stdout: "9.0.0\n", stderr: "", code: 0 }))),
+        ),
+    );
+
     it.effect.each([
       {
         list: "without Claude models",
@@ -4169,7 +4381,7 @@ it.layer(
             apiProvider,
           }),
           { ANTHROPIC_BASE_URL: "https://api.anthropic.com" },
-          stateDir,
+          { cwd: stateDir },
         );
         assert.strictEqual(status.status, "ready");
         assert.strictEqual(status.auth.type, "customEndpoint");

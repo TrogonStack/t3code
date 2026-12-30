@@ -86,7 +86,8 @@ export const hydrateCachedProvider = (input: {
     input.fallbackProvider.models.filter(
       (model) => model.isCustom || !unservedSlugs.has(model.slug),
     ),
-    input.cachedProvider.models,
+    // A restricted startup catalog must not inherit old profile IDs or aliases from disk.
+    input.fallbackProvider.unservedModels?.length ? [] : input.cachedProvider.models,
   );
   const hydratedProvider: ServerProvider = {
     ...fallbackWithoutMessage,

@@ -1,4 +1,5 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
+import type { ResolvedProviderInstanceEnvironment } from "@t3tools/contracts/providerInstance";
 import type { ModelCapabilities } from "@t3tools/contracts/model";
 import type { ServerProviderResetCredits } from "@t3tools/contracts/providerUsageLimits";
 import type {
@@ -55,7 +56,11 @@ import {
   claudeOAuthTokenFromEnvironment,
   verifyClaudeOAuthToken,
 } from "./Drivers/ClaudeCredential.ts";
-import { listClaudeEndpointModels } from "./Drivers/ClaudeEndpointModels.ts";
+import {
+  resolveClaudeBedrockGateway,
+  listClaudeBedrockModels,
+  listClaudeEndpointModels,
+} from "./Drivers/ClaudeEndpointModels.ts";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
 import {
   claudeSignedOutMessage,
@@ -63,6 +68,8 @@ import {
   makeClaudeEnvironment,
 } from "./Drivers/ClaudeHome.ts";
 import {
+  type ClaudeBedrockSettings,
+  claudeBedrockSettings,
   claudeLaunchArgParseOptions,
   customClaudeApiEndpointHost,
   discoverClaudeSkills,
@@ -381,17 +388,14 @@ export type ClaudeCapabilitiesProbe = {
   readonly effortCapSources?: ReadonlyArray<ClaudeEffortCapSource>;
   /** `ANTHROPIC_BASE_URL` in Claude Code's merged settings (or the launch --settings one when unavailable), so launch and managed settings rank as the CLI ranks them. */
   readonly settingsBaseUrl?: string;
+  readonly bedrockSettings?: ClaudeBedrockSettings;
 };
 
-function claudeEffectiveBaseUrl(settings: { readonly effective?: unknown } | undefined) {
-  const env =
-    settings?.effective && typeof settings.effective === "object" && "env" in settings.effective
-      ? settings.effective.env
-      : undefined;
-  return env && typeof env === "object" && "ANTHROPIC_BASE_URL" in env
-    ? typeof env.ANTHROPIC_BASE_URL === "string"
-      ? env.ANTHROPIC_BASE_URL
-      : undefined
+function claudeEffectiveEnv(settings: { readonly effective?: unknown } | undefined) {
+  return settings?.effective &&
+    typeof settings.effective === "object" &&
+    "env" in settings.effective
+    ? settings.effective.env
     : undefined;
 }
 
@@ -756,7 +760,14 @@ const probeClaudeCapabilities = (
           settingsResult && Result.isSuccess(settingsResult) ? settingsResult.success : undefined;
         const effortCapSources = parseClaudeEffortCapSources(settings);
         // Without the CLI's merged settings, the launch endpoint still outranks user files and env.
-        const settingsBaseUrl = settings ? claudeEffectiveBaseUrl(settings) : launchBaseUrl;
+        const env = claudeEffectiveEnv(settings);
+        const settingsBaseUrl = settings
+          ? Predicate.hasProperty(env, "ANTHROPIC_BASE_URL") &&
+            typeof env.ANTHROPIC_BASE_URL === "string"
+            ? env.ANTHROPIC_BASE_URL
+            : undefined
+          : launchBaseUrl;
+        const bedrockSettings = claudeBedrockSettings(env);
         const account = init.account as
           | {
               readonly email?: string;
@@ -777,6 +788,7 @@ const probeClaudeCapabilities = (
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
           ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
+          ...(bedrockSettings ? { bedrockSettings } : {}),
         } satisfies ClaudeCapabilitiesProbe;
       }).pipe(
         Effect.tap(() =>
@@ -858,11 +870,22 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     claudeSettings: ClaudeSettings,
   ) => Effect.Effect<ClaudeCapabilitiesProbe | undefined, ClaudeCapabilitiesProbeError>,
   environment?: NodeJS.ProcessEnv,
-  cwd?: string,
-  modelCatalog: ClaudeModelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
-  /** Shared with the adapter so turn events reuse the scoped-bucket names this probe saw. */
-  scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>,
-  resolveResetCredits?: (version: string) => Effect.Effect<ServerProviderResetCredits | undefined>,
+  {
+    cwd,
+    modelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
+    scopedLimitNames,
+    resolveResetCredits,
+    instanceEnvironment = [],
+  }: {
+    readonly cwd?: string;
+    readonly modelCatalog?: ClaudeModelCatalog;
+    /** Shared with the adapter so turn events reuse the scoped-bucket names this probe saw. */
+    readonly scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>;
+    readonly resolveResetCredits?: (
+      version: string,
+    ) => Effect.Effect<ServerProviderResetCredits | undefined>;
+    readonly instanceEnvironment?: ResolvedProviderInstanceEnvironment;
+  } = {},
 ): Effect.fn.Return<
   ServerProviderDraft,
   never,
@@ -874,8 +897,20 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
 > {
   const resolvedEnvironment = environment ?? process.env;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
+  const platform = yield* HostProcess.Platform;
+  const settingsEnv = claudeSettings.enabled
+    ? yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)
+    : undefined;
+  const gatewayFor = (settings?: ClaudeBedrockSettings) =>
+    resolveClaudeBedrockGateway(resolvedEnvironment, instanceEnvironment, platform, settings);
+  const configuredGateway = gatewayFor(settingsEnv?.bedrock);
+  const unavailableFor = (routes?: ReadonlyArray<string>) =>
+    routes ? claudeModelsNotListed(modelCatalog, routes) : new Set<string>();
+  const unavailableUntilProbed = unavailableFor(configuredGateway?.routes);
   const allModels = claudeProviderModels(
-    modelCatalog.models.map((entry) => entry.model),
+    modelCatalog.models
+      .map((entry) => entry.model)
+      .filter((model) => !unavailableUntilProbed.has(model.slug)),
     claudeSettings.customModels,
   );
 
@@ -1016,13 +1051,20 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
           ...resolveClaudeModelsForVersion(modelCatalog, parsedVersion).filter(
             (model) => !unserved.has(model.slug),
           ),
-          ...reportedModels,
+          ...reportedModels.filter((model) => !unserved.has(model.slug)),
         ],
         claudeSettings.customModels,
       ),
       capabilities?.effortCapSources ?? [],
     );
-  const models = modelsWithout(new Set());
+  const bedrockGateway = capabilities?.bedrockSettings
+    ? gatewayFor(capabilities.bedrockSettings)
+    : configuredGateway;
+  const fallbackUnserved =
+    bedrockGateway === configuredGateway
+      ? unavailableUntilProbed
+      : unavailableFor(bedrockGateway?.routes);
+  const models = modelsWithout(fallbackUnserved);
   // Skills are scanned per project when a composer asks (probeClaudeWorkspaceSnapshot), not at startup.
   const skills: ServerProvider["skills"] = [];
   const slashCommands = [COMPACT_SLASH_COMMAND, ...(capabilities?.slashCommands ?? [])];
@@ -1054,7 +1096,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   // First-party account fields cannot verify custom endpoint credentials.
   const baseUrl =
     capabilities.settingsBaseUrl ??
-    (yield* readClaudeSettingsEnv(claudeSettings, cwd, resolvedEnvironment)).ANTHROPIC_BASE_URL ??
+    settingsEnv?.ANTHROPIC_BASE_URL ??
     resolvedEnvironment.ANTHROPIC_BASE_URL;
   const customApiEndpoint = customClaudeApiEndpointHost(baseUrl) !== undefined;
   const endpoint = customApiEndpoint ? URL.parse(baseUrl?.trim() ?? "")?.origin : undefined;
@@ -1136,18 +1178,24 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     parsedVersion
       ? yield* resolveResetCredits(parsedVersion)
       : undefined;
-  const listedModels =
-    customApiEndpoint && baseUrl
+  const profiles = bedrockGateway ? yield* listClaudeBedrockModels(bedrockGateway) : undefined;
+  const listedModels = bedrockGateway
+    ? (profiles?.modelArns ?? bedrockGateway.routes)
+    : customApiEndpoint && baseUrl
       ? yield* listClaudeEndpointModels(baseUrl, resolvedEnvironment)
       : undefined;
   const unserved = listedModels
-    ? claudeModelsNotListed(modelCatalog, listedModels)
-    : new Set<string>();
+    ? claudeModelsNotListed(
+        modelCatalog,
+        listedModels,
+        bedrockGateway ? { reportedModels, unavailableIds: profiles?.unavailableIds } : undefined,
+      )
+    : fallbackUnserved;
   const provider = buildServerProvider({
     presentation: CLAUDE_PRESENTATION,
     enabled: claudeSettings.enabled,
     checkedAt,
-    models: unserved.size > 0 ? modelsWithout(unserved) : models,
+    models: listedModels ? modelsWithout(unserved) : models,
     updateRequiredModels: updateRequiredModels.filter((model) => !unserved.has(model.slug)),
     slashCommands: dedupedSlashCommands,
     skills,
@@ -1181,10 +1229,12 @@ export const makePendingClaudeProvider = Effect.fn("ClaudeProvider.makePendingCl
   function* (
     claudeSettings: ClaudeSettings,
     modelCatalog: ClaudeModelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
+    routes?: ReadonlyArray<string>,
   ): Effect.fn.Return<ServerProviderDraft> {
     const checkedAt = yield* nowIso;
+    const unserved = routes ? claudeModelsNotListed(modelCatalog, routes) : new Set<string>();
     const models = claudeProviderModels(
-      modelCatalog.models.map((entry) => entry.model),
+      modelCatalog.models.map((entry) => entry.model).filter((model) => !unserved.has(model.slug)),
       claudeSettings.customModels,
     );
 
@@ -1204,7 +1254,7 @@ export const makePendingClaudeProvider = Effect.fn("ClaudeProvider.makePendingCl
       });
     }
 
-    return buildServerProvider({
+    const pending = buildServerProvider({
       presentation: CLAUDE_PRESENTATION,
       enabled: true,
       checkedAt,
@@ -1217,6 +1267,7 @@ export const makePendingClaudeProvider = Effect.fn("ClaudeProvider.makePendingCl
         message: "Claude provider status has not been checked in this session yet.",
       },
     });
+    return unserved.size > 0 ? { ...pending, unservedModels: [...unserved] } : pending;
   },
 );
 
