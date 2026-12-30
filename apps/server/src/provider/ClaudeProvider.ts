@@ -55,7 +55,10 @@ import {
   claudeOAuthTokenFromEnvironment,
   verifyClaudeOAuthToken,
 } from "./Drivers/ClaudeCredential.ts";
-import { listClaudeEndpointModels } from "./Drivers/ClaudeEndpointModels.ts";
+import {
+  listClaudeBedrockModels,
+  listClaudeEndpointModels,
+} from "./Drivers/ClaudeEndpointModels.ts";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
 import {
   claudeSignedOutMessage,
@@ -107,6 +110,18 @@ function claudeProviderModels(
   ).map((model) =>
     model.isCustom ? { ...model, capabilities: withUltracodeToggle(model.capabilities) } : model,
   );
+}
+
+// Passive probes cannot run apiKeyHelper. Until the gateway confirms more profiles,
+// prefer explicit Bedrock routes over a first-party catalog that grows with each release.
+function bedrockGateway(environment: NodeJS.ProcessEnv) {
+  const baseUrl = environment.ANTHROPIC_BEDROCK_BASE_URL?.trim();
+  if (!baseUrl || !/^(1|true)$/i.test(environment.CLAUDE_CODE_USE_BEDROCK?.trim() ?? ""))
+    return undefined;
+  const routes = Object.entries(environment).flatMap(([key, value]) =>
+    /^ANTHROPIC_DEFAULT_[A-Z]+_MODEL$/.test(key) && value?.trim() ? [value.trim()] : [],
+  );
+  return { baseUrl, routes: routes.length > 0 ? routes : undefined };
 }
 
 const CLAUDE_PRESENTATION = {
@@ -873,9 +888,15 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   | Scope.Scope
 > {
   const resolvedEnvironment = environment ?? process.env;
+  const gateway = bedrockGateway(resolvedEnvironment);
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
+  const unavailableUntilProbed = gateway?.routes
+    ? claudeModelsNotListed(modelCatalog, gateway.routes)
+    : new Set<string>();
   const allModels = claudeProviderModels(
-    modelCatalog.models.map((entry) => entry.model),
+    modelCatalog.models
+      .map((entry) => entry.model)
+      .filter((model) => !unavailableUntilProbed.has(model.slug)),
     claudeSettings.customModels,
   );
 
@@ -1016,13 +1037,13 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
           ...resolveClaudeModelsForVersion(modelCatalog, parsedVersion).filter(
             (model) => !unserved.has(model.slug),
           ),
-          ...reportedModels,
+          ...reportedModels.filter((model) => !unserved.has(model.slug)),
         ],
         claudeSettings.customModels,
       ),
       capabilities?.effortCapSources ?? [],
     );
-  const models = modelsWithout(new Set());
+  const models = modelsWithout(unavailableUntilProbed);
   // Skills are scanned per project when a composer asks (probeClaudeWorkspaceSnapshot), not at startup.
   const skills: ServerProvider["skills"] = [];
   const slashCommands = [COMPACT_SLASH_COMMAND, ...(capabilities?.slashCommands ?? [])];
@@ -1136,18 +1157,19 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     parsedVersion
       ? yield* resolveResetCredits(parsedVersion)
       : undefined;
-  const listedModels =
-    customApiEndpoint && baseUrl
+  const listedModels = gateway
+    ? ((yield* listClaudeBedrockModels(gateway.baseUrl, resolvedEnvironment)) ?? gateway.routes)
+    : customApiEndpoint && baseUrl
       ? yield* listClaudeEndpointModels(baseUrl, resolvedEnvironment)
       : undefined;
   const unserved = listedModels
-    ? claudeModelsNotListed(modelCatalog, listedModels)
-    : new Set<string>();
+    ? claudeModelsNotListed(modelCatalog, listedModels, gateway ? reportedModels : [])
+    : unavailableUntilProbed;
   const provider = buildServerProvider({
     presentation: CLAUDE_PRESENTATION,
     enabled: claudeSettings.enabled,
     checkedAt,
-    models: unserved.size > 0 ? modelsWithout(unserved) : models,
+    models: listedModels ? modelsWithout(unserved) : models,
     updateRequiredModels: updateRequiredModels.filter((model) => !unserved.has(model.slug)),
     slashCommands: dedupedSlashCommands,
     skills,
@@ -1181,10 +1203,13 @@ export const makePendingClaudeProvider = Effect.fn("ClaudeProvider.makePendingCl
   function* (
     claudeSettings: ClaudeSettings,
     modelCatalog: ClaudeModelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
+    environment: NodeJS.ProcessEnv = {},
   ): Effect.fn.Return<ServerProviderDraft> {
     const checkedAt = yield* nowIso;
+    const routes = bedrockGateway(environment)?.routes;
+    const unserved = routes ? claudeModelsNotListed(modelCatalog, routes) : new Set<string>();
     const models = claudeProviderModels(
-      modelCatalog.models.map((entry) => entry.model),
+      modelCatalog.models.map((entry) => entry.model).filter((model) => !unserved.has(model.slug)),
       claudeSettings.customModels,
     );
 
@@ -1204,7 +1229,7 @@ export const makePendingClaudeProvider = Effect.fn("ClaudeProvider.makePendingCl
       });
     }
 
-    return buildServerProvider({
+    const pending = buildServerProvider({
       presentation: CLAUDE_PRESENTATION,
       enabled: true,
       checkedAt,
@@ -1217,6 +1242,7 @@ export const makePendingClaudeProvider = Effect.fn("ClaudeProvider.makePendingCl
         message: "Claude provider status has not been checked in this session yet.",
       },
     });
+    return unserved.size > 0 ? { ...pending, unservedModels: [...unserved] } : pending;
   },
 );
 

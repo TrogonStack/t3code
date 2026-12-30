@@ -285,6 +285,7 @@ function stripClaudeBackendDecoration(wireModel: string): string {
 export function claudeModelsNotListed(
   catalog: ClaudeModelCatalog,
   listedIds: ReadonlyArray<string>,
+  reportedProfiles: ReadonlyArray<ServerProviderModel> = [],
 ): ReadonlySet<string> {
   const listed = new Set(
     listedIds.map((id) =>
@@ -293,13 +294,20 @@ export function claudeModelsNotListed(
       ).replace(/-\d{8}$/, ""),
     ),
   );
-  return new Set(
+  const unserved = new Set(
     catalog.models.flatMap(({ model }) =>
       [model.slug, ...(model.aliases ?? [])].some((id) => listed.has(id.toLowerCase()))
         ? []
         : [model.slug],
     ),
   );
+  // The CLI can report the same model again under its full Bedrock profile id.
+  for (const { slug } of reportedProfiles) {
+    const profile = stripClaudeContextWindowSuffix(slug);
+    if (/^[a-z0-9-]+\.anthropic\.claude-/.test(profile) && !listedIds.includes(profile))
+      unserved.add(slug);
+  }
+  return unserved;
 }
 
 /**

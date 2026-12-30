@@ -137,6 +137,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       environment,
       process.env,
     );
+    // A custom gateway and its bearer must come from the same environment.
+    const setsVariable = (key: string) => environment.some(({ name }) => name === key);
+    const probeEnvironment =
+      setsVariable("ANTHROPIC_BEDROCK_BASE_URL") === setsVariable("AWS_BEARER_TOKEN_BEDROCK")
+        ? processEnv
+        : { ...processEnv, AWS_BEARER_TOKEN_BEDROCK: undefined };
     const fallbackContinuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -312,7 +318,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
             checkClaudeProviderStatus(
               effectiveConfig,
               () => resolveCapabilities,
-              processEnv,
+              probeEnvironment,
               stateDir,
               catalog,
               scopedLimitNames,
@@ -419,7 +425,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
       initialSnapshot: (settings) =>
         modelCatalog.pipe(
-          Effect.flatMap((catalog) => makePendingClaudeProvider(settings.provider, catalog)),
+          Effect.flatMap((catalog) =>
+            makePendingClaudeProvider(settings.provider, catalog, probeEnvironment),
+          ),
           Effect.map(stampIdentity),
         ),
       checkProvider,

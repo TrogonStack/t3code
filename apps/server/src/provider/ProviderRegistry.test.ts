@@ -52,7 +52,11 @@ import {
   type CodexAppServerProviderSnapshot,
 } from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
-import { checkClaudeProviderStatus, probeClaudeWorkspaceSnapshot } from "./ClaudeProvider.ts";
+import {
+  checkClaudeProviderStatus,
+  makePendingClaudeProvider,
+  probeClaudeWorkspaceSnapshot,
+} from "./ClaudeProvider.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -70,6 +74,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettingsModule from "../serverSettings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
+  hydrateCachedProvider,
   readProviderStatusCache,
   resolveProviderStatusCachePath,
   writeProviderStatusCache,
@@ -4053,6 +4058,119 @@ it.layer(
           }),
         ),
       ),
+    );
+
+    it.effect(
+      "keeps denied Bedrock profiles out of the Claude catalog and its saved snapshot",
+      () =>
+        Effect.gen(function* () {
+          const base = "https://gateway.example/proxy";
+          const allowed = "global.anthropic.claude-opus-5-5";
+          const denied = "global.anthropic.claude-opus-5-6";
+          const extra = "global.anthropic.claude-sonnet-5-5";
+          const settings = {
+            ...defaultClaudeSettings,
+            customModels: [{ slug: "private-route", name: "Custom" }],
+          };
+          const environment = {
+            CLAUDE_CODE_USE_BEDROCK: "1",
+            ANTHROPIC_BEDROCK_BASE_URL: base + "/",
+            ANTHROPIC_BEDROCK_REGION_PREFIX: "global",
+            ANTHROPIC_DEFAULT_OPUS_MODEL: allowed,
+            ANTHROPIC_AUTH_TOKEN: "unrelated",
+          };
+          const identity = {
+            instanceId: ProviderInstanceId.make("claudeAgent_cloud"),
+            driver: ProviderDriverKind.make("claudeAgent"),
+          };
+          const profile = (inferenceProfileId: string) => ({
+            inferenceProfileId,
+            status: "ACTIVE",
+          });
+          const check = (access: "allowed" | "denied" | "helper") =>
+            checkClaudeProviderStatus(
+              settings,
+              claudeCapabilities({
+                apiProvider: "bedrock",
+                models: [
+                  { value: "opus", resolvedModel: allowed, displayName: "Opus", description: "" },
+                  { value: denied, displayName: "Claude", description: "" },
+                ],
+              }),
+              {
+                ...environment,
+                AWS_BEARER_TOKEN_BEDROCK: access === "helper" ? "" : "bedrock-token",
+              },
+            ).pipe(
+              Effect.provideService(
+                HttpClient.HttpClient,
+                HttpClient.make((request) => {
+                  assert.strictEqual(
+                    request.headers["authorization"],
+                    access === "helper" ? undefined : "Bearer bedrock-token",
+                  );
+                  const url = new URL(request.url);
+                  const list = url.pathname === "/proxy/inference-profiles";
+                  const id = url.pathname.split("/").at(-1)!;
+                  if (!list) assert.include([allowed, denied, extra], id);
+                  const response =
+                    access === "helper" || (id === denied && access === "denied")
+                      ? new Response(null, { status: 403 })
+                      : Response.json(
+                          list
+                            ? {
+                                inferenceProfileSummaries: [
+                                  allowed,
+                                  extra,
+                                  denied,
+                                  "us.anthropic.claude-opus-5-6",
+                                ].map(profile),
+                              }
+                            : profile(id),
+                        );
+                  return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+                }),
+              ),
+              Effect.map((draft): ServerProvider => ({ ...draft, ...identity })),
+            );
+          const previous = yield* check("allowed");
+          assert.include(
+            previous.models.map((model) => model.slug),
+            "claude-opus-5-6",
+          );
+          const pending = yield* makePendingClaudeProvider(
+            settings,
+            BUNDLED_CLAUDE_MODEL_CATALOG,
+            environment,
+          );
+          const startup = hydrateCachedProvider({
+            cachedProvider: previous,
+            fallbackProvider: { ...pending, ...identity },
+          });
+          const slugs = (provider: ServerProvider) =>
+            new Set(provider.models.map((model) => model.slug));
+          const configured = ["claude-opus-5-5", "private-route"];
+          assert.deepStrictEqual(slugs(startup), new Set(configured));
+          for (const access of ["denied", "helper"] as const) {
+            const current = yield* check(access);
+            const restored = hydrateCachedProvider({
+              cachedProvider: current,
+              fallbackProvider: previous,
+            });
+            for (const provider of [
+              current,
+              restored,
+              ProviderRegistry.mergeProviderSnapshot(previous, current),
+            ]) {
+              assert.deepStrictEqual(
+                slugs(provider),
+                new Set(access === "helper" ? configured : [...configured, "claude-sonnet-5-5"]),
+              );
+            }
+          }
+        }).pipe(
+          Effect.provide(layerMockSpawner(() => ({ stdout: "9.0.0\n", stderr: "", code: 0 }))),
+        ),
     );
 
     it.effect.each([

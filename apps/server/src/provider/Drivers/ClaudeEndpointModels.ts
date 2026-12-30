@@ -1,6 +1,6 @@
 /**
- * The model list of a custom `ANTHROPIC_BASE_URL`. Claude Code reports its own models whatever the
- * endpoint serves, so only the endpoint can say which of them it offers.
+ * Claude Code reports its own models whatever the endpoint serves. Check the endpoint's catalog
+ * before offering those models.
  * @module provider/Drivers/ClaudeEndpointModels
  */
 import * as Duration from "effect/Duration";
@@ -54,3 +54,58 @@ export const listClaudeEndpointModels = Effect.fn("listClaudeEndpointModels")(fu
     ? undefined
     : ids;
 });
+
+const BedrockProfile = Schema.Struct({ inferenceProfileId: Schema.String, status: Schema.String });
+const BedrockProfileList = Schema.Struct({
+  inferenceProfileSummaries: Schema.Array(BedrockProfile),
+  nextToken: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+// ListInferenceProfiles can return ACTIVE profiles the caller cannot read. Check metadata only:
+// model invocations cost money and require a separate permission.
+export const listClaudeBedrockModels = Effect.fn("listClaudeBedrockModels")(
+  function* (baseUrl: string, environment: NodeJS.ProcessEnv) {
+    const client = yield* HttpClient.HttpClient;
+    const ownsCredentials = environment.ANTHROPIC_BEDROCK_BASE_URL?.trim() === baseUrl.trim();
+    const token = ownsCredentials ? environment.AWS_BEARER_TOKEN_BEDROCK?.trim() : undefined;
+    const headers = {
+      accept: "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    };
+    const url = `${baseUrl.trim().replace(/\/+$/, "")}/inference-profiles`;
+    const list = yield* client
+      .get(`${url}?type=SYSTEM_DEFINED`, { headers })
+      .pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(BedrockProfileList)),
+      );
+    if (list.nextToken) return undefined;
+    const prefix = environment.ANTHROPIC_BEDROCK_REGION_PREFIX?.trim().replace(/\.$/, "");
+    const ids = new Set<string>();
+    for (const { inferenceProfileId: id, status } of list.inferenceProfileSummaries) {
+      if (status !== "ACTIVE" || !/^[a-z0-9-]+\.anthropic\.claude-[a-z0-9.:-]+$/.test(id)) continue;
+      if (!prefix || id.startsWith(`${prefix}.`)) ids.add(id);
+    }
+    if (ids.size === 0 || ids.size > 32) return undefined;
+
+    const profiles = yield* Effect.forEach(
+      ids,
+      (id) =>
+        Effect.gen(function* () {
+          const response = yield* client.get(`${url}/${encodeURIComponent(id)}`, { headers });
+          if (response.status === 403 || response.status === 404) return undefined;
+          const detail = yield* HttpClientResponse.filterStatusOk(response).pipe(
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(BedrockProfile)),
+          );
+          return detail.inferenceProfileId === id && detail.status === "ACTIVE" ? id : undefined;
+        }),
+      { concurrency: 4 },
+    );
+    // A gateway can reject the entire control plane even when model calls work.
+    const readable = profiles.filter((id) => id !== undefined);
+    return readable.length > 0 ? readable : undefined;
+  },
+  Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+  Effect.timeout(Duration.seconds(8)),
+  Effect.orElseSucceed(() => undefined),
+);
