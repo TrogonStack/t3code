@@ -57,6 +57,9 @@ export const startup = Promise.resolve().then(() => globalThis.onStarted(Shared(
           "@t3tools/shared/desktopDistribution": NodeURL.fileURLToPath(
             import.meta.resolve("@t3tools/shared/desktopDistribution"),
           ),
+          "@t3tools/shared/releaseResource": NodeURL.fileURLToPath(
+            import.meta.resolve("@t3tools/shared/releaseResource"),
+          ),
         },
       },
       experimental: { bundledDev: true },
