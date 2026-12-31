@@ -938,7 +938,7 @@ describe("Regressions: Run Execution", () => {
       Story.shell(t1, (shell) => {
         assert.deepEqual(
           shell.pendingBackgroundTasks?.map((task) => task.taskId),
-          ["build", "read"],
+          ["native:build", "read"],
         );
       }),
       Story.when(Thread.stop(t1)),
