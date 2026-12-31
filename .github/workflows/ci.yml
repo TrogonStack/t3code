@@ -15,8 +15,8 @@ concurrency:
 
 jobs:
   # Skips jobs a pull request cannot affect: a web change does not run the
-  # server shards, a server change does not run the mobile tests, and the macOS
-  # lint (~6.7x a Linux minute) runs only for native mobile sources.
+  # server shards, a server change does not run the mobile tests, and each
+  # macOS job runs only for changes affecting its native client.
   # .github/scripts/ci-changes.cjs maps changed files to workspace packages and
   # their dependents. Pushes to main still run every Linux job. Detection fails
   # open: if the diff cannot be resolved, everything runs.
@@ -32,6 +32,8 @@ jobs:
       test_web: ${{ steps.detect.outputs.test_web }}
       test_server: ${{ steps.detect.outputs.test_server }}
       rust: ${{ steps.detect.outputs.rust }}
+      desktop_gpui: ${{ steps.detect.outputs.desktop_gpui }}
+      mobile_gpui: ${{ steps.detect.outputs.mobile_gpui }}
       release_smoke: ${{ steps.detect.outputs.release_smoke }}
       ghostty: ${{ steps.detect.outputs.ghostty }}
       mobile_native: ${{ steps.detect.outputs.mobile_native }}
@@ -183,6 +185,7 @@ jobs:
           start "Check generated GitHub GraphQL operations" \
             vp run --filter @t3tools/source-control-github generate --check
           start "Check generated Expo GraphQL operations" vp run --filter t3 generate --check
+          start "Check generated RPC JSON Schema" vp run --filter @t3tools/contracts generate --check
           start "Check generated Linear GraphQL operations" \
             vp run --filter @t3tools/issue-tracker-linear generate --check
           start "Check generated HTML preview assets" vp run html-render:generate --check
@@ -528,7 +531,7 @@ jobs:
           TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
         run: |
           set -o pipefail
-          filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
+          filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' --filter '!@t3tools/desktop-gpui')
           if [[ -n "$TEST_PACKAGES" ]]; then
             filters=()
             for package in $TEST_PACKAGES; do filters+=(--filter "$package"); done
@@ -919,6 +922,110 @@ jobs:
             cargo test --locked --manifest-path "native/$crate/Cargo.toml"
           done
 
+  desktop_gpui:
+    name: GPUI Desktop
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.desktop_gpui != 'false' }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: apps/desktop-gpui
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            .cargo
+            apps/desktop-gpui
+            apps/server
+            apps/web/src/assets
+            apps/web/src/i18n/translations
+            packages/contracts/schema
+            packages/shared/src
+            third-party-licenses/spdx
+
+      - name: Setup Rust
+        run: rustup toolchain install --no-self-update
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Ensure Xcode can compile Metal shaders
+        run: |
+          if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      # Skip the interactive development profile's dependency optimizations on cold runners.
+      - name: Build native client
+        run: cargo build --locked --config 'profile.dev.package."*".opt-level=0'
+
+      - name: Install Chromium for the headless preview tunnel test
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/gpui-browsers
+        run: |
+          version=$(node -p 'require("../web/package.json").devDependencies.playwright')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npx --yes "playwright@$version" install --only-shell chromium
+          browser=$(find "$PLAYWRIGHT_BROWSERS_PATH" -name chrome-headless-shell -type f -print -quit)
+          test -x "$browser"
+          echo "T3CODE_GPUI_TEST_HEADLESS_SHELL=$browser" >> "$GITHUB_ENV"
+
+      - name: Run headless tests and check generated wire types
+        run: cargo test --locked --config 'profile.dev.package."*".opt-level=0' -- --test-threads=1
+
+  mobile_gpui:
+    name: GPUI iOS
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.mobile_gpui != 'false' }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            .cargo
+            apps/mobile-gpui
+            apps/desktop-gpui/src
+            apps/desktop-gpui/tests/fixtures
+            apps/mobile/assets
+            apps/mobile/modules/t3-highlights
+            apps/mobile/src/i18n/translations
+            apps/mobile/src/lib
+            apps/mobile-nitro/ios/ReactNitro/Assets.xcassets/T3Wordmark.imageset
+            apps/mobile-nitro/src/assets/fonts
+            apps/mobile-nitro/src/features/modelPicker/icons
+            apps/mobile-nitro/src/ui/icons
+            packages/client-runtime/src/device
+            packages/shared/src
+
+      - name: Setup Rust
+        working-directory: apps/mobile-gpui
+        run: rustup toolchain install --no-self-update --target aarch64-apple-ios-sim
+
+      - name: Ensure Xcode can compile Metal shaders
+        run: |
+          if ! xcrun -sdk iphonesimulator metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      - name: Build iOS simulator binary
+        working-directory: apps/mobile-gpui
+        run: cargo build --locked --target aarch64-apple-ios-sim --bin t3-mobile-gpui --config 'profile.dev.package."*".opt-level=0'
+
+      - name: Test mobile GPUI headlessly on the host
+        working-directory: apps/mobile-gpui
+        run: cargo test --locked --lib --config 'profile.dev.package."*".opt-level=0' -- --test-threads=1
+
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
     needs: changes
@@ -1043,6 +1150,8 @@ jobs:
         test_web,
         test_server,
         rust,
+        desktop_gpui,
+        mobile_gpui,
         release_smoke,
       ]
     runs-on: ubuntu-24.04

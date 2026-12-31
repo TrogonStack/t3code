@@ -99,6 +99,9 @@
     "./worktreeSetup": "./src/worktreeSetup.ts",
     "./wrapped": "./src/wrapped.ts"
   },
+  "scripts": {
+    "generate": "node scripts/export-rpc-json-schema.ts"
+  },
   "dependencies": {
     "effect": "catalog:"
   },

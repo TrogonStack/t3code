@@ -1,0 +1,110 @@
+pub(super) struct Labels {
+    pub title: &'static str,
+    pub description: &'static str,
+    pub create: &'static str,
+    pub limit: &'static str,
+    pub empty: &'static str,
+    pub unreadable: &'static str,
+}
+
+pub(super) fn labels() -> Labels {
+    let (title, description, create, limit, empty, unreadable) =
+        match crate::localization::selected_locale().as_str() {
+            "de" => (
+                "Profilnamen kopieren",
+                "Wähle die Namen aus, die du kopieren möchtest. Jedes neue Profil ist leer. Melde dich erneut bei Websites an.",
+                "Leere Profile erstellen",
+                "Maximale Auswahl",
+                "Keine Profilnamen gefunden",
+                "Einige Profilnamen konnten nicht gelesen werden",
+            ),
+            "es" => (
+                "Copiar nombres de perfiles",
+                "Elige los nombres que quieres copiar. Cada perfil nuevo estará vacío. Vuelve a iniciar sesión en los sitios.",
+                "Crear perfiles vacíos",
+                "Selección máxima",
+                "No se encontraron nombres de perfiles",
+                "No se pudieron leer algunos nombres de perfiles",
+            ),
+            "fr" => (
+                "Copier les noms de profils",
+                "Choisissez les noms à copier. Chaque nouveau profil sera vide. Reconnectez-vous aux sites.",
+                "Créer des profils vides",
+                "Sélection maximale",
+                "Aucun nom de profil trouvé",
+                "Impossible de lire certains noms de profils",
+            ),
+            "ja" => (
+                "プロファイル名をコピー",
+                "コピーする名前を選択してください。新しいプロファイルは空です。各サイトに再度ログインしてください。",
+                "空のプロファイルを作成",
+                "選択できる上限",
+                "プロファイル名が見つかりません",
+                "一部のプロファイル名を読み取れませんでした",
+            ),
+            "ko" => (
+                "프로필 이름 복사",
+                "복사할 이름을 선택하세요. 새 프로필은 모두 비어 있습니다. 사이트에 다시 로그인하세요.",
+                "빈 프로필 만들기",
+                "최대 선택 개수",
+                "프로필 이름을 찾을 수 없습니다",
+                "일부 프로필 이름을 읽을 수 없습니다",
+            ),
+            "pl" => (
+                "Kopiuj nazwy profili",
+                "Wybierz nazwy do skopiowania. Każdy nowy profil będzie pusty. Zaloguj się ponownie w witrynach.",
+                "Utwórz puste profile",
+                "Maksymalna liczba profili do wybrania",
+                "Nie znaleziono nazw profili",
+                "Nie udało się odczytać niektórych nazw profili",
+            ),
+            "pt-BR" => (
+                "Copiar nomes de perfis",
+                "Escolha os nomes que deseja copiar. Cada novo perfil estará vazio. Entre novamente nos sites.",
+                "Criar perfis vazios",
+                "Seleção máxima",
+                "Nenhum nome de perfil encontrado",
+                "Não foi possível ler alguns nomes de perfis",
+            ),
+            "ru" => (
+                "Скопировать имена профилей",
+                "Выберите имена для копирования. Новые профили будут пустыми. Войдите на сайты заново.",
+                "Создать пустые профили",
+                "Можно выбрать до",
+                "Имена профилей не найдены",
+                "Не удалось прочитать некоторые имена профилей",
+            ),
+            "sv" => (
+                "Kopiera profilnamn",
+                "Välj namnen du vill kopiera. Varje ny profil är tom. Logga in på webbplatserna igen.",
+                "Skapa tomma profiler",
+                "Välj högst",
+                "Inga profilnamn hittades",
+                "Vissa profilnamn kunde inte läsas",
+            ),
+            "zh" => (
+                "复制个人资料名称",
+                "选择要复制的名称。每份新建的个人资料都是空白的。请重新登录各个网站。",
+                "创建空白个人资料",
+                "最多可选择",
+                "未找到个人资料名称",
+                "无法读取部分个人资料名称",
+            ),
+            _ => (
+                "Copy profile names",
+                "Choose the names to copy. Each new profile starts empty. Sign in to sites again.",
+                "Create empty profiles",
+                "Select up to",
+                "No profile names found",
+                "Some profile names couldn’t be read",
+            ),
+        };
+    Labels {
+        title,
+        description,
+        create,
+        limit,
+        empty,
+        unreadable,
+    }
+}

@@ -20,6 +20,7 @@ const RUNS_EVERYTHING = [
 
 // Includes cross-package reads absent from package.json dependencies.
 const EXTRA_OWNERS = [
+  [/^apps\/rust-toolchain\.toml$/, ["@t3tools/desktop-gpui", "@t3tools/mobile-gpui"]],
   // Vite configs and tsconfigs of these apps import scripts/lib directly.
   [/^scripts\/lib\//, ["@t3tools/desktop", "@t3tools/mobile", "@t3tools/web", "t3"]],
   // scripts/build-desktop-artifact.ts reads the GNOME extension manifest.
@@ -86,11 +87,40 @@ const DESKTOP_LAUNCH = [
   /^scripts\/(smoke-desktop-app\.ts|fixtures\/desktop-launch\/)/,
 ];
 
+const GPUI_BUILD_CONFIG = [
+  /^(\.cargo\/|(apps\/)?rust-toolchain(\.toml)?$)/,
+  /^\.github\/(workflows\/ci\.yml$|scripts\/ci-changes\.(cjs|d\.cts)$|actions\/ci-changes\/)/,
+];
+
+// The native client embeds files outside its Cargo package at compile time.
+const DESKTOP_GPUI = [
+  /^apps\/desktop-gpui\/(?!.*\.md$)/,
+  /^apps\/(server|web)\/package\.json$/,
+  /^apps\/web\/src\/(i18n\/translations\/.*\.json|assets\/.*\.mp3)$/,
+  /^packages\/(shared\/src\/themePalettes|contracts\/schema\/rpc\.schema)\.json$/,
+  /^third-party-licenses(\.config\.json$|\/spdx\/)/,
+  ...GPUI_BUILD_CONFIG,
+];
+
+// The iOS build imports desktop modules by path and embeds shared assets and catalogs.
+const MOBILE_GPUI = [
+  /^apps\/mobile-gpui\/(?!.*\.md$)/,
+  /^apps\/desktop-gpui\/tests\/fixtures\/shell-(snapshot|thread-updated)\.json$/,
+  /^apps\/desktop-gpui\/src\/(auth|auth_dpop|dpop|rpc|slow_request_tracker|thread|wire\/(mod|generated))\.rs$/,
+  /^apps\/desktop-gpui\/src\/(html_artifact\/reference|settings_projects\/project_file|terminal(_screen)?|usage(_data|_limits)?)\.rs$/,
+  /^apps\/mobile\/assets\/(context-chip-icons|file-icons|fonts|link-icons)\//,
+  /^apps\/mobile\/(modules\/t3-highlights\/|src\/i18n\/translations\/|src\/lib\/highlights\.generated\.ts$)/,
+  /^apps\/mobile-nitro\/ios\/ReactNitro\/Assets\.xcassets\/T3Wordmark\.imageset\//,
+  /^apps\/mobile-nitro\/src\/(assets\/fonts|features\/modelPicker\/icons|ui\/icons)\//,
+  /^packages\/(client-runtime\/src\/device\/stream|shared\/src\/markdownFileIcon)\.ts$/,
+  ...GPUI_BUILD_CONFIG,
+];
+
 // The vendored terminal library, and what builds it or checks it.
 const GHOSTTY =
   /^native\/libghostty-vt\/|^packages\/terminal-ghostty\/src\/vendor\/|^apps\/mobile\/modules\/t3-terminal\/(Vendor|scripts|android\/src\/main\/jniLibs)\/|^apps\/web\/scripts\/(build-libghostty-wasm\.sh|ghostty-write-pty\.zig)$|^\.github\/scripts\/ghostty-binaries\.sh$/;
 
-const OWN_TEST_JOB = new Set(["t3", "@t3tools/web", "@t3tools/monorepo"]);
+const OWN_TEST_JOB = new Set(["t3", "@t3tools/web", "@t3tools/monorepo", "@t3tools/desktop-gpui"]);
 // Packages whose `test` task lives in vite.config.ts (for Vite+ caching) rather than package.json scripts.
 const VITE_TASK_TEST_PACKAGES = new Set([
   "@t3tools/client-runtime",
@@ -252,6 +282,10 @@ function decide(files, packages, full) {
       test_web: has("@t3tools/web"),
       test_server: has("t3"),
       rust: everything || rust,
+      desktop_gpui:
+        files === null || files.some((file) => DESKTOP_GPUI.some((pattern) => pattern.test(file))),
+      mobile_gpui:
+        files === null || files.some((file) => MOBILE_GPUI.some((pattern) => pattern.test(file))),
       release_smoke: scriptsChanged,
       ghostty: files === null || files.some((file) => GHOSTTY.test(file)),
       mobile_native: files === null || files.some((file) => MOBILE_NATIVE.test(file)),

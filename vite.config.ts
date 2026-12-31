@@ -291,6 +291,7 @@ export const lintIgnorePatterns = [
   "*.tsbuildinfo",
   "**/routeTree.gen.ts",
   "**/*.graphql.ts",
+  "packages/contracts/schema/**",
   "packages/source-control-github/schema/**",
   "apps/server/schema/**",
   "apps/mobile/android/**",
@@ -298,6 +299,8 @@ export const lintIgnorePatterns = [
   "apps/mobile/uniwind-types.d.ts",
   // These re-export nitrogen output, which exists only after a native prepare.
   "apps/mobile-nitro/Modules/**/*.nitro.ts",
+  // Built from apps/mobile by apps/mobile-gpui/scripts/generate-stream-scripts.mts.
+  "apps/mobile-gpui/resources/*-stream.js",
 ];
 
 // Registered always so a disable comment for intentional English counts as used.
@@ -413,6 +416,7 @@ export default defineConfig({
       "*.tsbuildinfo",
       "**/routeTree.gen.ts",
       "**/*.graphql.ts",
+      "packages/contracts/schema/**",
       "packages/source-control-github/schema/**",
       "apps/server/schema/**",
       "apps/mobile/android/**",
@@ -425,6 +429,7 @@ export default defineConfig({
       "apps/mobile-nitro/Modules/T3Highlights/lexer/Vendor/**",
       "apps/mobile-nitro/Modules/T3Highlights/lexer/generated/**",
       "*.icon/**",
+      "apps/mobile-gpui/resources/*-stream.js",
     ],
     sortPackageJson: {},
     overrides: [

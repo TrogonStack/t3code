@@ -1,0 +1,23 @@
+{
+  "delivery": {
+    "id": "delivery-1",
+    "taskId": "task-hook",
+    "receivedAt": "2026-12-12T10:00:00.000Z",
+    "method": "POST",
+    "contentType": "application/json",
+    "bodyBytes": 18,
+    "outcome": "accepted",
+    "signatureVerified": true,
+    "pendingWindow": false,
+    "missingFields": [],
+    "error": null,
+    "query": "token=%5BREDACTED%5D",
+    "headers": {
+      "content-type": "application/json",
+      "x-api-key": "[REDACTED]"
+    },
+    "body": "{\"hello\":\"world\"}",
+    "bodyTruncated": false,
+    "renderedPrompt": "Handle {\"hello\":\"world\"}"
+  }
+}

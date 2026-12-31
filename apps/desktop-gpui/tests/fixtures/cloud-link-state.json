@@ -1,0 +1,8 @@
+{
+  "linked": true,
+  "cloudUserId": "user-1",
+  "relayUrl": "https://relay.example",
+  "relayIssuer": null,
+  "publishAgentActivity": true,
+  "holdWebhooksWhileOffline": true
+}
