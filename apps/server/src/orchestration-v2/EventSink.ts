@@ -938,7 +938,8 @@ const layerBase: Layer.Layer<
       /** The events already went through normalizeEvents. */
       readonly normalized?: boolean;
     }) {
-      const { events, normalized = false } = input;
+      const { normalized = false } = input;
+      const events = input.events.map(clearSettledTaskActivity);
       if (
         events.length === 0 ||
         events.some(
@@ -1705,6 +1706,7 @@ const layerBase: Layer.Layer<
         input.commandType !== "thread.merge_back" &&
         input.commandType !== "thread.background-work.settle" &&
         input.updateDelegatedCompletionOnlyRunId === undefined &&
+        input.expectedActivitySequence === undefined &&
         input.cancelUnsettledEffects === undefined &&
         (yield* CurrentProviderBatch) === undefined &&
         Option.isNone(yield* Effect.serviceOption(sql.transactionService))
