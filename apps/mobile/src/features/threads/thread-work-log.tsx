@@ -1626,7 +1626,9 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             ) : (
               <WorkLogLabel
                 tone={isUsageLimit ? "warning" : iconIsDestructive ? "danger" : "default"}
-                wrap={expandedRetry}
+                wrap={
+                  expandedRetry || (notice.type === "notification" && linkedThreadId !== undefined)
+                }
               >
                 {displayText}
               </WorkLogLabel>

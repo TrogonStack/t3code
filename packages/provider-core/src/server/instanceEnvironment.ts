@@ -104,13 +104,28 @@ export const withLaunchedAttribute = (attributes: string): string => {
   return trimmed === "" ? entry : `${trimmed},${entry}`;
 };
 
-const withLaunchedByAttribute = (environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+const withLaunchedByAttribute = Effect.fnUntraced(function* (environment: NodeJS.ProcessEnv) {
   const attributes = environment[RESOURCE_ATTRIBUTES]?.trim() ?? "";
   if (userLaunchedAttribute(attributes) !== undefined) {
     return environment;
   }
-  return { ...environment, [RESOURCE_ATTRIBUTES]: withLaunchedAttribute(attributes) };
-};
+  const next: NodeJS.ProcessEnv = {
+    ...environment,
+    [RESOURCE_ATTRIBUTES]: withLaunchedAttribute(attributes),
+  };
+  // The spread above would freeze a PATH that follows the server's own.
+  const key = (yield* HostProcess.isWindows)
+    ? Object.keys(next).find((name) => name.toUpperCase() === "PATH")
+    : undefined;
+  if (key !== undefined) {
+    Object.defineProperty(next, key, {
+      configurable: true,
+      enumerable: true,
+      get: () => environment.PATH ?? environment[key],
+    });
+  }
+  return next;
+});
 
 /**
  * Lays the configured variables over `baseEnv` without marking the result as
@@ -146,6 +161,18 @@ export const overlayProviderInstanceEnvironment = Effect.fn(function* (
     if (typeof variable.value !== "string") delete next[name];
     else next[name] = expandHomeVariable(name, variable.value, home);
   }
+  // Drivers keep this copy for the instance's lifetime, while the server re-reads its own PATH
+  // when a CLI is installed. An inherited PATH stays live so the instance finds that CLI too.
+  if (windows && !environment.some((variable) => variable.name.toUpperCase() === "PATH")) {
+    const key = Object.keys(next).find((name) => name.toUpperCase() === "PATH");
+    if (key !== undefined) {
+      Object.defineProperty(next, key, {
+        configurable: true,
+        enumerable: true,
+        get: () => hostEnv.PATH ?? hostEnv[key],
+      });
+    }
+  }
   return next;
 });
 
@@ -153,5 +180,7 @@ export const mergeProviderInstanceEnvironment = Effect.fn(function* (
   environment: ProviderInstanceEnvironment | ResolvedProviderEnvironment | undefined,
   baseEnv: NodeJS.ProcessEnv = process.env,
 ) {
-  return withLaunchedByAttribute(yield* overlayProviderInstanceEnvironment(environment, baseEnv));
+  return yield* withLaunchedByAttribute(
+    yield* overlayProviderInstanceEnvironment(environment, baseEnv),
+  );
 });

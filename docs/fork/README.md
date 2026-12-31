@@ -105,3 +105,7 @@ Each entry uses these sections:
   active, [#334](https://github.com/TrogonStack/t3code/pull/334)
 - **0067** [Connect to an environment over NATS](./0067-connect-over-nats.md)
   active, [#396](https://github.com/TrogonStack/t3code/pull/396)
+- **0068** [Claude hides Bedrock models you cannot use](./0068-claude-hides-bedrock-models-you-cannot-use.md)
+  active, [#427](https://github.com/TrogonStack/t3code/pull/427)
+- **0069** [Turned-off built-in providers can be removed](./0069-turned-off-built-in-providers-can-be-removed.md)
+  active, [#430](https://github.com/TrogonStack/t3code/pull/430)

@@ -129,6 +129,20 @@ describe("DesktopEnvironment", () => {
       assert.equal(environment.appDataDirectory, "/home/alice/.config");
     }),
   );
+
+  it.effect("opens the folder picker in a folder whose name ends in a space", () =>
+    Effect.gen(function* () {
+      const { resolvePickFolderDefaultPath } = yield* makeEnvironment();
+
+      for (const [initialPath, expected] of [
+        ["/Users/alice/project ", Option.some("/Users/alice/project ")],
+        ["~/project ", Option.some("/Users/alice/project ")],
+        ["   ", Option.none()],
+      ] as const) {
+        assert.deepEqual(resolvePickFolderDefaultPath({ initialPath }), expected);
+      }
+    }),
+  );
 });
 
 it.effect("restores the saved storage mode and allows a managed override", () =>

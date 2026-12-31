@@ -6,7 +6,6 @@ import {
   ProviderSetupError,
 } from "@t3tools/contracts/providerSetup";
 import { AntigravitySettings, ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
-import { resolveCommandPath } from "@t3tools/shared/shell";
 import type { VendorCliInstallDriver } from "@t3tools/shared/vendorCliInstall";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -22,6 +21,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as SecretResolverCore from "@t3tools/secret-provider-core/server/SecretResolver";
 import { resolveProviderEnvironmentSecrets } from "../secrets/providerEnvironmentSecrets.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
+import { customBinaryPaths, hasBinaryPath } from "./managedRelease.ts";
 import { deriveProviderInstanceConfigMap } from "./ProviderInstanceRegistryHydration.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
@@ -34,7 +34,6 @@ import {
 const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
 const CODEX = ProviderDriverKind.make("codex");
 const CLAUDE = ProviderDriverKind.make("claudeAgent");
-const hasBinaryPath = Schema.is(Schema.Struct({ binaryPath: Schema.String }));
 const decodeCodexSettings = Schema.decodeUnknownEffect(CodexSettings);
 const decodeAntigravitySettings = Schema.decodeUnknownEffect(AntigravitySettings);
 const decodeClaudeSettings = Schema.decodeUnknownEffect(ClaudeSettings);
@@ -364,15 +363,13 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       });
     }
     const entries = yield* readEntries(input.instanceId, "remove-install");
-    const protectedPaths = yield* Effect.forEach(
-      Object.values(entries),
-      Effect.fnUntraced(function* (entry) {
+    // A PATH that cannot be read would leave a binary another instance still runs unprotected.
+    const readable = yield* Effect.forEach(
+      Object.entries(entries),
+      Effect.fnUntraced(function* ([id, entry]) {
         if (!hasBinaryPath(entry.config) || !entry.config.binaryPath.trim()) {
-          return [];
+          return [id, entry] as const;
         }
-        const binaryPath = entry.config.binaryPath.trim();
-        // A PATH that cannot be read would resolve the binary against the server's own PATH,
-        // and removal would then leave a path another instance still runs unprotected.
         const pathSecrets = yield* resolveProviderEnvironmentSecrets(secrets, entry.environment, [
           "PATH",
         ]);
@@ -383,17 +380,28 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
             detail: `Could not read ${pathSecrets.unreadable.map(({ name, reference }) => `${name} (${reference.provider}:${reference.reference})`).join(", ")} from its secret provider. Unlock it, then try again.`,
           });
         }
-        const resolved = yield* resolveCommandPath(binaryPath, {
-          env: yield* mergeProviderInstanceEnvironment(pathSecrets.environment),
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        );
-        return resolved === null ? [binaryPath] : [binaryPath, resolved];
+        const environment = pathSecrets.environment.map(({ name, value, sensitive }) => ({
+          name,
+          value,
+          sensitive: sensitive === true,
+        }));
+        return [id, { ...entry, environment }] as const;
       }),
     );
+    const protectedPaths = yield* customBinaryPaths(Object.fromEntries(readable)).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+    if (protectedPaths === null) {
+      return yield* new ProviderSetupError({
+        instanceId: input.instanceId,
+        operation: "remove-install",
+        detail:
+          "A provider instance finds its command through a secret PATH. Set its full executable path before removing this runtime.",
+      });
+    }
     const state = yield* route
-      .remove(protectedPaths.flat())
+      .remove(protectedPaths)
       .pipe(Effect.mapError(failure(input.instanceId)));
     yield* refreshDriverInstances(driver);
     return state;

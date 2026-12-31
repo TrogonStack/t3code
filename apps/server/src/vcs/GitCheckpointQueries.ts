@@ -1,3 +1,4 @@
+import { CheckpointRef } from "@t3tools/contracts/baseSchemas";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -31,6 +32,19 @@ const gitSupportsRemergeDiff = (versionOutput: string): boolean => {
   const major = Number(match[1]);
   return major > 2 || (major === 2 && Number(match[2]) >= 36);
 };
+
+/** Reads `for-each-ref --format="%(committerdate:unix) %(refname)"`. */
+export const parseCheckpointRefs = (stdout: string) =>
+  stdout
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const space = line.indexOf(" ");
+      return {
+        checkpointRef: CheckpointRef.make(line.slice(space + 1)),
+        committedAtSeconds: Number(line.slice(0, space)),
+      };
+    });
 
 export function makeGitCheckpointQueries(execute: VcsDriver.VcsDriver["Service"]["execute"]) {
   // --diff-merges=remerge needs Git 2.36.
