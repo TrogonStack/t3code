@@ -774,6 +774,15 @@ it.effect.each(["rollback failure", "unconfirmed guest exit"] as const)(
                   targets.some((target) => target.checkpoint.ref === input.checkpointRef) ||
                   existing.has(input.checkpointRef),
               ),
+            listCheckpointRefs: ({ prefix }) =>
+              Effect.sync(() =>
+                [...existing]
+                  .filter((ref) => ref.startsWith(prefix))
+                  .map((ref) => ({
+                    checkpointRef: CheckpointRef.make(ref),
+                    committedAtSeconds: 0,
+                  })),
+              ),
             captureCheckpoint: (input) =>
               Effect.sync(() => {
                 captured.push(input.cwd);

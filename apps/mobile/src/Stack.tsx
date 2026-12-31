@@ -140,6 +140,7 @@ import {
   SettingsLinkedEnvironmentsRouteScreen,
   SettingsPullRequestRoutingRouteScreen,
 } from "./features/settings/SettingsEnvironmentSubpages";
+import { SettingsDiffsRouteScreen } from "./features/settings/SettingsDiffsRouteScreen";
 import { SettingsFollowUpRouteScreen } from "./features/settings/SettingsFollowUpRouteScreen";
 import { SettingsLinkEnvironmentRouteScreen } from "./features/settings/SettingsLinkEnvironmentRouteScreen";
 import { SettingsLanguageRouteScreen } from "./features/settings/SettingsLanguageRouteScreen";
@@ -234,6 +235,7 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   SettingsIssueTracker: msg("Issue tracker"),
   SettingsEnvironmentAgentBehavior: msg("Threads"),
   SettingsWorktrees: msg("Worktrees"),
+  SettingsDiffs: msg("Diffs"),
   SettingsLabs: msg("Labs"),
   SettingsProviderAccounts: msg("Providers"),
   SettingsProviderEnvironments: msg("Account"),
@@ -314,7 +316,7 @@ const SETTINGS_SCREENS = {
   }),
   SettingsEnvironments: createNativeStackScreen({
     screen: SettingsEnvironmentsRouteScreen,
-    linking: "settings/environments",
+    linking: { path: "settings/environments", alias: ["settings/connections"] },
     options: settingsPage(),
   }),
   SettingsEnvironmentDetail: createNativeStackScreen({
@@ -401,14 +403,19 @@ const SETTINGS_SCREENS = {
     linking: "settings/worktrees",
     options: settingsPage(),
   }),
+  SettingsDiffs: createNativeStackScreen({
+    screen: SettingsDiffsRouteScreen,
+    linking: "settings/diffs",
+    options: settingsPage(),
+  }),
   SettingsLabs: createNativeStackScreen({
     screen: SettingsLabsRouteScreen,
-    linking: "settings/labs",
+    linking: { path: "settings/labs", alias: ["settings/beta"] },
     options: settingsPage(),
   }),
   SettingsProviderAccounts: createNativeStackScreen({
     screen: SettingsProviderAccountsRouteScreen,
-    linking: "settings/provider-accounts",
+    linking: { path: "settings/provider-accounts", alias: ["settings/providers"] },
     options: settingsPage(),
   }),
   SettingsProviderEnvironments: createNativeStackScreen({
@@ -437,7 +444,7 @@ const SETTINGS_SCREENS = {
   }),
   SettingsEnvironmentMaintenance: createNativeStackScreen({
     screen: SettingsEnvironmentMaintenanceRouteScreen,
-    linking: "settings/maintenance",
+    linking: { path: "settings/maintenance", alias: ["settings/storage"] },
     options: settingsPage(),
   }),
   SettingsNotifications: createNativeStackScreen({
@@ -447,7 +454,7 @@ const SETTINGS_SCREENS = {
   }),
   SettingsThreads: createNativeStackScreen({
     screen: SettingsThreadsRouteScreen,
-    linking: "settings/thread-preferences",
+    linking: { path: "settings/thread-preferences", alias: ["settings/threads"] },
     options: settingsPage(),
   }),
   SettingsAbout: createNativeStackScreen({
@@ -462,7 +469,7 @@ const SETTINGS_SCREENS = {
   }),
   SettingsArchive: createNativeStackScreen({
     screen: ArchivedThreadsRouteScreen,
-    linking: "settings/archive",
+    linking: { path: "settings/archive", alias: ["settings/archived"] },
     options: settingsPage(),
   }),
   SettingsNavigation: createNativeStackScreen({
@@ -487,7 +494,7 @@ const SETTINGS_SCREENS = {
   }),
   SettingsOrganization: createNativeStackScreen({
     screen: SettingsProjectGroupingRouteScreen,
-    linking: "settings/organization",
+    linking: { path: "settings/organization", alias: ["settings/general"] },
     options: settingsPage(),
   }),
   SettingsLanguage: createNativeStackScreen({
@@ -497,12 +504,12 @@ const SETTINGS_SCREENS = {
   }),
   SettingsProjectOverview: createNativeStackScreen({
     screen: SettingsProjectOverviewRouteScreen,
-    linking: "settings/project",
+    linking: { path: "settings/project", alias: ["settings/projects"] },
     options: settingsPage(),
   }),
   SettingsKeyboard: createNativeStackScreen({
     screen: SettingsKeyboardRouteScreen,
-    linking: "settings/keyboard",
+    linking: { path: "settings/keyboard", alias: ["settings/keybindings"] },
     options: settingsPage(),
   }),
   SettingsVoice: createNativeStackScreen({
@@ -525,7 +532,7 @@ const SETTINGS_SCREENS = {
   }),
   SettingsFollowUp: createNativeStackScreen({
     screen: SettingsFollowUpRouteScreen,
-    linking: "settings/follow-ups",
+    linking: { path: "settings/follow-ups", alias: ["settings/chat"] },
     options: settingsPage(),
   }),
   SettingsServices: createNativeStackScreen({

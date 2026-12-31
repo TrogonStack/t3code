@@ -11,6 +11,7 @@ import * as Tracing from "../features/observability/tracing";
 import * as NativeWebSocket from "../native/nativeWebSocket";
 import * as Persistence from "../persistence/layer";
 import { disposeOnFoundationReplace, type FoundationHotModule } from "./foundation-fast-refresh";
+import { liveFetch } from "./liveFetch";
 import * as NatsAssetFiles from "./natsAssetFiles";
 import { isProtectedDataAvailableSync, whenProtectedDataAvailable } from "./protectedData";
 
@@ -20,7 +21,7 @@ function configuredRelayUrl(): string {
   return resolveCloudPublicConfig().relay.url ?? "http://relay.invalid";
 }
 
-const layerHttpClient = layerRemoteHttpClient(fetch);
+const layerHttpClient = layerRemoteHttpClient(liveFetch);
 const layerWebSocket = layerRemoteWebSocket(NativeWebSocket.layer);
 
 type RuntimeLayerSource =

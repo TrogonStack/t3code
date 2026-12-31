@@ -30,6 +30,7 @@ import { AddEnvironmentScreen } from "./AddEnvironmentScreen.tsx";
 import { AppearanceScreen } from "./AppearanceScreen.tsx";
 import { ArchiveScreen } from "./ArchiveScreen.tsx";
 import { ConnectOnboardingScreen } from "./ConnectOnboardingScreen.tsx";
+import { DiffsScreen } from "./DiffsScreen.tsx";
 import { EnvironmentScreen } from "./EnvironmentScreen.tsx";
 import { EnvironmentDiagnosisScreen } from "./EnvironmentDiagnosisScreen.tsx";
 import { EnvironmentRouteScreen } from "./EnvironmentRouteScreen.tsx";
@@ -38,6 +39,7 @@ import { LabsScreen } from "./LabsScreen.tsx";
 import { LinkedEnvironmentsScreen } from "./LinkedEnvironmentsScreen.tsx";
 import { LinkEnvironmentScreen } from "./LinkEnvironmentScreen.tsx";
 import { PullRequestRoutingScreen } from "./PullRequestRoutingScreen.tsx";
+import { ThemeEditorScreen } from "./ThemeEditorScreen.tsx";
 import {
   TextGeneratorFormScreen,
   TextGeneratorModelsScreen,
@@ -142,6 +144,7 @@ const StandardAboutScreen = standardSettings(AboutScreen);
 const StandardClientStorageScreen = standardSettings(ClientStorageScreen);
 const StandardDiagnosticsScreen = standardSettings(DiagnosticsScreen);
 const StandardLicenseDetailScreen = standardSettings(LicenseDetailScreen);
+const StandardDiffsScreen = standardSettings(DiffsScreen);
 const StandardLabsScreen = standardSettings(LabsScreen);
 const StandardUsageAccountScreen = standardSettings(UsageAccountScreen);
 
@@ -194,6 +197,7 @@ export function SettingsTab() {
       <SettingsStack.Screen
         name="Access"
         component={AccessScreen}
+        getId={() => "Access"}
         options={{ title: m(msg("Sharing & access")) }}
       />
       <SettingsStack.Screen
@@ -427,6 +431,12 @@ export function SettingsTab() {
         options={({ route }) => ({ title: m(SERVER_SETTINGS_TITLES[route.params.page]) })}
       />
       <SettingsStack.Screen
+        name="Diffs"
+        component={StandardDiffsScreen}
+        getId={() => "Diffs"}
+        options={{ title: m(msg("Diffs")) }}
+      />
+      <SettingsStack.Screen
         name="WritingInstructions"
         component={WritingInstructionsScreen}
         options={{ title: m(msg("Instructions")) }}
@@ -488,6 +498,11 @@ export function SettingsTab() {
         name="McpServer"
         component={McpServerScreen}
         options={{ title: m(msg("MCP servers")) }}
+      />
+      <SettingsStack.Screen
+        name="ThemeEditor"
+        component={ThemeEditorScreen}
+        options={{ title: m(msg("Edit theme")) }}
       />
       <SettingsStack.Screen
         name="McpServerVariable"

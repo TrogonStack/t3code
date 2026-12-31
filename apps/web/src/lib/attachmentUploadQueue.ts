@@ -1,5 +1,5 @@
 import { t3Upload } from "@t3tools/shared/transport";
-import { mSource, getMessages, msg, type Msg } from "gt-react";
+import { mSource, msg, type Msg } from "gt-react";
 import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -7,10 +7,11 @@ import {
   type ChatAttachment,
 } from "@t3tools/contracts/chatAttachment";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
-import { translatableError, errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { translatableError, errorI18nMessage } from "@t3tools/client-runtime/errors";
 import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
 import {
   ATTACHMENT_UPLOADS_PER_ENVIRONMENT,
+  attachmentUploadAdvice,
   attachmentUploadError,
   createAttachmentUploadRegistry,
 } from "@t3tools/client-runtime/state/attachment-uploads";
@@ -198,13 +199,13 @@ async function uploadBytes(input: UploadBytesInput): Promise<void> {
     if (input.signal.aborted) throw translatableError(msg("Upload cancelled"));
     input.onTransportFailure();
     throw translatableError(
-      stalled.signal.aborted ? msg("Upload timed out") : msg("Upload failed"),
+      stalled.signal.aborted ? msg("Upload timed out") : msg("Check the connection and try again."),
     );
   } finally {
     clearTimeout(timer);
   }
   if (status < 200 || status >= 300) {
-    throw translatableError(msg`Upload rejected (${{ status }})`);
+    throw translatableError(attachmentUploadAdvice(status) ?? msg`Upload rejected (${{ status }})`);
   }
 }
 
@@ -354,7 +355,6 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
     }
     return result.attachmentId;
   }
-  const m = yield* Effect.promise(() => getMessages());
   return yield* failUpload(
     job,
     result.step === "mint"
@@ -364,7 +364,7 @@ const uploadJob = Effect.fn("WebAttachmentUploads.upload")(function* (job: Uploa
           ? msg("Not connected")
           : msg("This connection cannot upload attachments.")
         : result.error instanceof Error
-          ? msg`${{ reason: errorDisplayMessage(result.error, m) ?? result.error.message }}`
+          ? (errorI18nMessage(result.error)?.[0] ?? msg`${{ reason: result.error.message }}`)
           : msg("Upload failed"),
     result.attachmentId ?? undefined,
   ).pipe(

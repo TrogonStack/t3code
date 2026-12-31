@@ -16,7 +16,7 @@ import { makeBrowserTraceExporter } from "./browserTraceExporter";
 import * as ClientTracer from "./clientTracer";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
 import { isElectron } from "../env";
-import { APP_VERSION } from "~/branding";
+import { APP_VERSION, RELEASE_CHANNEL } from "~/branding";
 
 const DEFAULT_EXPORT_INTERVAL_MS = 1_000;
 interface NavigatorUserAgentData {
@@ -50,7 +50,7 @@ const CLIENT_TRACING_RESOURCE = {
   attributes: {
     "service.namespace": "t3code",
     "service.instance.id": ClientTracer.serviceInstanceId,
-    ...releaseResourceAttributes(ClientTracer.releaseChannel),
+    ...releaseResourceAttributes(RELEASE_CHANNEL),
     "service.runtime": "t3-web",
     "t3code.client.surface": isElectron ? "desktop" : "web",
     "service.version": APP_VERSION,

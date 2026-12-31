@@ -16,6 +16,7 @@ import {
   resolveCloudPublicConfig,
   resolveRelayTracingConfig,
 } from "../cloud/publicConfig";
+import { RELEASE_CHANNEL } from "~/branding";
 import * as ClientTracer from "../observability/clientTracer";
 import * as NatsAssetFiles from "./natsAssetFiles";
 
@@ -33,7 +34,7 @@ const layerRelayTracing = RelayTracing.layer(
     runtime: "browser",
     serviceInstanceId: ClientTracer.serviceInstanceId,
     client: typeof window !== "undefined" && window.desktopBridge ? "desktop" : "web",
-    attributes: releaseResourceAttributes(ClientTracer.releaseChannel),
+    attributes: releaseResourceAttributes(RELEASE_CHANNEL),
   },
   { consent: relayTracingConsent },
 ).pipe(Layer.provide(layerHttpClient));
