@@ -94,7 +94,11 @@ export function scheduleOf(trigger: Trigger): TimedSchedule {
 }
 
 /** An interval keeps the phase it had until its length changes. */
-function triggerOf(schedule: TimedSchedule, previous: Trigger | undefined): Trigger {
+function triggerOf(
+  schedule: TimedSchedule,
+  previous: Trigger | undefined,
+  anchor: string | undefined,
+): Trigger {
   switch (schedule.type) {
     case "interval": {
       const kept =
@@ -107,7 +111,11 @@ function triggerOf(schedule: TimedSchedule, previous: Trigger | undefined): Trig
           case: "interval",
           value: {
             every: durationFromMs(schedule.everyMs),
-            startsAt: kept ?? timestampFromDate(DateTime.toDateUtc(DateTime.nowUnsafe())),
+            startsAt:
+              kept ??
+              (anchor === undefined
+                ? timestampFromDate(DateTime.toDateUtc(DateTime.nowUnsafe()))
+                : timestamp(anchor)),
           },
         },
       });
@@ -133,7 +141,12 @@ function triggerOf(schedule: TimedSchedule, previous: Trigger | undefined): Trig
   }
 }
 
-export function definitionOf(task: Definition, previous?: TaskDefinition): TaskDefinition {
+export function definitionOf(
+  task: Definition,
+  previous?: TaskDefinition,
+  /** A new interval counts from here instead of from now. */
+  anchor?: string,
+): TaskDefinition {
   // Through JSON text so absent optional fields are left out of the Struct.
   const launch = JSON.parse(
     JSON.stringify(
@@ -158,7 +171,7 @@ export function definitionOf(task: Definition, previous?: TaskDefinition): TaskD
     prompt: task.prompt,
     projectId: task.projectId,
     ...(task.threadId === null ? {} : { threadId: task.threadId }),
-    trigger: triggerOf(task.schedule, previous?.trigger),
+    trigger: triggerOf(task.schedule, previous?.trigger, anchor),
     launch,
   });
 }

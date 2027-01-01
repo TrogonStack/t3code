@@ -10,6 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import {
   ScheduledTaskError,
+  scheduledTaskEffectiveIntervalMs,
   scheduledTaskThreadMode,
   type ScheduledTask,
 } from "@t3tools/contracts/scheduledTask";
@@ -58,22 +59,28 @@ export const importLocalTasks = Effect.fn("ScheduledTasks.import")(
     });
 
     for (const { task_id: key } of rows) {
-      const task = yield* input.local
-        .find(ScheduledTaskId.make(key))
-        .pipe(
-          Effect.catch((cause) =>
+      const task = yield* input.local.find(ScheduledTaskId.make(key)).pipe(
+        // Only a row that cannot be decoded is left behind. Anything else is tried again.
+        Effect.catchIf(
+          (error) => Schema.isSchemaError(error.cause),
+          (cause) =>
             Effect.logWarning("Could not read a task to import", { taskId: key, cause }).pipe(
               Effect.as(null),
             ),
-          ),
-        );
+        ),
+      );
       if (task === null || task.schedule.type === "webhook") continue;
-      const schedule = task.schedule;
-      const definition = Codec.definitionOf({
-        ...task,
-        threadMode: scheduledTaskThreadMode(task),
-        schedule,
-      });
+      // The scheduler refuses the shorter intervals older tasks can still hold.
+      const schedule =
+        task.schedule.type === "interval"
+          ? { ...task.schedule, everyMs: scheduledTaskEffectiveIntervalMs(task.schedule.everyMs) }
+          : task.schedule;
+      const definition = Codec.definitionOf(
+        { ...task, threadMode: scheduledTaskThreadMode(task), schedule },
+        undefined,
+        // The old timer counted from the next run, so the cadence carries over.
+        task.nextRunAt ?? undefined,
+      );
       const now = yield* Clock.currentTimeMillis;
       const answer = yield* Effect.promise(() =>
         input.wire.decide(

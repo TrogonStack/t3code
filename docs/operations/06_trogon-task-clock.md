@@ -67,7 +67,7 @@ other consumers with the administrator.
 ## Move existing tasks
 
 The first time the server connects, it creates each local timed task in the task
-service under its current id, removes the old scheduler timer and turns the local
+service under its current id, keeps an interval's next run time, removes the old scheduler timer and turns the local
 row off. Task ids change to `tsk_` ids; the old ids still work in past messages
 and agent calls. Repeating this is harmless. A task the service refuses, for
 example because its prompt is over 64 KiB, is logged and stays off.

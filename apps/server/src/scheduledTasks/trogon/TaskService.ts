@@ -5,15 +5,12 @@
  */
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { anyPack, type Any } from "@bufbuild/protobuf/wkt";
-import { jetstream } from "@nats-io/jetstream";
-import type { NatsConnection } from "@nats-io/transport-node";
 import {
   CommandId,
   MessageId,
   ProjectId,
   ScheduledTaskId,
   ThreadId,
-  type RunId,
 } from "@t3tools/contracts/baseSchemas";
 import { managedRuntimeModeDenial } from "@t3tools/contracts/managedPolicy";
 import {
@@ -34,6 +31,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
@@ -58,15 +56,10 @@ import { forkParked } from "../../serverActivation.ts";
 import { CATCHUP_WINDOW_MS } from "../Schedule.ts";
 import * as Local from "../ScheduledTaskService.ts";
 import * as Occurrence from "./Occurrence.ts";
+import { TaskBroker } from "./TaskBroker.ts";
 import * as Codec from "./TaskCodec.ts";
 import { importLocalTasks } from "./TaskImport.ts";
-import {
-  encodeCommand,
-  makeTaskWire,
-  type Answer,
-  type TaskRef,
-  type TaskWire,
-} from "./TaskWire.ts";
+import { encodeCommand, type Answer, type TaskRef, type TaskWire } from "./TaskWire.ts";
 import * as Transport from "./Transport.ts";
 
 type TrogonStatus = Extract<ScheduledTaskClockStatus, { readonly kind: "trogon" }>;
@@ -78,8 +71,6 @@ const RETRY_MS = 5_000;
 // Re-reading credentials can prompt a secret provider unlock, so repeated failures back off.
 const MAX_CREDENTIAL_RETRY_MS = 5 * 60_000;
 const PROBE_MS = 10_000;
-// A run has one thread launch; a longer wait is another turn of the same watch.
-const RUN_WAIT_MS = 24 * 60 * 60 * 1_000;
 const MAX_ERROR_LENGTH = 1_000;
 
 const encodeScheduleId = Schema.encodeSync(Occurrence.ScheduleId);
@@ -134,6 +125,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
   const secrets = yield* SecretResolver;
+  const broker = yield* TaskBroker;
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
   const scope = yield* Effect.scope;
@@ -455,6 +447,8 @@ const make = Effect.gen(function* () {
       (input.commandId
         ? Local.scheduledTaskIdForCommand(input.commandId)
         : ScheduledTaskId.make(`scheduled-task:${yield* uuid}`));
+    // What this save saw first, so a retry does not mistake another writer's pause for its own.
+    let enabledBefore: boolean | undefined;
     // Another writer, or the service recording its timer, moves the revision between read and write.
     for (let attempt = 0; attempt < 3; attempt++) {
       const view = yield* read(link, key);
@@ -462,6 +456,7 @@ const make = Effect.gen(function* () {
         return yield* notFound(key);
       }
       const existing = view ? yield* taskOf(view) : null;
+      enabledBefore ??= existing?.enabled;
       const threadMode = Local.resolveThreadMode(input, existing);
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existing?.threadId ?? null));
@@ -522,7 +517,7 @@ const make = Effect.gen(function* () {
         (answer._tag === "Unknown" && !answer.unreachable);
       if (conflicted) continue;
       yield* accept(answer, key);
-      if (view && view.enabled !== input.enabled) {
+      if (view && view.enabled !== input.enabled && enabledBefore !== input.enabled) {
         yield* setTimer(link, idOf(view), input.enabled);
       }
       return { task: yield* saved(link, view ? view.identity!.id : key) };
@@ -544,7 +539,21 @@ const make = Effect.gen(function* () {
       // A trigger changed to webhook: the task moves to this server under a new id.
       const { id: _, requireExisting: __, ...fresh } = input;
       const result = yield* local.upsert(fresh);
-      yield* remove(link, idOf(view));
+      yield* remove(link, idOf(view)).pipe(
+        Effect.catch((error) =>
+          // A lost reply can hide a removal that happened; then the webhook is the only copy.
+          // It goes only once the task is seen to be still there: two copies beat none.
+          read(link, view.identity!.id).pipe(
+            Effect.matchEffect({
+              onFailure: () => Effect.fail(error),
+              onSuccess: (current) =>
+                current === null
+                  ? Effect.void
+                  : local.delete({ id: result.task.id }).pipe(Effect.andThen(Effect.fail(error))),
+            }),
+          ),
+        ),
+      );
       return result;
     }
     const result = { ...input, schedule };
@@ -591,7 +600,10 @@ const make = Effect.gen(function* () {
     const link = yield* linked;
     const summaries = yield* ask(link, (wire) => wire.list());
     for (const summary of summaries) {
-      if (summary.threadId === threadId) yield* remove(link, idOf(summary));
+      if (summary.threadId !== threadId) continue;
+      // The list can be behind a task that was rebound since.
+      const view = yield* read(link, summary.identity!.id);
+      if (view?.definition?.threadId === threadId) yield* remove(link, idOf(view));
     }
     yield* local.deleteForThread(threadId);
   });
@@ -610,7 +622,7 @@ const make = Effect.gen(function* () {
         continue;
       }
       const view = yield* read(link, summary.identity!.id);
-      if (!view) continue;
+      if (!view || !input.threadIds.some((id) => id === view.definition!.threadId)) continue;
       const definition = { ...view.definition!, projectId: input.projectId };
       const bytes = yield* freshCommand(
         anyPack(
@@ -665,61 +677,121 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const finish = Effect.fnUntraced(function* (view: TaskView, runId: string, outcome: Outcome) {
-    const answer = yield* settle(yield* finishBytes(view, runId, outcome));
-    const trigger = view.definition!.trigger!.kind;
-    // A run started by hand before its time leaves the occurrence unused.
-    if (
-      answer._tag === "Accepted" &&
-      outcome.error === undefined &&
-      trigger.case === "once" &&
-      Date.parse(Codec.instant(trigger.value.runAt!)) <= (yield* Clock.currentTimeMillis)
-    ) {
-      yield* settle(
-        yield* freshCommand(
-          anyPack(RemoveTaskSchema, create(RemoveTaskSchema, { taskId: view.identity!.id })),
-        ),
-      );
+  /**
+   * Removes a one-time task whose successful run used its occurrence: the run started at or after
+   * the time the task is still set to, on the same timer. The revision keeps a reschedule that
+   * lands between the read and the removal.
+   */
+  const removeSpent = Effect.fnUntraced(function* (view: TaskView, runId: string) {
+    while (true) {
+      const link = connected;
+      const current = link ? yield* Effect.option(read(link, view.identity!.id)) : Option.none();
+      if (link && Option.isSome(current)) {
+        const task = current.value;
+        const run = task?.lastRun;
+        const trigger = task?.definition?.trigger?.kind;
+        if (
+          !task ||
+          run?.runId !== runId ||
+          trigger?.case !== "once" ||
+          task.scheduleId !== (run.occurrence?.scheduleId ?? view.scheduleId) ||
+          Date.parse(Codec.instant(run.startedAt!)) <
+            Date.parse(Codec.instant(trigger.value.runAt!))
+        ) {
+          return;
+        }
+        const bytes = yield* freshCommand(
+          anyPack(RemoveTaskSchema, create(RemoveTaskSchema, { taskId: task.identity!.id })),
+          task.revision,
+        );
+        const answer = yield* Effect.promise(() => link.wire.decide(bytes));
+        if (
+          answer._tag === "Accepted" ||
+          (answer._tag === "Refused" && answer.reason !== "CONFLICT")
+        ) {
+          yield* changed;
+          return;
+        }
+      }
+      yield* Effect.sleep(RETRY_MS);
     }
   });
 
-  /** How the turn that took this run's message ended, following the runs that continue it. */
+  const finish = Effect.fnUntraced(function* (view: TaskView, runId: string, outcome: Outcome) {
+    const answer = yield* settle(yield* finishBytes(view, runId, outcome));
+    if (answer._tag === "Accepted" && outcome.error === undefined) {
+      yield* removeSpent(view, runId);
+    }
+  });
+
+  /**
+   * How the turn that took this run's message ended, judged as the local watcher judges it: a
+   * steer counts only once delivered, and a run that will be resumed is not over.
+   */
   const runOutcome = Effect.fnUntraced(function* (runId: string, threadId: ThreadId) {
     const messageId = messageIdOf(runId);
     while (true) {
       const shell = yield* threads.getThreadShell(threadId);
       if (shell === null || shell.deletedAt != null) return { error: "The run was cancelled." };
       const thread = { projectId: shell.projectId, threadId };
-      const { messages } = yield* threads.getProjectThreadRecords(thread, ["messages"], {
-        messageIds: [messageId],
-      });
-      const messageRunId = messages.find((message) => message.id === messageId)?.runId;
+      const afterSequence = yield* threads.getThreadEventSequence(threadId);
+      const messageRunId = yield* launch.readRunIdOf(thread, messageId);
       if (messageRunId == null) return {};
-      const { runs } = yield* threads.getProjectThreadRecords(thread, ["runs"]);
-      const base = runs.find((run) => run.id === messageRunId);
-      if (!base) return {};
-      const run = Local.followContinuation(base, runs);
-      if (ThreadManagementService.isTerminalRunStatus(run.status)) {
-        if (run.status === "completed") return {};
-        const { turnItems } = yield* threads.getProjectThreadRecords(thread, ["turnItems"], {
-          turnItemRunId: run.id,
-          turnItemTypes: ["error"],
-          turnItemStatuses: ["failed"],
-        });
-        return {
-          error:
-            latestRootProviderFailure(run, turnItems)?.message ??
-            Local.UNSUCCESSFUL_RUN_ERRORS[run.status],
-        };
-      }
-      const queued = run.status === "queued";
-      yield* threads.waitForThread({
-        ...thread,
-        runId: run.id as RunId,
-        timeoutMs: RUN_WAIT_MS,
-        untilStarted: queued,
+      const runs = yield* launch.readRunsFrom(thread, messageRunId);
+      const baseRun = runs.find((run) => run.id === messageRunId);
+      if (!baseRun) return {};
+      const current = Local.followContinuation(baseRun, runs);
+      const movedToNewRun = launch.messageMovedToNewRun(
+        threadId,
+        afterSequence,
+        messageId,
+        messageRunId,
+      );
+      const queued = current.status === "queued";
+      const run = yield* launch.awaitMessageRun({
+        thread,
+        runId: current.id,
+        queued,
+        movedToNewRun,
       });
       if (queued) yield* changed;
+      if (run === null || queued || !ThreadManagementService.isTerminalRunStatus(run.status)) {
+        continue;
+      }
+      if ((yield* launch.readRunIdOf(thread, messageId)) !== messageRunId) continue;
+      if (run.id !== messageRunId && Local.isUnsentCancelledRetry(run)) continue;
+      const delivery = yield* launch.steerDelivery({
+        thread,
+        messageId,
+        baseRun,
+        messageRunId,
+        runIds: [messageRunId, current.id, run.id],
+        movedToNewRun,
+      });
+      if (delivery === "moved") continue;
+      if (run.status === "completed" && delivery === "read") return {};
+      const { turnItems } = yield* threads.getProjectThreadRecords(thread, ["turnItems"], {
+        turnItemRunId: run.id,
+        turnItemTypes: ["error"],
+        turnItemStatuses: ["failed"],
+      });
+      const failure = latestRootProviderFailure(run, turnItems);
+      if (run.status === "failed" && delivery === "read" && failure?.class === "usage_limit") {
+        const resume = yield* launch.awaitUsageLimitResume({
+          thread,
+          messageRunId,
+          run,
+          turnItems,
+        });
+        if (resume === "continue") continue;
+      }
+      return {
+        error:
+          failure?.message ??
+          (run.status === "completed"
+            ? "The turn ended without reading this prompt."
+            : Local.UNSUCCESSFUL_RUN_ERRORS[run.status]),
+      };
     }
   });
 
@@ -793,7 +865,13 @@ const make = Effect.gen(function* () {
         return { skip: true } as const;
       }
       const occurrence = yield* launch
-        .unfinishedOccurrence(task.id, threadId, scheduledTaskThreadMode(task) === "fresh_session")
+        .unfinishedOccurrence(
+          task.id,
+          threadId,
+          scheduledTaskThreadMode(task) === "fresh_session",
+          // A message queued before the task moved here names it by its old id.
+          task.key,
+        )
         .pipe(Effect.orElseSucceed(() => null));
       if (occurrence !== null) {
         if (
@@ -986,49 +1064,20 @@ const make = Effect.gen(function* () {
     }
   });
 
-  /** Task events only say that something changed. */
-  const events = Effect.fnUntraced(function* (nc: NatsConnection) {
-    const messages = yield* Effect.acquireRelease(
-      Effect.tryPromise({
-        try: async () => {
-          const consumer = await jetstream(nc).consumers.get("T3CODE_TASK_EVENTS", {
-            filter_subjects: [`t3code.tasks.events.v1.service.${config.owner}.*`],
-            deliver_policy: "new",
-          });
-          return consumer.consume();
-        },
-        catch: () => taskError("Could not follow task events."),
-      }),
-      (messages) => Effect.promise(async () => void (await messages.close())),
-    );
-    return yield* Stream.fromAsyncIterable(messages, () =>
-      taskError("Task events were interrupted."),
-    ).pipe(
-      // The scheduler can learn the next run a moment after the event, so read twice.
-      Stream.runForEach(() =>
-        changed.pipe(
-          Effect.andThen(
-            Effect.sleep("1 second").pipe(Effect.andThen(changed), Effect.forkIn(scope)),
-          ),
-        ),
-      ),
-      Effect.andThen(Effect.fail(taskError("Task events closed."))),
-    );
-  });
+  // The scheduler can learn the next run a moment after the event, so read twice.
+  const changedTwice = changed.pipe(
+    Effect.andThen(Effect.sleep("1 second").pipe(Effect.andThen(changed), Effect.forkIn(scope))),
+    Effect.asVoid,
+  );
 
   const session = Effect.gen(function* () {
-    const nc = yield* Transport.connect(config);
+    const connection = yield* broker.connect(config);
     const link: Link = {
-      wire: makeTaskWire(nc, config.owner),
+      wire: connection.wire,
       broken: yield* Deferred.make<void>(),
     };
     yield* Effect.addFinalizer(() => broken(link).pipe(Effect.andThen(changed)));
-    yield* Effect.tryPromise({
-      try: async () => {
-        for await (const { type } of nc.status()) if (type === "disconnect") break;
-      },
-      catch: () => taskError("Lost the connection."),
-    }).pipe(Effect.andThen(broken(link)), Effect.forkScoped);
+    yield* connection.disconnected.pipe(Effect.andThen(broken(link)), Effect.forkScoped);
     yield* ask(link, (wire) => wire.list());
     connected = link;
     if (!imported) {
@@ -1046,8 +1095,8 @@ const make = Effect.gen(function* () {
     yield* changed;
     const probe = ask(link, (wire) => wire.list()).pipe(Effect.delay(PROBE_MS), Effect.forever);
     return yield* Effect.raceAllFirst([
-      Transport.consume(nc, config, (delivery) => deliver(link, delivery)),
-      events(nc),
+      connection.deliveries((delivery) => deliver(link, delivery)),
+      connection.events(changedTwice),
       probe,
       Deferred.await(link.broken).pipe(Effect.andThen(Effect.fail(unreachable()))),
     ]);
@@ -1086,7 +1135,7 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const connection = SubscriptionRef.changes(status).pipe(
+  const connectionChanges = SubscriptionRef.changes(status).pipe(
     Stream.map((current) => current.connection),
     Stream.changes,
   );
@@ -1099,7 +1148,7 @@ const make = Effect.gen(function* () {
     subscribeList: () =>
       Stream.merge(
         local.subscribeList(),
-        Stream.merge(Stream.fromPubSub(changes), connection),
+        Stream.merge(Stream.fromPubSub(changes), connectionChanges),
       ).pipe(
         // A read in progress covers the signals that arrive during it.
         Stream.buffer({ capacity: 1, strategy: "sliding" }),
