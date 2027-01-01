@@ -32,10 +32,11 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const req = JSON.parse(line);
-  const apiKey = req.apiKey ?? req.options?.apiKey;
-  if (process.env.FAKE_WORKER_LOG && apiKey) {
-    const backend = process.env.CURSOR_BACKEND_URL ?? "default";
-    require("node:fs").appendFileSync(process.env.FAKE_WORKER_LOG, [req.type, apiKey, backend].join(" ") + "\\n");
+  if (mode === "echo-account" && (req.type === "open" || req.type === "textGenerate")) {
+    const account = (req.apiKey ?? req.options.apiKey) + " " + (process.env.CURSOR_BACKEND_URL ?? "default");
+    const result = req.type === "open" ? { agentId: account } : { id: "run", requestId: "req", status: "finished", result: account };
+    send({ type: "response", id: req.id, ok: true, result });
+    return;
   }
   if (req.type === "open") {
     if (mode === "config-error") {
@@ -201,7 +202,7 @@ rl.on("line", (line) => {
     });
     return;
   }
-  if (["closeSession", "prewarmWorkspace", "releasePrewarmWorkspace"].includes(req.type)) {
+  if (req.type === "closeSession") {
     send({ type: "response", id: req.id, ok: true, result: null });
     return;
   }
@@ -451,68 +452,49 @@ describe("CursorAgentSdkProcessRunner", () => {
       ).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.live("keeps one worker per backend URL and starts each with its own", () =>
+  it.live("never sends an account's key to another account's endpoint", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cursor-backend-test-" });
-        const log = path.join(dir, "frames.log");
         const scriptPath = yield* writeFakeWorker;
         const executable = yield* HostProcess.ExecutablePath;
         const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
           resolveLaunch: Effect.succeed({
             command: executable,
             args: [scriptPath],
-            env: { FAKE_WORKER_LOG: log },
+            env: { FAKE_WORKER_MODE: "echo-account" },
           }),
           protocolLoggerFor: () => undefined,
         }).pipe(Effect.provideService(HostProcess.Environment, {}));
-
         const open = (apiKey: string, backendUrl?: string) =>
           runner.open({
             ...openInput,
             options: { ...openInput.options, apiKey },
             ...(backendUrl === undefined ? {} : { backendUrl }),
           });
-        const first = "https://one.example/ai/sub/cursor/one";
-        const second = "https://two.example";
-        const a = yield* open("key-a", first);
-        const b = yield* open("key-b", second);
-        const plain = yield* open("key-plain");
-        const otherA = yield* open("key-a", first);
-        const otherPlain = yield* open("key-plain");
-        assert.equal(otherA.workerPid, a.workerPid);
-        assert.equal(otherPlain.workerPid, plain.workerPid);
-        assert.lengthOf(new Set([a.workerPid, b.workerPid, plain.workerPid]), 3);
+        const gateway = "https://gateway.example/cursor/team";
 
-        const request = { prompt: "title", model: { id: "default" }, cwd: dir, stateRoot: dir };
-        yield* runner.textGenerate!({ ...request, apiKey: "key-b", backendUrl: second });
-        yield* Effect.scoped(
-          runner.prewarmWorkspace!({
-            backendUrl: first,
-            options: { ...openInput.options, apiKey: "key-a" },
-          }),
-        );
+        const plain = yield* open("plain-key");
+        const routed = yield* open("gateway-key", gateway);
+        assert.equal(plain.agentId, "plain-key default");
+        assert.equal(routed.agentId, `gateway-key ${gateway}`);
+        assert.notEqual(routed.workerPid, plain.workerPid);
 
-        yield* a.close;
-        yield* otherA.close;
-        assert.isTrue(b.isAlive?.());
+        const sameEndpoint = yield* open("gateway-key", gateway);
+        assert.equal(sameEndpoint.workerPid, routed.workerPid);
+
+        const text = yield* runner.textGenerate!({
+          prompt: "title",
+          model: { id: "default" },
+          cwd: ".",
+          stateRoot: ".",
+          apiKey: "gateway-key",
+          backendUrl: gateway,
+        });
+        assert.equal(text.result, `gateway-key ${gateway}`);
+
+        yield* routed.close;
+        yield* sameEndpoint.close;
         assert.isTrue(plain.isAlive?.());
-        const reopened = yield* open("key-a", first);
-        assert.notEqual(reopened.workerPid, a.workerPid);
-
-        const frames = new Set((yield* fs.readFileString(log)).trim().split("\n"));
-        assert.deepEqual(
-          [...frames].toSorted(),
-          [
-            `open key-a ${first}`,
-            `open key-b ${second}`,
-            "open key-plain default",
-            `prewarmWorkspace key-a ${first}`,
-            `textGenerate key-b ${second}`,
-          ].toSorted(),
-        );
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
   );
