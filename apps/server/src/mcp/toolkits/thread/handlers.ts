@@ -1,5 +1,6 @@
 import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
 
+import { isScheduledTaskNamed } from "@t3tools/contracts/scheduledTask";
 import {
   type CommandId,
   MessageId,
@@ -192,7 +193,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     Effect.gen(function* () {
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
       const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
-      if (!tasks.some((task) => task.id === input.taskId))
+      if (!tasks.some((task) => isScheduledTaskNamed(task, input.taskId)))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message: "The scheduled task was not found.",

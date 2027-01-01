@@ -1,4 +1,5 @@
 import { threadWorkEvidence } from "@t3tools/client-runtime/state/delegated-task-evidence";
+import { isScheduledTaskNamed } from "@t3tools/contracts/scheduledTask";
 import { ThreadWorkActivityLine } from "./ThreadWorkActivityLine";
 import type { AppLinkContext } from "@t3tools/client-runtime/app-links";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
@@ -1946,7 +1947,9 @@ function ThreadAutomationMessageRow(props: {
       ? serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} })
       : null,
   );
-  const taskTitle = tasks.data?.tasks.find((task) => task.id === props.scheduledTaskId)?.title;
+  const taskTitle = tasks.data?.tasks.find((task) =>
+    isScheduledTaskNamed(task, props.scheduledTaskId),
+  )?.title;
   const summary = taskTitle ?? props.text.trim().split(/\r?\n/, 1)[0] ?? "";
 
   return (

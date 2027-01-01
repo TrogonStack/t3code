@@ -1,9 +1,17 @@
 # Run scheduled tasks with Trogon
 
-T3 Code uses local timers by default. To keep time while a server is offline, you can
-run [the external scheduler](https://github.com/TrogonStack/trogonai/blob/e3a3474a102243cf506de83820a3bb7ec973b63e/docs/how-to/run-t3code-scheduler.md)
-and opt in on the T3 Code server that owns the tasks. Clients need no configuration.
-The server still launches the work and records outcomes. Webhooks stay local.
+T3 Code keeps scheduled tasks in its database and uses local timers by default. A
+server can instead keep its timed tasks (interval, fixed time and once) in
+[the T3 Code task service](https://github.com/TrogonStack/trogonai/blob/be7e8d943260db6aa6aa3c5d19c3cc67ad3a4490/docs/how-to/run-t3code-tasks.md),
+which holds their definitions, runs and timers through
+[the external scheduler](https://github.com/TrogonStack/trogonai/blob/be7e8d943260db6aa6aa3c5d19c3cc67ad3a4490/docs/how-to/run-t3code-scheduler.md).
+Clients need no configuration. The server still launches the work and reports
+outcomes. Webhook tasks stay local.
+
+The task service is then the only home of timed tasks. There is no local copy and
+no fallback: while the broker or the service cannot be reached, listing and every
+change to a timed task fail, and the task list (webhook tasks included) shows the
+error. The server starts and threads work as usual, and it reconnects by itself.
 
 ## Plan for database upgrades
 
@@ -29,46 +37,43 @@ broker deliveries before allowing the restored environment to run tasks.
 
 ## Prepare an environment
 
-Use a persistent JetStream account per tenant. Give each T3 Code environment its own
-mapped service principal and credentials. Run only one T3 Code server for that
-principal and database. Do not reuse an owner when cloning a database.
+Use a persistent JetStream account per tenant and start the scheduler, then the
+task service. Give each T3 Code environment its own mapped service principal and
+credentials. Run only one T3 Code server for that principal. A run does not
+record which server started it, so a second one would end the first one's work.
+Do not reuse an owner when cloning a database.
 
 For example, for the mapped ID `west`, have the administrator provision a **pull**
 consumer named `t3code_due_west` on `T3CODE_DUE`. Set the exact filter
 `t3code.due.v1.service.west.*`, explicit acknowledgements, deliver all, and unlimited
-redelivery. Keep deliveries for longer than the longest expected outage. Missing a
-sequence holds later slots for that timer until the missing delivery is recovered.
+redelivery. Keep deliveries for longer than the longest expected outage.
 
-Restrict the caller's NATS permissions to its own resources. Allow requests on
-`t3code.scheduler.v1.service.west.DeciderService.Decide` and
-`t3code.scheduler.v1.service.west.ScheduleQueryService.GetSchedule`. Allow reply
-inboxes and the JetStream consumer info, fetch and acknowledgement subjects for
-this consumer. Keep stream management, publishing to delivery subjects and access
-to other consumers with the administrator.
+Restrict the caller's NATS permissions to its own resources:
 
-Update every T3 Code server before upgrading to a scheduler that writes schedule IDs
-as `sch_<uuid>`. Servers that expect the older 32-digit form permanently discard that
-scheduler's deliveries, so their tasks miss those runs.
+- Requests on `t3code.tasks.v1.service.west.DeciderService.Decide`,
+  `t3code.tasks.v1.service.west.TaskQueryService.GetTask` and
+  `t3code.tasks.v1.service.west.TaskQueryService.ListTasks`.
+- Requests on `t3code.scheduler.v1.service.west.ScheduleQueryService.GetSchedule`,
+  for next run times, and `t3code.scheduler.v1.service.west.DeciderService.Decide`,
+  to remove timers set before the task service held them.
+- Reply inboxes, and consumer info, fetch and acknowledgement for `t3code_due_west`.
+- An ordered consumer on `T3CODE_TASK_EVENTS` filtered to
+  `t3code.tasks.events.v1.service.west.*`. The server creates it, so allow consumer
+  creation only with that filter subject, plus fetching from it.
 
-T3 Code also names timers as `sch_<uuid>` in its requests. Schedulers from before that
-form reject them, so upgrade in this order:
+Keep stream management, publishing to delivery and event subjects and access to
+other consumers with the administrator.
 
-1. Update T3 Code to a release that reads both forms.
-2. Upgrade the scheduler to a release that writes `sch_<uuid>`.
-3. Wait until the task clock reports no unconfirmed timers, then stop T3 Code. The
-   scheduler refuses the retry of a command that was first sent in the older form, and a
-   command can still be in flight when the server stops. Count the unfinished commands in
-   the stopped server's database:
+## Move existing tasks
 
-   ```sh
-   sqlite3 ~/.t3/userdata/statev2.sqlite \
-     "SELECT count(*) FROM trogon_task_schedules WHERE state IN ('create', 'pause', 'resume', 'remove')"
-   ```
+The first time the server connects, it creates each local timed task in the task
+service under its current id, removes the old scheduler timer and turns the local
+row off. Task ids change to `tsk_` ids; the old ids still work in past messages
+and agent calls. Repeating this is harmless. A task the service refuses, for
+example because its prompt is over 64 KiB, is logged and stays off.
 
-   If the count is not 0, start the same release again and repeat this step.
-
-4. Update T3 Code to a release that sends `sch_<uuid>`, then start it.
-5. Upgrade the scheduler to a release that accepts only `sch_<uuid>`.
+Missed runs are recorded in the service but no longer show a "missed" error on the
+task. Fixed times keep the time zone the server had when the task was last saved.
 
 ## Select the clock
 
@@ -102,20 +107,13 @@ Use a host and optional port. Omit paths, query parameters, and fragments.
 Remote connections require TLS and credentials. Plain `ws://` is unsupported.
 For an isolated loopback test with `nats://127.0.0.1:4222`, omit both credential variables.
 
-Restart the server. Enabled timers are registered automatically. Check the next
-run in Scheduled Tasks and check server logs for scheduler retries. A saved change
-can take time to reach the scheduler. During an outage the server retries pending
-changes and keeps the local timer disabled. The resolver caches secret reads,
+Restart the server. Check the next run in Scheduled Tasks and the server logs for
+reconnects. The resolver caches secret reads,
 including failed reads. Restart the server after rotating credentials or
 restoring access to the provider.
 
-Intervals follow the scheduler's fixed cadence. Fixed times use the server's IANA
-time zone. A delivery more than ten minutes late is recorded as missed. Exactly
-ten minutes is still on time. On reconnection a backlog can contain several slots.
-
-In Trogon mode the server synchronizes SQLite writes to disk on every commit
-before it can acknowledge a delivery. This can increase latency for all server
-writes. Use storage that honors flush requests.
+A delivery more than ten minutes late is recorded as missed. Exactly ten minutes is
+still on time. On reconnection a backlog can contain several slots.
 
 ## Check the clock status
 
@@ -126,17 +124,19 @@ these details from its clock status. Configuration comes from the server's
 environment variables; changing it requires a server restart.
 
 The `list_scheduled_tasks` MCP tool returns the same clock status as `clock`.
-A warning means timers are unconfirmed (a schedule command is still queued) or
-enabled tasks have no timer and will not run.
+A warning means the scheduler has not yet confirmed a timer, or refused one, and
+that task will not run.
 
 ## Switch back to local timing
 
-Set `T3CODE_TASK_CLOCK=local` and restart. Keep the broker URL, provider,
-and secret reference available until cleanup completes. Local timers
-resume immediately and the server removes its external schedules in the
-background. Verify that a read-only query of
-`SELECT count(*) FROM trogon_task_schedules` in the environment's database returns
-zero before retiring the credentials or selecting another owner.
+Set `T3CODE_TASK_CLOCK=local` and restart. The local rows that were moved are
+still there, turned off, as they were before the move: later edits and new tasks
+exist only in the task service. Turn the local tasks you want back on. Before
+switching, pause or delete the tasks in the service, because their timers keep
+publishing to `T3CODE_DUE` with no consumer.
+
+If you switch to the task service again, tasks it already knows keep the service's
+definition and their local rows are turned off again.
 
 ## Refresh the wire types
 

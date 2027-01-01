@@ -285,6 +285,8 @@ export function scheduledTaskEffectiveSendMode(
 
 export const ScheduledTask = Schema.Struct({
   id: ScheduledTaskId,
+  /** The id it was created under, which older messages and calls still name. */
+  key: Schema.optionalKey(ScheduledTaskId),
   title: TrimmedNonEmptyString,
   prompt: TrimmedNonEmptyString,
   enabled: Schema.Boolean,
@@ -322,6 +324,11 @@ export const ScheduledTask = Schema.Struct({
   blockedByPolicy: Schema.optionalKey(Schema.String),
 });
 export type ScheduledTask = typeof ScheduledTask.Type;
+
+export const isScheduledTaskNamed = (
+  task: Pick<ScheduledTask, "id" | "key">,
+  id: string | undefined,
+): boolean => task.id === id || (id !== undefined && task.key === id);
 
 /** The last run's status, or `queued` while its accepted message still waits behind a turn. */
 export const reportedScheduledRunStatus = (

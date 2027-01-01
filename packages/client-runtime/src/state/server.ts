@@ -1589,6 +1589,34 @@ export function createServerEnvironmentAtoms<R, E>(
       ).pipe(Atom.withLabel("environment-data:server:workflows:about-everywhere")),
   );
 
+  const scheduledTaskClockLive = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:scheduled-tasks:clock",
+    tag: WS_METHODS.scheduledTasksSubscribeClock,
+  });
+  const scheduledTasksSubscription = createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:scheduled-tasks:live",
+    tag: WS_METHODS.scheduledTasksSubscribe,
+    // A list the server could not read ends the subscription. A changed connection to an
+    // external task service is the moment to read it again.
+    restartTrigger: ({ environmentId }) => {
+      const clock = scheduledTaskClockLive({ environmentId, input: {} });
+      return Atom.make((get) => {
+        const status = Option.getOrUndefined(AsyncResult.value(get(clock)));
+        return status?.kind === "trogon" ? status.connection : null;
+      });
+    },
+  });
+  // A failed read must not keep showing the tasks it read before.
+  const dropStale = <A, E>(result: AsyncResult.AsyncResult<A, E>): AsyncResult.AsyncResult<A, E> =>
+    AsyncResult.isFailure(result) ? AsyncResult.failure(result.cause) : result;
+  const withoutStaleTasks = Atom.family((atom: ReturnType<typeof scheduledTasksSubscription>) =>
+    Atom.map(atom, dropStale).pipe(
+      Atom.withLabel("environment-data:server:scheduled-tasks:current"),
+    ),
+  );
+  const scheduledTasksLive = (target: Parameters<typeof scheduledTasksSubscription>[0]) =>
+    withoutStaleTasks(scheduledTasksSubscription(target));
+
   return {
     configValueAtom,
     skillMentionsAtom,
@@ -1825,14 +1853,8 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
     }),
-    scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:scheduled-tasks:live",
-      tag: WS_METHODS.scheduledTasksSubscribe,
-    }),
-    scheduledTaskClockLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:scheduled-tasks:clock",
-      tag: WS_METHODS.scheduledTasksSubscribeClock,
-    }),
+    scheduledTasksLive,
+    scheduledTaskClockLive,
     natsStatusLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:nats-status",
       tag: WS_METHODS.serverSubscribeNatsStatus,

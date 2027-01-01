@@ -50,6 +50,7 @@ import {
   MIN_SCHEDULED_TASK_INTERVAL_MS,
   reportedScheduledRunStatus,
   scheduledTaskThreadMode,
+  isScheduledTaskNamed,
 } from "@t3tools/contracts/scheduledTask";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import {
@@ -466,7 +467,7 @@ export function ScheduledTasksSettings(target: {
   );
   const linkedTask = linkedTasksQuery.data?.tasks.find(
     (task) =>
-      task.id === target.taskId &&
+      isScheduledTaskNamed(task, target.taskId) &&
       linkedEnvironmentId !== undefined &&
       matchesScheduledTaskScope(scope, linkedEnvironmentId, task.projectId),
   );
@@ -645,7 +646,7 @@ function ScheduledTaskEnvironmentList({
     };
   });
   const linkedState = states.find((state) => state.environment.environmentId === environmentId);
-  const linkedTask = linkedState?.tasks?.find((task) => task.id === taskId);
+  const linkedTask = linkedState?.tasks?.find((task) => isScheduledTaskNamed(task, taskId));
 
   const loaded = states.filter((state) => state.connected && state.error === null && state.tasks);
   const populated = loaded.filter((state) => state.tasks && state.tasks.length > 0);
@@ -804,7 +805,7 @@ function ScheduledTaskEnvironmentSection({
     matchesScheduledTaskScope(scope, environment.environmentId, task.projectId),
   );
   const hasAnyTask = (tasksQuery.data?.tasks.length ?? 0) > 0;
-  const linkedTask = tasks?.find((task) => task.id === taskId);
+  const linkedTask = tasks?.find((task) => isScheduledTaskNamed(task, taskId));
   return (
     <>
       <SettingsSection

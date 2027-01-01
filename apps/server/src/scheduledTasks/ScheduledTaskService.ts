@@ -256,7 +256,7 @@ const encodeMissingFieldsJson = Schema.encodeSync(MissingFieldsJson);
  * Clients that predate thread modes send none, and may send a thread loaded before the first run
  * bound one. An edit keeps the stored mode; binding a thread to a new-thread task continues it.
  */
-function resolveThreadMode(
+export function resolveThreadMode(
   input: Pick<ScheduledTaskUpsertInput, "threadId" | "threadMode">,
   existing: Pick<ScheduledTask, "threadId" | "threadMode"> | null,
 ): ScheduledTaskThreadMode {
@@ -371,6 +371,74 @@ export class ScheduledTaskService extends Context.Service<
   }
 >()("t3/scheduledTasks/ScheduledTaskService") {}
 
+const isUnsentCancelledRetry = (candidate: OrchestrationV2Run) =>
+  candidate.status === "cancelled" &&
+  candidate.startedAt === null &&
+  (candidate.usageLimitContinuationOfRunId !== undefined ||
+    candidate.manualContinuationOfRunId !== undefined);
+export const followContinuation = (
+  start: OrchestrationV2Run,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+) => {
+  const ordered = runs.toSorted((left, right) => left.ordinal - right.ordinal);
+  let active = start;
+  for (const seen = new Set<RunId>([start.id]); ;) {
+    const next = ordered.find(
+      (candidate) =>
+        !seen.has(candidate.id) &&
+        !isUnsentCancelledRetry(candidate) &&
+        (candidate.restartContinuationOfRunId === active.id ||
+          candidate.usageLimitContinuationOfRunId === active.id ||
+          (active.status === "failed" && candidate.manualContinuationOfRunId === active.id)),
+    );
+    if (next === undefined) return active;
+    seen.add(next.id);
+    active = next;
+  }
+};
+
+/** Steps of a timed run that another owner of timed tasks shares. */
+export class ScheduledTaskLaunch extends Context.Service<
+  ScheduledTaskLaunch,
+  {
+    readonly resolveWorkspaceStrategy: (
+      projectId: ProjectId,
+      strategy: ScheduledTask["workspaceStrategy"],
+    ) => Effect.Effect<ScheduledTask["workspaceStrategy"]>;
+    readonly requireDestinationThread: (
+      threadId: ThreadId,
+      projectId: ProjectId,
+      taskId: ScheduledTaskId,
+    ) => Effect.Effect<void, ScheduledTaskError>;
+    /** "passed", "skipped", or why the script could not finish. */
+    readonly checkGate: (task: ScheduledTask, script: string) => Effect.Effect<string>;
+    readonly unfinishedOccurrence: (
+      taskId: ScheduledTaskId,
+      threadId: ThreadId,
+      freshSession: boolean,
+    ) => Effect.Effect<
+      | { readonly state: "held" | "awaiting" }
+      | {
+          readonly state: "queued";
+          readonly runId: RunId;
+          readonly message: Parameters<typeof isSlashCommand>[0];
+        }
+      | null,
+      ScheduledTaskError
+    >;
+    readonly dispatchPrompt: (
+      task: ScheduledTask,
+      commandId: CommandId,
+      messageId: MessageId,
+      prompt: string,
+      bind: (threadId: ThreadId) => Effect.Effect<void, ScheduledTaskError>,
+    ) => Effect.Effect<
+      Exit.Exit<{ readonly threadId: ThreadId; readonly queued: boolean }, unknown>
+    >;
+    readonly dispatchErrorMessage: (cause: Cause.Cause<unknown>) => string;
+  }
+>()("t3/scheduledTasks/ScheduledTaskService/ScheduledTaskLaunch") {}
+
 function taskError(message: string, input?: { taskId?: ScheduledTaskId; cause?: unknown }) {
   return new ScheduledTaskError({
     message,
@@ -387,9 +455,9 @@ const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
 const PREPARATION_RETRY_MIN_MS = 60 * 1_000;
 const PREPARATION_RETRY_MAX_MS = 60 * 60 * 1_000;
 const PREPARATION_RETRY_WINDOW_MS = RUN_OUTCOME_WAIT_MS;
-const HELD_OCCURRENCE_ERROR =
+export const HELD_OCCURRENCE_ERROR =
   "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
-const UNSUCCESSFUL_RUN_ERRORS = {
+export const UNSUCCESSFUL_RUN_ERRORS = {
   failed: "The run failed.",
   interrupted: "The run was stopped.",
   cancelled: "The run was cancelled.",
@@ -417,7 +485,7 @@ function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
 }
 
 /** A thread that moved to another environment refuses every later run here too. */
-function threadMovedAway(cause: Cause.Cause<unknown>): boolean {
+export function threadMovedAway(cause: Cause.Cause<unknown>): boolean {
   const failure = Cause.squash(cause);
   return isOrchestratorThreadMovedError(failure) && failure.state === "departed";
 }
@@ -529,8 +597,7 @@ export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(funct
 
 export const layerLocalClock = TaskClock.layerLocal(listDueTasks);
 
-export const layer = Layer.effect(
-  ScheduledTaskService,
+export const layer = Layer.effectContext(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const random = yield* SecureRandom.SecureRandom;
@@ -1282,31 +1349,6 @@ export const layer = Layer.effect(
                     .pipe(Effect.map(({ runs }) => runs)),
             ),
           );
-      const isUnsentCancelledRetry = (candidate: OrchestrationV2Run) =>
-        candidate.status === "cancelled" &&
-        candidate.startedAt === null &&
-        (candidate.usageLimitContinuationOfRunId !== undefined ||
-          candidate.manualContinuationOfRunId !== undefined);
-      const followContinuation = (
-        start: OrchestrationV2Run,
-        runs: ReadonlyArray<OrchestrationV2Run>,
-      ) => {
-        const ordered = runs.toSorted((left, right) => left.ordinal - right.ordinal);
-        let active = start;
-        for (const seen = new Set<RunId>([start.id]); ;) {
-          const next = ordered.find(
-            (candidate) =>
-              !seen.has(candidate.id) &&
-              !isUnsentCancelledRetry(candidate) &&
-              (candidate.restartContinuationOfRunId === active.id ||
-                candidate.usageLimitContinuationOfRunId === active.id ||
-                (active.status === "failed" && candidate.manualContinuationOfRunId === active.id)),
-          );
-          if (next === undefined) return active;
-          seen.add(next.id);
-          active = next;
-        }
-      };
       // The task reads as queued while its message waits in a queued run, whichever run that is.
       const markQueued = (queued: boolean) =>
         sql`
@@ -1661,6 +1703,98 @@ export const layer = Layer.effect(
       return result.success.code === 0 ? "passed" : "skipped";
     });
 
+    const dispatchPrompt = Effect.fnUntraced(function* (
+      active: ScheduledTask,
+      commandId: CommandId,
+      messageId: MessageId,
+      prompt: string,
+      bind: (threadId: ThreadId) => Effect.Effect<void, ScheduledTaskError>,
+    ) {
+      const threadMode = scheduledTaskThreadMode(active);
+      const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
+      // The orchestrator queues a steer-or-start prompt that would not join the running turn as is.
+      const boundMode = scheduledTaskEffectiveSendMode(active);
+
+      // A bound thread can move to another project (No project to a project) while
+      // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
+      const sendBound = (
+        threadId: ThreadId,
+        projectId: ProjectId,
+        retries: number,
+      ): ReturnType<typeof threadManagement.sendToThread> =>
+        threadManagement
+          .sendToThread({
+            projectId,
+            commandId,
+            threadId,
+            messageId,
+            scheduledTaskId: active.id,
+            text: prompt,
+            attachments: [],
+            mode: boundMode,
+            ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+            createdBy: active.createdBy,
+            creationSource: active.creationSource,
+          })
+          .pipe(
+            Effect.catchTags({
+              ThreadManagementThreadNotFoundError: (error) =>
+                retries === 0
+                  ? Effect.fail(error)
+                  : threadManagement.getThreadShell(threadId).pipe(
+                      Effect.orElseSucceed(() => null),
+                      Effect.flatMap((shell) =>
+                        shell === null || shell.projectId === projectId
+                          ? Effect.fail(error)
+                          : sendBound(threadId, shell.projectId, retries - 1),
+                      ),
+                    ),
+            }),
+          );
+
+      // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+      return yield* boundThreadId === null
+        ? Effect.exit(
+            resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+              Effect.flatMap((workspaceStrategy) =>
+                threadLaunch.launch({
+                  commandId,
+                  projectId: active.projectId,
+                  title: active.title,
+                  titleRenamed: true,
+                  modelSelection: active.modelSelection,
+                  runtimeMode: active.runtimeMode,
+                  interactionMode: active.interactionMode,
+                  workspaceStrategy,
+                  initialMessage: {
+                    messageId,
+                    scheduledTaskId: active.id,
+                    text: prompt,
+                    attachments: [],
+                  },
+                  createdBy: active.createdBy,
+                  creationSource: active.creationSource,
+                }),
+              ),
+              Effect.map((launched) => launched.threadId),
+              Effect.tap((threadId) =>
+                threadMode === "new_thread" ? Effect.void : bind(threadId),
+              ),
+              Effect.map((threadId) => ({ threadId, queued: false })),
+            ),
+          )
+        : Effect.exit(
+            // The stored selection only seeds fresh threads. A bound run
+            // follows the thread's current provider, so it passes none.
+            sendBound(boundThreadId, active.projectId, 2).pipe(
+              Effect.map((sent) => ({
+                threadId: boundThreadId,
+                queued: sent.delivery === "queued",
+              })),
+            ),
+          );
+    });
+
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
       task: ScheduledTask,
       trigger: "scheduled" | "manual" | "webhook",
@@ -1955,88 +2089,9 @@ export const layer = Layer.effect(
         const threadMode = scheduledTaskThreadMode(active);
 
         const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
-        // The orchestrator queues a steer-or-start prompt that would not join the running turn as is.
-        const boundMode = scheduledTaskEffectiveSendMode(active);
-
-        // A bound thread can move to another project (No project to a project) while
-        // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
-        const sendBound = (
-          threadId: ThreadId,
-          projectId: ProjectId,
-          retries: number,
-        ): ReturnType<typeof threadManagement.sendToThread> =>
-          threadManagement
-            .sendToThread({
-              projectId,
-              commandId,
-              threadId,
-              messageId,
-              scheduledTaskId: active.id,
-              text: prompt,
-              attachments: [],
-              mode: boundMode,
-              ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
-              createdBy: active.createdBy,
-              creationSource: active.creationSource,
-            })
-            .pipe(
-              Effect.catchTags({
-                ThreadManagementThreadNotFoundError: (error) =>
-                  retries === 0
-                    ? Effect.fail(error)
-                    : threadManagement.getThreadShell(threadId).pipe(
-                        Effect.orElseSucceed(() => null),
-                        Effect.flatMap((shell) =>
-                          shell === null || shell.projectId === projectId
-                            ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
-                        ),
-                      ),
-              }),
-            );
-
-        // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const dispatch =
-          boundThreadId === null
-            ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
-                      },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
-                  ),
-                  Effect.map((launched) => launched.threadId),
-                  Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
-                  ),
-                  Effect.map((threadId) => ({ threadId, queued: false })),
-                ),
-              )
-            : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(boundThreadId, active.projectId, 2).pipe(
-                  Effect.map((sent) => ({
-                    threadId: boundThreadId,
-                    queued: sent.delivery === "queued",
-                  })),
-                ),
-              );
+        const dispatch = yield* dispatchPrompt(active, commandId, messageId, prompt, (threadId) =>
+          bindThread(active, threadId),
+        );
 
         // A lost reply can hide a committed command. Check on the writer so a reader
         // failure cannot strand an immediate delivery's replay key without a retry window.
@@ -3750,7 +3805,7 @@ export const layer = Layer.effect(
     });
     yield* scheduler.register("webhook-coalescing", dispatchPending());
 
-    return ScheduledTaskService.of({
+    const service = ScheduledTaskService.of({
       list,
       find: findTask,
       findSettled,
@@ -3767,5 +3822,20 @@ export const layer = Layer.effect(
       getWebhookDelivery,
       triggerWebhook,
     });
+    return Context.make(ScheduledTaskService, service).pipe(
+      Context.add(ScheduledTaskLaunch, {
+        resolveWorkspaceStrategy,
+        requireDestinationThread,
+        checkGate,
+        unfinishedOccurrence: (taskId, threadId, freshSession) =>
+          unfinishedOccurrence(taskId, threadId, freshSession).pipe(
+            Effect.mapError((cause) =>
+              taskError("Could not check the thread's queue.", { taskId, cause }),
+            ),
+          ),
+        dispatchPrompt,
+        dispatchErrorMessage,
+      }),
+    );
   }),
 );
