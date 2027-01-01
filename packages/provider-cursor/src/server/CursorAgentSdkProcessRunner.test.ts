@@ -32,6 +32,11 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const req = JSON.parse(line);
+  const apiKey = req.apiKey ?? req.options?.apiKey;
+  if (process.env.FAKE_WORKER_LOG && apiKey) {
+    const backend = process.env.CURSOR_BACKEND_URL ?? "default";
+    require("node:fs").appendFileSync(process.env.FAKE_WORKER_LOG, [req.type, apiKey, backend].join(" ") + "\\n");
+  }
   if (req.type === "open") {
     if (mode === "config-error") {
       send({
@@ -196,7 +201,7 @@ rl.on("line", (line) => {
     });
     return;
   }
-  if (req.type === "closeSession") {
+  if (["closeSession", "prewarmWorkspace", "releasePrewarmWorkspace"].includes(req.type)) {
     send({ type: "response", id: req.id, ok: true, result: null });
     return;
   }
@@ -453,33 +458,13 @@ describe("CursorAgentSdkProcessRunner", () => {
         const path = yield* Path.Path;
         const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cursor-backend-test-" });
         const log = path.join(dir, "frames.log");
-        const scriptPath = path.join(dir, "backend-worker.cjs");
-        yield* fs.writeFileString(
-          scriptPath,
-          `
-const fs = require("node:fs");
-require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
-  const req = JSON.parse(line);
-  const backend = process.env.CURSOR_BACKEND_URL ?? "default";
-  const key = req.apiKey ?? req.options?.apiKey;
-  if (key) fs.appendFileSync(process.env.FRAME_LOG, [req.type, key, backend].join(" ") + "\\n");
-  const result =
-    req.type === "open"
-      ? { agentId: "agent-" + req.id }
-      : req.type === "textGenerate"
-        ? { id: "run", requestId: "request", status: "finished", result: "ok" }
-        : null;
-  process.stdout.write(JSON.stringify({ type: "response", id: req.id, ok: true, result }) + "\\n");
-  if (req.type === "close") process.exit(0);
-});
-`,
-        );
+        const scriptPath = yield* writeFakeWorker;
         const executable = yield* HostProcess.ExecutablePath;
         const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
           resolveLaunch: Effect.succeed({
             command: executable,
             args: [scriptPath],
-            env: { FRAME_LOG: log },
+            env: { FAKE_WORKER_LOG: log },
           }),
           protocolLoggerFor: () => undefined,
         }).pipe(Effect.provideService(HostProcess.Environment, {}));
