@@ -457,6 +457,8 @@ const make = Effect.gen(function* () {
       }
       const existing = view ? yield* taskOf(view) : null;
       enabledBefore ??= existing?.enabled;
+      const enabled =
+        existing && enabledBefore === input.enabled ? existing.enabled : input.enabled;
       const threadMode = Local.resolveThreadMode(input, existing);
       const keptThreadId =
         input.threadId ?? (input.unbindThread === true ? null : (existing?.threadId ?? null));
@@ -469,9 +471,9 @@ const make = Effect.gen(function* () {
       if (threadId !== null && threadId !== existing?.threadId) {
         yield* launch.requireDestinationThread(threadId, input.projectId, key);
       }
-      yield* refuseMode(input.enabled, threadId, input.runtimeMode);
+      yield* refuseMode(enabled, threadId, input.runtimeMode);
       if (!existing || !existing.enabled) {
-        yield* refusePast(input.enabled, schedule, existing?.id);
+        yield* refusePast(enabled, schedule, existing?.id);
       }
       const now = yield* nowIso;
       const gateScript = input.gateScript === undefined ? existing?.gateScript : input.gateScript;
@@ -517,8 +519,8 @@ const make = Effect.gen(function* () {
         (answer._tag === "Unknown" && !answer.unreachable);
       if (conflicted) continue;
       yield* accept(answer, key);
-      if (view && view.enabled !== input.enabled && enabledBefore !== input.enabled) {
-        yield* setTimer(link, idOf(view), input.enabled);
+      if (view && view.enabled !== enabled) {
+        yield* setTimer(link, idOf(view), enabled);
       }
       return { task: yield* saved(link, view ? view.identity!.id : key) };
     }
@@ -601,9 +603,19 @@ const make = Effect.gen(function* () {
     const summaries = yield* ask(link, (wire) => wire.list());
     for (const summary of summaries) {
       if (summary.threadId !== threadId) continue;
-      // The list can be behind a task that was rebound since.
-      const view = yield* read(link, summary.identity!.id);
-      if (view?.definition?.threadId === threadId) yield* remove(link, idOf(view));
+      // The list can be behind a task that was rebound since, and so can the read.
+      for (let attempt = 1; ; attempt++) {
+        const view = yield* read(link, summary.identity!.id);
+        if (view?.definition?.threadId !== threadId) break;
+        const bytes = yield* freshCommand(
+          anyPack(RemoveTaskSchema, create(RemoveTaskSchema, { taskId: view.identity!.id })),
+          view.revision,
+        );
+        const answer = yield* decide(link, bytes);
+        if (answer._tag === "Refused" && answer.reason === "CONFLICT" && attempt < 3) continue;
+        yield* accept(answer, idOf(view), "TASK_REMOVED", "TASK_NOT_FOUND");
+        break;
+      }
     }
     yield* local.deleteForThread(threadId);
   });

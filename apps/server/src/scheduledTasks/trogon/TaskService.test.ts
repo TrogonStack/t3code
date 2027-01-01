@@ -16,6 +16,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import { DecideRequestSchema } from "../../_generated/proto/trogonai/decider/v1/decide_request_pb.ts";
+import { TaskSummarySchema } from "../../_generated/proto/trogonai/t3code/tasks/queries/v1alpha1/task_summary_pb.ts";
 import {
   TaskViewSchema,
   type TaskView,
@@ -289,6 +290,80 @@ it.effect("removes a one-time task only when its run used the time it is still s
       const used = oneTimeTask(NOW);
       yield* runByHand(used, "completes", NOW + 10_000);
       expect(used.state.removed).toBe(true);
+    }),
+  ),
+);
+
+/** Lets another writer change the task just before the first write to it arrives. */
+const racing = (task: ReturnType<typeof oneTimeTask>, write: (view: TaskView) => void) => {
+  let raced = false;
+  const wire: TaskWire = {
+    ...task.wire,
+    list: async () => [
+      create(TaskSummarySchema, { identity: task.state.view.identity!, threadId: "thread:old" }),
+    ],
+    decide: async (bytes) => {
+      if (!raced) {
+        raced = true;
+        write(task.state.view);
+        task.state.view.revision += 1n;
+      }
+      const { expectedRevision } = fromBinary(DecideRequestSchema, bytes);
+      // Zero means the command did not name a revision.
+      return expectedRevision && expectedRevision !== task.state.view.revision
+        ? { _tag: "Refused", reason: "CONFLICT" }
+        : task.wire.decide(bytes);
+    },
+  };
+  return makeTaskServiceLayer().pipe(Layer.provide(standIn(wire)));
+};
+
+const connected = Effect.gen(function* () {
+  const tasks = yield* ScheduledTaskService.ScheduledTaskService;
+  yield* tasks.subscribeClock().pipe(
+    Stream.filter((status) => status.kind === "trogon" && status.connection === "connected"),
+    Stream.runHead,
+  );
+  return tasks;
+});
+
+it.effect("keeps what another writer changed while a thread was deleted or a task saved", () =>
+  atNow(
+    Effect.gen(function* () {
+      const rebound = oneTimeTask(NOW + 60_000);
+      rebound.state.view.definition!.threadId = "thread:old";
+      yield* Effect.gen(function* () {
+        const tasks = yield* connected;
+        yield* tasks.deleteForThread(ThreadId.make("thread:old"));
+      }).pipe(
+        Effect.provide(
+          racing(rebound, (view) => {
+            view.definition!.threadId = "thread:new";
+          }),
+        ),
+      );
+      expect(rebound.state.removed).toBe(false);
+
+      // Its time has passed, so enabling it again would be refused.
+      const paused = oneTimeTask(NOW - 60_000);
+      yield* Effect.gen(function* () {
+        const tasks = yield* connected;
+        const { task } = yield* tasks.upsert({
+          ...input,
+          id: paused.id,
+          schedule: {
+            type: "once",
+            runAt: DateTime.formatIso(DateTime.makeUnsafe(NOW - 60_000)),
+          },
+        });
+        expect(task.enabled).toBe(false);
+      }).pipe(
+        Effect.provide(
+          racing(paused, (view) => {
+            view.enabled = false;
+          }),
+        ),
+      );
     }),
   ),
 );
