@@ -14,6 +14,7 @@ import {
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadReference,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -72,6 +73,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import type * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import {
   OrchestratorDispatchError,
   OrchestratorThreadMovedError,
@@ -256,7 +258,7 @@ const encodeMissingFieldsJson = Schema.encodeSync(MissingFieldsJson);
  * Clients that predate thread modes send none, and may send a thread loaded before the first run
  * bound one. An edit keeps the stored mode; binding a thread to a new-thread task continues it.
  */
-function resolveThreadMode(
+export function resolveThreadMode(
   input: Pick<ScheduledTaskUpsertInput, "threadId" | "threadMode">,
   existing: Pick<ScheduledTask, "threadId" | "threadMode"> | null,
 ): ScheduledTaskThreadMode {
@@ -371,6 +373,114 @@ export class ScheduledTaskService extends Context.Service<
   }
 >()("t3/scheduledTasks/ScheduledTaskService") {}
 
+export const isUnsentCancelledRetry = (candidate: OrchestrationV2Run) =>
+  candidate.status === "cancelled" &&
+  candidate.startedAt === null &&
+  (candidate.usageLimitContinuationOfRunId !== undefined ||
+    candidate.manualContinuationOfRunId !== undefined);
+export const followContinuation = (
+  start: OrchestrationV2Run,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+) => {
+  const ordered = runs.toSorted((left, right) => left.ordinal - right.ordinal);
+  let active = start;
+  for (const seen = new Set<RunId>([start.id]); ;) {
+    const next = ordered.find(
+      (candidate) =>
+        !seen.has(candidate.id) &&
+        !isUnsentCancelledRetry(candidate) &&
+        (candidate.restartContinuationOfRunId === active.id ||
+          candidate.usageLimitContinuationOfRunId === active.id ||
+          (active.status === "failed" && candidate.manualContinuationOfRunId === active.id)),
+    );
+    if (next === undefined) return active;
+    seen.add(next.id);
+    active = next;
+  }
+};
+
+type ThreadScope = { readonly projectId: ProjectId; readonly threadId: ThreadId };
+type RunReadError =
+  | ThreadManagementService.ThreadManagementError
+  | Orchestrator.OrchestratorV2Error;
+
+/** Steps of a timed run that another owner of timed tasks shares. */
+export class ScheduledTaskLaunch extends Context.Service<
+  ScheduledTaskLaunch,
+  {
+    readonly resolveWorkspaceStrategy: (
+      projectId: ProjectId,
+      strategy: ScheduledTask["workspaceStrategy"],
+    ) => Effect.Effect<ScheduledTask["workspaceStrategy"]>;
+    readonly requireDestinationThread: (
+      threadId: ThreadId,
+      projectId: ProjectId,
+      taskId: ScheduledTaskId,
+    ) => Effect.Effect<void, ScheduledTaskError>;
+    /** "passed", "skipped", or why the script could not finish. */
+    readonly checkGate: (task: ScheduledTask, script: string) => Effect.Effect<string>;
+    readonly unfinishedOccurrence: (
+      taskId: ScheduledTaskId,
+      threadId: ThreadId,
+      freshSession: boolean,
+      legacyId?: ScheduledTaskId,
+    ) => Effect.Effect<
+      | { readonly state: "held" | "awaiting" }
+      | {
+          readonly state: "queued";
+          readonly runId: RunId;
+          readonly message: Parameters<typeof isSlashCommand>[0];
+        }
+      | null,
+      ScheduledTaskError
+    >;
+    readonly dispatchPrompt: (
+      task: ScheduledTask,
+      commandId: CommandId,
+      messageId: MessageId,
+      prompt: string,
+      bind: (threadId: ThreadId) => Effect.Effect<void, ScheduledTaskError>,
+    ) => Effect.Effect<
+      Exit.Exit<{ readonly threadId: ThreadId; readonly queued: boolean }, unknown>
+    >;
+    readonly dispatchErrorMessage: (cause: Cause.Cause<unknown>) => string;
+    readonly readRunIdOf: (
+      thread: ThreadScope,
+      messageId: MessageId,
+    ) => Effect.Effect<RunId | null | undefined, RunReadError>;
+    readonly readRunsFrom: (
+      thread: ThreadScope,
+      startRunId: RunId,
+    ) => Effect.Effect<ReadonlyArray<OrchestrationV2Run>, RunReadError>;
+    readonly messageMovedToNewRun: (
+      threadId: ThreadId,
+      afterSequence: number,
+      messageId: MessageId,
+      messageRunId: RunId,
+    ) => Effect.Effect<null, RunReadError>;
+    readonly awaitMessageRun: (input: {
+      readonly thread: ThreadScope;
+      readonly runId: RunId;
+      readonly queued: boolean;
+      readonly movedToNewRun: Effect.Effect<null, RunReadError>;
+    }) => Effect.Effect<OrchestrationV2Run | null, RunReadError>;
+    readonly steerDelivery: (input: {
+      readonly thread: ThreadScope;
+      readonly messageId: MessageId;
+      readonly baseRun: OrchestrationV2Run;
+      readonly messageRunId: RunId;
+      readonly runIds: ReadonlyArray<RunId>;
+      readonly movedToNewRun: Effect.Effect<null, RunReadError>;
+    }) => Effect.Effect<"read" | "unread" | "moved", RunReadError>;
+    readonly awaitUsageLimitResume: (input: {
+      readonly thread: ThreadScope;
+      readonly messageRunId: RunId;
+      readonly run: OrchestrationV2Run;
+      readonly turnItems: OrchestrationV2ThreadProjection["turnItems"];
+    }) => Effect.Effect<"continue" | "finished" | "ended", RunReadError>;
+  }
+>()("t3/scheduledTasks/ScheduledTaskService/ScheduledTaskLaunch") {}
+
 function taskError(message: string, input?: { taskId?: ScheduledTaskId; cause?: unknown }) {
   return new ScheduledTaskError({
     message,
@@ -387,9 +497,9 @@ const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
 const PREPARATION_RETRY_MIN_MS = 60 * 1_000;
 const PREPARATION_RETRY_MAX_MS = 60 * 60 * 1_000;
 const PREPARATION_RETRY_WINDOW_MS = RUN_OUTCOME_WAIT_MS;
-const HELD_OCCURRENCE_ERROR =
+export const HELD_OCCURRENCE_ERROR =
   "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
-const UNSUCCESSFUL_RUN_ERRORS = {
+export const UNSUCCESSFUL_RUN_ERRORS = {
   failed: "The run failed.",
   interrupted: "The run was stopped.",
   cancelled: "The run was cancelled.",
@@ -417,7 +527,7 @@ function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
 }
 
 /** A thread that moved to another environment refuses every later run here too. */
-function threadMovedAway(cause: Cause.Cause<unknown>): boolean {
+export function threadMovedAway(cause: Cause.Cause<unknown>): boolean {
   const failure = Cause.squash(cause);
   return isOrchestratorThreadMovedError(failure) && failure.state === "departed";
 }
@@ -529,8 +639,7 @@ export const listDueTasks = Effect.fn("ScheduledTaskService.listDueTasks")(funct
 
 export const layerLocalClock = TaskClock.layerLocal(listDueTasks);
 
-export const layer = Layer.effect(
-  ScheduledTaskService,
+export const layer = Layer.effectContext(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const random = yield* SecureRandom.SecureRandom;
@@ -1160,6 +1269,8 @@ export const layer = Layer.effect(
       taskId: ScheduledTaskId,
       threadId: ThreadId,
       freshSession: boolean,
+      /** An older id of the same task, which messages queued under it still name. */
+      legacyId?: ScheduledTaskId,
     ) {
       const { runs: queuedRuns, providerThreads } = freshSession
         ? yield* threadManagement.getThreadRecords(threadId, ["runs", "providerThreads"], {
@@ -1199,7 +1310,11 @@ export const layer = Layer.effect(
       });
       const taskMessages = new Map(
         messages
-          .filter((message) => message.scheduledTaskId === taskId)
+          .filter(
+            (message) =>
+              message.scheduledTaskId !== undefined &&
+              (message.scheduledTaskId === taskId || message.scheduledTaskId === legacyId),
+          )
           .map((message) => [message.id, message] as const),
       );
       const occurrences = queued
@@ -1235,6 +1350,193 @@ export const layer = Layer.effect(
       ),
     );
 
+    const readRunIdOf = (thread: ThreadScope, messageId: MessageId) =>
+      threadManagement
+        .getProjectThreadRecords(thread, ["messages"], { messageIds: [messageId] })
+        .pipe(
+          Effect.map(({ messages }) => messages.find((message) => message.id === messageId)?.runId),
+        );
+
+    const readRunsFrom = (thread: ThreadScope, startRunId: RunId) =>
+      threadManagement
+        .getProjectThreadRecords(thread, ["runs"], { latestRunLimit: 25 })
+        .pipe(
+          Effect.flatMap(({ runs: recent }) =>
+            recent.some((candidate) => candidate.id === startRunId)
+              ? Effect.succeed(recent)
+              : threadManagement
+                  .getProjectThreadRecords(thread, ["runs"])
+                  .pipe(Effect.map(({ runs }) => runs)),
+          ),
+        );
+
+    // A declined steer, or one the turn ended without reading, requeues the message as its
+    // own run; Send now moves it into the running turn.
+    const messageMovedToNewRun = (
+      threadId: ThreadId,
+      afterSequence: number,
+      messageId: MessageId,
+      messageRunId: RunId,
+    ) =>
+      Stream.merge(
+        threadManagement.streamStoredEventsFrom({
+          threadId,
+          afterSequence,
+          eventType: "run.created",
+        }),
+        threadManagement.streamStoredEventsFrom({
+          threadId,
+          afterSequence,
+          eventType: "run.updated",
+        }),
+      ).pipe(
+        Stream.filter(
+          ({ event }) =>
+            (event.type === "run.created" || event.type === "run.updated") &&
+            event.payload.userMessageId === messageId &&
+            event.payload.id !== messageRunId,
+        ),
+        Stream.runHead,
+        Effect.as(null),
+      );
+
+    /** The run once it settles or, when queued, starts. Null if the message moved first. */
+    const awaitMessageRun = <E>(input: {
+      readonly thread: ThreadScope;
+      readonly runId: RunId;
+      readonly queued: boolean;
+      readonly movedToNewRun: Effect.Effect<null, E>;
+    }) =>
+      Effect.raceFirst(
+        threadManagement
+          .waitForThread({
+            ...input.thread,
+            runId: input.runId,
+            timeoutMs: RUN_OUTCOME_WAIT_MS,
+            untilStarted: input.queued,
+          })
+          .pipe(Effect.map(({ run }) => run)),
+        input.movedToNewRun,
+      );
+
+    // A message steered into another run's turn is settled only once its delivery is. A
+    // late fallback moves it to its own run, which the caller then follows.
+    const steerDelivery = Effect.fnUntraced(function* <E>(input: {
+      readonly thread: ThreadScope;
+      readonly messageId: MessageId;
+      readonly baseRun: OrchestrationV2Run;
+      readonly messageRunId: RunId;
+      readonly runIds: ReadonlyArray<RunId>;
+      readonly movedToNewRun: Effect.Effect<null, E>;
+    }) {
+      const { thread, messageId, messageRunId, movedToNewRun } = input;
+      const { threadId } = thread;
+      if (input.baseRun.userMessageId === messageId) return "read" as const;
+      yield* threadManagement.awaitActiveSteerDelivery(threadId, {
+        messageId,
+        runId: messageRunId,
+      });
+      const beforeRead = yield* threadManagement.getThreadEventSequence(threadId);
+      // The steer's item stays on the run it was sent to, even after a continuation runs.
+      const { turnItems: unread } = yield* threadManagement.getProjectThreadRecords(
+        thread,
+        ["turnItems"],
+        {
+          turnItemRunIds: [...new Set(input.runIds)],
+          turnItemTypes: ["user_message"],
+          turnItemStatuses: ["pending"],
+        },
+      );
+      // Checked after the read: a requeue that lands during it has already moved the message.
+      if ((yield* readRunIdOf(thread, messageId)) !== messageRunId) return "moved" as const;
+      if (!unread.some((item) => item.type === "user_message" && item.messageId === messageId)) {
+        return "read" as const;
+      }
+      const unreadSettled = threadManagement
+        .streamStoredEventsFrom({
+          threadId,
+          afterSequence: beforeRead,
+          eventType: "turn-item.updated",
+        })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "turn-item.updated" &&
+              event.payload.type === "user_message" &&
+              event.payload.messageId === messageId &&
+              event.payload.status !== "pending",
+          ),
+          Stream.runHead,
+          Effect.as(null),
+        );
+      // The delivery and checkpoint have settled. Allow the terminal reaction to commit
+      // a follow-up without watching an orphaned pending item forever.
+      const settled = yield* Effect.raceFirst(movedToNewRun, unreadSettled).pipe(
+        Effect.timeoutOption("30 seconds"),
+      );
+      return Option.isSome(settled) || (yield* readRunIdOf(thread, messageId)) !== messageRunId
+        ? ("moved" as const)
+        : ("unread" as const);
+    });
+
+    // Usage-limit recovery continues the thread in a new run; keep following until it settles.
+    // "continue": read the thread again. "finished": it was taken up by hand. "ended": no resume.
+    const awaitUsageLimitResume = Effect.fnUntraced(function* (input: {
+      readonly thread: ThreadScope;
+      readonly messageRunId: RunId;
+      readonly run: OrchestrationV2Run;
+      readonly turnItems: OrchestrationV2ThreadProjection["turnItems"];
+    }) {
+      const { thread, messageRunId, run, turnItems } = input;
+      const { threadId } = thread;
+      const waitFromSequence = yield* threadManagement.getThreadEventSequence(threadId);
+      const latestShell = yield* threadManagement.getThreadShell(threadId);
+      if (latestShell === null || latestShell.deletedAt !== null) return "finished" as const;
+      const afterRuns = yield* readRunsFrom(thread, messageRunId);
+      const mergedRuns = afterRuns.some((c) => c.id === run.id) ? afterRuns : [...afterRuns, run];
+      if (followContinuation(run, mergedRuns).id !== run.id) return "continue" as const;
+      if (latestExecutedRun(mergedRuns)?.id !== run.id) return "finished" as const;
+      const chain = usageLimitContinuationChain(run, mergedRuns);
+      const chainItems =
+        chain.length <= 1
+          ? turnItems
+          : (yield* threadManagement.getProjectThreadRecords(thread, ["turnItems"], {
+              turnItemRunIds: chain.map((c) => c.id),
+              turnItemTypes: ["error"],
+              turnItemStatuses: ["failed"],
+            })).turnItems;
+      const resetAt = usageLimitRecoveryResetAt(run, chain, chainItems);
+      const armed =
+        latestShell.limitRecovery?.runId === run.id &&
+        latestShell.limitRecovery.autoResume === true;
+      const graceAnchorMs =
+        resetAt !== null
+          ? Date.parse(resetAt)
+          : DateTime.toEpochMillis(run.completedAt ?? run.requestedAt);
+      const remainingGraceMs =
+        graceAnchorMs + MAX_OVERDUE_ARM_MS - (yield* Clock.currentTimeMillis);
+      if (armed || remainingGraceMs >= 0) {
+        yield* threadManagement
+          .streamStoredEventsFrom({ threadId, afterSequence: waitFromSequence })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "thread.deleted" ||
+                (event.type === "run.created" && event.payload.id !== run.id) ||
+                (event.type === "run.updated" &&
+                  event.payload.id !== run.id &&
+                  event.payload.status !== "queued"),
+            ),
+            Stream.runHead,
+            Effect.timeoutOption(
+              armed ? RUN_OUTCOME_WAIT_MS : Math.min(RUN_OUTCOME_WAIT_MS, remainingGraceMs + 1),
+            ),
+          );
+        return "continue" as const;
+      }
+      return "ended" as const;
+    });
+
     // A dispatch is recorded once accepted; the turn can still fail, so follow it (from the
     // pending_outcome columns again after a restart). A one-time task whose turn completed at
     // or after its runAt is spent, so it is removed; its thread stays. A paused task always
@@ -1255,11 +1557,7 @@ export const layer = Layer.effect(
       const shell = yield* threadManagement.getThreadShell(threadId);
       if (shell === null) return yield* finished;
       const thread = { projectId: shell.projectId, threadId };
-      const readMessageRunId = threadManagement
-        .getProjectThreadRecords(thread, ["messages"], { messageIds: [messageId] })
-        .pipe(
-          Effect.map(({ messages }) => messages.find((message) => message.id === messageId)?.runId),
-        );
+      const readMessageRunId = readRunIdOf(thread, messageId);
       const clearHeldWarning = (fromContinuation = false) =>
         sql`
           UPDATE scheduled_tasks
@@ -1270,43 +1568,6 @@ export const layer = Layer.effect(
             ${fromContinuation ? sql`` : sql`AND last_run_error = ${HELD_OCCURRENCE_ERROR}`}
           RETURNING task_id
         `.pipe(Effect.map((rows) => rows.length > 0));
-      const readRunsFrom = (startRunId: RunId) =>
-        threadManagement
-          .getProjectThreadRecords(thread, ["runs"], { latestRunLimit: 25 })
-          .pipe(
-            Effect.flatMap(({ runs: recent }) =>
-              recent.some((candidate) => candidate.id === startRunId)
-                ? Effect.succeed(recent)
-                : threadManagement
-                    .getProjectThreadRecords(thread, ["runs"])
-                    .pipe(Effect.map(({ runs }) => runs)),
-            ),
-          );
-      const isUnsentCancelledRetry = (candidate: OrchestrationV2Run) =>
-        candidate.status === "cancelled" &&
-        candidate.startedAt === null &&
-        (candidate.usageLimitContinuationOfRunId !== undefined ||
-          candidate.manualContinuationOfRunId !== undefined);
-      const followContinuation = (
-        start: OrchestrationV2Run,
-        runs: ReadonlyArray<OrchestrationV2Run>,
-      ) => {
-        const ordered = runs.toSorted((left, right) => left.ordinal - right.ordinal);
-        let active = start;
-        for (const seen = new Set<RunId>([start.id]); ;) {
-          const next = ordered.find(
-            (candidate) =>
-              !seen.has(candidate.id) &&
-              !isUnsentCancelledRetry(candidate) &&
-              (candidate.restartContinuationOfRunId === active.id ||
-                candidate.usageLimitContinuationOfRunId === active.id ||
-                (active.status === "failed" && candidate.manualContinuationOfRunId === active.id)),
-          );
-          if (next === undefined) return active;
-          seen.add(next.id);
-          active = next;
-        }
-      };
       // The task reads as queued while its message waits in a queued run, whichever run that is.
       const markQueued = (queued: boolean) =>
         sql`
@@ -1331,34 +1592,17 @@ export const layer = Layer.effect(
           if (yield* markQueued(false)) yield* notifyChanged;
           return yield* finished;
         }
-        const runs = yield* readRunsFrom(messageRunId);
+        const runs = yield* readRunsFrom(thread, messageRunId);
         const baseRun = runs.find((candidate) => candidate.id === messageRunId);
         if (baseRun === undefined) return yield* finished;
         const current = followContinuation(baseRun, runs);
         const runId = current.id;
         const isContinuation = runId !== messageRunId;
-        // A declined steer, or one the turn ended without reading, requeues the message as its
-        // own run; Send now moves it into the running turn.
-        const movedToNewRun = Stream.merge(
-          threadManagement.streamStoredEventsFrom({
-            threadId,
-            afterSequence,
-            eventType: "run.created",
-          }),
-          threadManagement.streamStoredEventsFrom({
-            threadId,
-            afterSequence,
-            eventType: "run.updated",
-          }),
-        ).pipe(
-          Stream.filter(
-            ({ event }) =>
-              (event.type === "run.created" || event.type === "run.updated") &&
-              event.payload.userMessageId === messageId &&
-              event.payload.id !== messageRunId,
-          ),
-          Stream.runHead,
-          Effect.as(null),
+        const movedToNewRun = messageMovedToNewRun(
+          threadId,
+          afterSequence,
+          messageId,
+          messageRunId,
         );
         const queued = current.status === "queued";
         // A run that already ended is recorded below in one write, so it never reads as
@@ -1381,70 +1625,22 @@ export const layer = Layer.effect(
           if ((!queued && (yield* clearHeldWarning(isContinuation))) || changed)
             yield* notifyChanged;
         }
-        const run = yield* Effect.raceFirst(
-          threadManagement
-            .waitForThread({
-              ...thread,
-              runId,
-              timeoutMs: RUN_OUTCOME_WAIT_MS,
-              untilStarted: queued,
-            })
-            .pipe(Effect.map(({ run }) => run)),
-          movedToNewRun,
-        );
+        const run = yield* awaitMessageRun({ thread, runId, queued, movedToNewRun });
         if (run === null || queued || !ThreadManagementService.isTerminalRunStatus(run.status)) {
           continue;
         }
         if ((yield* readMessageRunId) !== messageRunId) continue;
         if (run.id !== messageRunId && isUnsentCancelledRetry(run)) continue;
-        // A message steered into another run's turn is settled only once its delivery is. A
-        // late fallback moves it to its own run, which this watch then follows.
-        let undelivered = false;
-        if (baseRun.userMessageId !== messageId) {
-          yield* threadManagement.awaitActiveSteerDelivery(threadId, {
-            messageId,
-            runId: messageRunId,
-          });
-          const beforeRead = yield* threadManagement.getThreadEventSequence(threadId);
-          // The steer's item stays on the run it was sent to, even after a continuation runs.
-          const { turnItems: unread } = yield* threadManagement.getProjectThreadRecords(
-            thread,
-            ["turnItems"],
-            {
-              turnItemRunIds: [...new Set([messageRunId, runId, run.id])],
-              turnItemTypes: ["user_message"],
-              turnItemStatuses: ["pending"],
-            },
-          );
-          // Checked after the read: a requeue that lands during it has already moved the message.
-          if ((yield* readMessageRunId) !== messageRunId) continue;
-          if (unread.some((item) => item.type === "user_message" && item.messageId === messageId)) {
-            const unreadSettled = threadManagement
-              .streamStoredEventsFrom({
-                threadId,
-                afterSequence: beforeRead,
-                eventType: "turn-item.updated",
-              })
-              .pipe(
-                Stream.filter(
-                  ({ event }) =>
-                    event.type === "turn-item.updated" &&
-                    event.payload.type === "user_message" &&
-                    event.payload.messageId === messageId &&
-                    event.payload.status !== "pending",
-                ),
-                Stream.runHead,
-                Effect.as(null),
-              );
-            // The delivery and checkpoint have settled. Allow the terminal reaction to commit
-            // a follow-up without watching an orphaned pending item forever.
-            const settled = yield* Effect.raceFirst(movedToNewRun, unreadSettled).pipe(
-              Effect.timeoutOption("30 seconds"),
-            );
-            if (Option.isSome(settled) || (yield* readMessageRunId) !== messageRunId) continue;
-            undelivered = true;
-          }
-        }
+        const delivery = yield* steerDelivery({
+          thread,
+          messageId,
+          baseRun,
+          messageRunId,
+          runIds: [messageRunId, runId, run.id],
+          movedToNewRun,
+        });
+        if (delivery === "moved") continue;
+        const undelivered = delivery === "unread";
         if (run.status === "completed" && !undelivered) {
           const cleared = yield* clearHeldWarning(isContinuation || run.id !== messageRunId);
           const unqueued = yield* markQueued(false);
@@ -1513,55 +1709,10 @@ export const layer = Layer.effect(
           RETURNING ${awaitsPreparationRetry} AS retrying
         `;
         if (updated.length > 0 || (yield* markQueued(false))) yield* notifyChanged;
-        // Usage-limit recovery continues the thread in a new run; keep following until it settles.
         if (run.status === "failed" && !undelivered && failure?.class === "usage_limit") {
-          const waitFromSequence = yield* threadManagement.getThreadEventSequence(threadId);
-          const latestShell = yield* threadManagement.getThreadShell(threadId);
-          if (latestShell === null || latestShell.deletedAt !== null) return yield* finished;
-          const afterRuns = yield* readRunsFrom(messageRunId);
-          const mergedRuns = afterRuns.some((c) => c.id === run.id)
-            ? afterRuns
-            : [...afterRuns, run];
-          if (followContinuation(run, mergedRuns).id !== run.id) continue;
-          if (latestExecutedRun(mergedRuns)?.id !== run.id) return yield* finished;
-          const chain = usageLimitContinuationChain(run, mergedRuns);
-          const chainItems =
-            chain.length <= 1
-              ? turnItems
-              : (yield* threadManagement.getProjectThreadRecords(thread, ["turnItems"], {
-                  turnItemRunIds: chain.map((c) => c.id),
-                  turnItemTypes: ["error"],
-                  turnItemStatuses: ["failed"],
-                })).turnItems;
-          const resetAt = usageLimitRecoveryResetAt(run, chain, chainItems);
-          const armed =
-            latestShell.limitRecovery?.runId === run.id &&
-            latestShell.limitRecovery.autoResume === true;
-          const graceAnchorMs =
-            resetAt !== null
-              ? Date.parse(resetAt)
-              : DateTime.toEpochMillis(run.completedAt ?? run.requestedAt);
-          const remainingGraceMs =
-            graceAnchorMs + MAX_OVERDUE_ARM_MS - (yield* Clock.currentTimeMillis);
-          if (armed || remainingGraceMs >= 0) {
-            yield* threadManagement
-              .streamStoredEventsFrom({ threadId, afterSequence: waitFromSequence })
-              .pipe(
-                Stream.filter(
-                  ({ event }) =>
-                    event.type === "thread.deleted" ||
-                    (event.type === "run.created" && event.payload.id !== run.id) ||
-                    (event.type === "run.updated" &&
-                      event.payload.id !== run.id &&
-                      event.payload.status !== "queued"),
-                ),
-                Stream.runHead,
-                Effect.timeoutOption(
-                  armed ? RUN_OUTCOME_WAIT_MS : Math.min(RUN_OUTCOME_WAIT_MS, remainingGraceMs + 1),
-                ),
-              );
-            continue;
-          }
+          const resume = yield* awaitUsageLimitResume({ thread, messageRunId, run, turnItems });
+          if (resume === "continue") continue;
+          if (resume === "finished") return yield* finished;
         }
         // The scheduler or the thread's Retry prepares this run again; follow it from there.
         // A later run means the thread was taken up by hand, which ends the retry.
@@ -1659,6 +1810,98 @@ export const layer = Layer.effect(
       if (Result.isFailure(result)) return `Gate script could not run: ${result.failure.message}`;
       if (result.success.timedOut) return `Gate script timed out after ${GATE_TIMEOUT}.`;
       return result.success.code === 0 ? "passed" : "skipped";
+    });
+
+    const dispatchPrompt = Effect.fnUntraced(function* (
+      active: ScheduledTask,
+      commandId: CommandId,
+      messageId: MessageId,
+      prompt: string,
+      bind: (threadId: ThreadId) => Effect.Effect<void, ScheduledTaskError>,
+    ) {
+      const threadMode = scheduledTaskThreadMode(active);
+      const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
+      // The orchestrator queues a steer-or-start prompt that would not join the running turn as is.
+      const boundMode = scheduledTaskEffectiveSendMode(active);
+
+      // A bound thread can move to another project (No project to a project) while
+      // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
+      const sendBound = (
+        threadId: ThreadId,
+        projectId: ProjectId,
+        retries: number,
+      ): ReturnType<typeof threadManagement.sendToThread> =>
+        threadManagement
+          .sendToThread({
+            projectId,
+            commandId,
+            threadId,
+            messageId,
+            scheduledTaskId: active.id,
+            text: prompt,
+            attachments: [],
+            mode: boundMode,
+            ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+            createdBy: active.createdBy,
+            creationSource: active.creationSource,
+          })
+          .pipe(
+            Effect.catchTags({
+              ThreadManagementThreadNotFoundError: (error) =>
+                retries === 0
+                  ? Effect.fail(error)
+                  : threadManagement.getThreadShell(threadId).pipe(
+                      Effect.orElseSucceed(() => null),
+                      Effect.flatMap((shell) =>
+                        shell === null || shell.projectId === projectId
+                          ? Effect.fail(error)
+                          : sendBound(threadId, shell.projectId, retries - 1),
+                      ),
+                    ),
+            }),
+          );
+
+      // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+      return yield* boundThreadId === null
+        ? Effect.exit(
+            resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+              Effect.flatMap((workspaceStrategy) =>
+                threadLaunch.launch({
+                  commandId,
+                  projectId: active.projectId,
+                  title: active.title,
+                  titleRenamed: true,
+                  modelSelection: active.modelSelection,
+                  runtimeMode: active.runtimeMode,
+                  interactionMode: active.interactionMode,
+                  workspaceStrategy,
+                  initialMessage: {
+                    messageId,
+                    scheduledTaskId: active.id,
+                    text: prompt,
+                    attachments: [],
+                  },
+                  createdBy: active.createdBy,
+                  creationSource: active.creationSource,
+                }),
+              ),
+              Effect.map((launched) => launched.threadId),
+              Effect.tap((threadId) =>
+                threadMode === "new_thread" ? Effect.void : bind(threadId),
+              ),
+              Effect.map((threadId) => ({ threadId, queued: false })),
+            ),
+          )
+        : Effect.exit(
+            // The stored selection only seeds fresh threads. A bound run
+            // follows the thread's current provider, so it passes none.
+            sendBound(boundThreadId, active.projectId, 2).pipe(
+              Effect.map((sent) => ({
+                threadId: boundThreadId,
+                queued: sent.delivery === "queued",
+              })),
+            ),
+          );
     });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
@@ -1955,88 +2198,9 @@ export const layer = Layer.effect(
         const threadMode = scheduledTaskThreadMode(active);
 
         const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
-        // The orchestrator queues a steer-or-start prompt that would not join the running turn as is.
-        const boundMode = scheduledTaskEffectiveSendMode(active);
-
-        // A bound thread can move to another project (No project to a project) while
-        // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
-        const sendBound = (
-          threadId: ThreadId,
-          projectId: ProjectId,
-          retries: number,
-        ): ReturnType<typeof threadManagement.sendToThread> =>
-          threadManagement
-            .sendToThread({
-              projectId,
-              commandId,
-              threadId,
-              messageId,
-              scheduledTaskId: active.id,
-              text: prompt,
-              attachments: [],
-              mode: boundMode,
-              ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
-              createdBy: active.createdBy,
-              creationSource: active.creationSource,
-            })
-            .pipe(
-              Effect.catchTags({
-                ThreadManagementThreadNotFoundError: (error) =>
-                  retries === 0
-                    ? Effect.fail(error)
-                    : threadManagement.getThreadShell(threadId).pipe(
-                        Effect.orElseSucceed(() => null),
-                        Effect.flatMap((shell) =>
-                          shell === null || shell.projectId === projectId
-                            ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
-                        ),
-                      ),
-              }),
-            );
-
-        // Capture defects and interrupts too so dispatch failures still reach markCompleted.
-        const dispatch =
-          boundThreadId === null
-            ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
-                      },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
-                  ),
-                  Effect.map((launched) => launched.threadId),
-                  Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
-                  ),
-                  Effect.map((threadId) => ({ threadId, queued: false })),
-                ),
-              )
-            : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(boundThreadId, active.projectId, 2).pipe(
-                  Effect.map((sent) => ({
-                    threadId: boundThreadId,
-                    queued: sent.delivery === "queued",
-                  })),
-                ),
-              );
+        const dispatch = yield* dispatchPrompt(active, commandId, messageId, prompt, (threadId) =>
+          bindThread(active, threadId),
+        );
 
         // A lost reply can hide a committed command. Check on the writer so a reader
         // failure cannot strand an immediate delivery's replay key without a retry window.
@@ -3750,7 +3914,7 @@ export const layer = Layer.effect(
     });
     yield* scheduler.register("webhook-coalescing", dispatchPending());
 
-    return ScheduledTaskService.of({
+    const service = ScheduledTaskService.of({
       list,
       find: findTask,
       findSettled,
@@ -3767,5 +3931,26 @@ export const layer = Layer.effect(
       getWebhookDelivery,
       triggerWebhook,
     });
+    return Context.make(ScheduledTaskService, service).pipe(
+      Context.add(ScheduledTaskLaunch, {
+        resolveWorkspaceStrategy,
+        requireDestinationThread,
+        checkGate,
+        unfinishedOccurrence: (taskId, threadId, freshSession, legacyId) =>
+          unfinishedOccurrence(taskId, threadId, freshSession, legacyId).pipe(
+            Effect.mapError((cause) =>
+              taskError("Could not check the thread's queue.", { taskId, cause }),
+            ),
+          ),
+        dispatchPrompt,
+        dispatchErrorMessage,
+        readRunIdOf,
+        readRunsFrom,
+        messageMovedToNewRun,
+        awaitMessageRun,
+        steerDelivery,
+        awaitUsageLimitResume,
+      }),
+    );
   }),
 );

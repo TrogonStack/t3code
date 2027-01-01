@@ -84,6 +84,7 @@ import {
   type ScheduledTaskUpsertInput,
   scheduledTaskEffectiveSendMode,
   scheduledTaskThreadMode,
+  isScheduledTaskNamed,
 } from "@t3tools/contracts/scheduledTask";
 import { SECRET_FILE_NOTE, SECRET_REQUEST_UNSAVED_NOTE } from "@t3tools/contracts/secretRequest";
 import {
@@ -3199,7 +3200,7 @@ const make = Effect.gen(function* () {
           failure("orchestration_error", `Could not load scheduled task: ${error.message}`),
         ),
       );
-    const task = tasks.find((candidate) => candidate.id === scheduledTaskId);
+    const task = tasks.find((candidate) => isScheduledTaskNamed(candidate, scheduledTaskId));
     if (task === undefined) {
       return yield* failure("task_not_found", `Scheduled task ${scheduledTaskId} was not found.`);
     }
@@ -3282,7 +3283,7 @@ const make = Effect.gen(function* () {
               failure("orchestration_error", `Could not load scheduled task: ${error.message}`),
             ),
           );
-        const replayed = tasks.find((candidate) => candidate.id === replayedId);
+        const replayed = tasks.find((candidate) => isScheduledTaskNamed(candidate, replayedId));
         if (replayed !== undefined) yield* requireScheduledTaskWithinLimits(replayed, limits);
       }
       const { task } = yield* scheduledTasks
@@ -3312,7 +3313,8 @@ const make = Effect.gen(function* () {
             .filter(
               (task) =>
                 (projectId === undefined || task.projectId === projectId) &&
-                (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
+                (input.scheduledTaskId === undefined ||
+                  isScheduledTaskNamed(task, input.scheduledTaskId)),
             )
             .map((task) => {
               const summary = scheduledTaskSummary(task, false);

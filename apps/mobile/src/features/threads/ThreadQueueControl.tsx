@@ -1,4 +1,5 @@
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
+import { isScheduledTaskNamed } from "@t3tools/contracts/scheduledTask";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -113,7 +114,8 @@ function QueuedRunSender(props: {
       ? {
           icon: "calendar.badge.clock" as const,
           label:
-            tasks.data?.tasks.find((task) => task.id === scheduledTaskId)?.title ?? gt`Automation`,
+            tasks.data?.tasks.find((task) => isScheduledTaskNamed(task, scheduledTaskId))?.title ??
+            gt`Automation`,
         }
       : attribution === "agent"
         ? {

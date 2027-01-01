@@ -1,4 +1,5 @@
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
+import { isScheduledTaskNamed } from "@t3tools/contracts/scheduledTask";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { useThreadSupportsCommandStop } from "./StopCommandButton";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
@@ -624,7 +625,7 @@ export function useScheduledTaskTitle(
   const tasksQuery = useEnvironmentQuery(
     scheduledTaskId ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
   );
-  return tasksQuery.data?.tasks.find((task) => task.id === scheduledTaskId)?.title;
+  return tasksQuery.data?.tasks.find((task) => isScheduledTaskNamed(task, scheduledTaskId))?.title;
 }
 
 export function FoldedMessageHeader(props: {

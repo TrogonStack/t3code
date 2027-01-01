@@ -35,18 +35,28 @@ class GenerationError extends Schema.TaggedError<GenerationError>()("GenerationE
   }
 }
 
-// The proto tree from TrogonStack/trogonai at e3a3474a102243cf506de83820a3bb7ec973b63e.
-const protoTree = "0b136f440dee5ea24cc9df0e08e756c641405013";
+// The proto tree from TrogonStack/trogonai at be7e8d943260db6aa6aa3c5d19c3cc67ad3a4490.
+const protoTree = "8d0981d975d08f52ab6cf75c8426f431704fda45";
 const schemas = [
   "google/rpc/status",
   "trogonai/decider/v1/decide_request",
   "trogonai/decider/v1/decide_response",
-  "trogonai/scheduler/schedules/v1/create_schedule",
-  "trogonai/scheduler/schedules/v1/pause_schedule",
-  "trogonai/scheduler/schedules/v1/resume_schedule",
   "trogonai/scheduler/schedules/v1/remove_schedule",
   "trogonai/scheduler/schedules/queries/v1/get_schedule_request",
   "trogonai/scheduler/schedules/queries/v1/get_schedule_response",
+  "trogonai/t3code/tasks/v1alpha1/create_task",
+  "trogonai/t3code/tasks/v1alpha1/update_task",
+  "trogonai/t3code/tasks/v1alpha1/enable_task",
+  "trogonai/t3code/tasks/v1alpha1/disable_task",
+  "trogonai/t3code/tasks/v1alpha1/remove_task",
+  "trogonai/t3code/tasks/v1alpha1/bind_task_thread",
+  "trogonai/t3code/tasks/v1alpha1/start_task_run",
+  "trogonai/t3code/tasks/v1alpha1/finish_task_run",
+  "trogonai/t3code/tasks/v1alpha1/skip_task_occurrence",
+  "trogonai/t3code/tasks/queries/v1alpha1/get_task_request",
+  "trogonai/t3code/tasks/queries/v1alpha1/get_task_response",
+  "trogonai/t3code/tasks/queries/v1alpha1/list_tasks_request",
+  "trogonai/t3code/tasks/queries/v1alpha1/list_tasks_response",
 ];
 
 const template = JSON.stringify({
@@ -56,11 +66,20 @@ const template = JSON.stringify({
       local: "node_modules/.bin/protoc-gen-es",
       out: ".",
       include_imports: true,
-      exclude_types: ["elixirpb"],
+      exclude_types: ["elixirpb", "buf.validate"],
       opt: ["target=ts", "import_extension=ts"],
     },
   ],
 });
+
+// protoc-gen-es writes enums, which `erasableSyntaxOnly` refuses.
+const withoutEnums = (source: string) =>
+  source.replace(/export enum (\w+) \{([^}]*)\}/g, (_, name: string, body: string) =>
+    [
+      `export const ${name} = {${body.replace(/ = /g, ": ")}} as const;`,
+      `export type ${name} = (typeof ${name})[keyof typeof ${name}];`,
+    ].join("\n"),
+  );
 
 export const generate = Effect.fn("generateProto")(function* (checkout: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -124,7 +143,9 @@ export const generate = Effect.fn("generateProto")(function* (checkout: string) 
     yield* fs.makeDirectory(path.dirname(dest), { recursive: true });
     yield* fs.writeFileString(
       dest,
-      source.replace(/^\/\/.*$|\/\*[\s\S]*?\*\//gm, "").replace(/\n\s*\n/g, "\n"),
+      withoutEnums(source)
+        .replace(/^\/\/.*$|\/\*[\s\S]*?\*\//gm, "")
+        .replace(/\n\s*\n/g, "\n"),
     );
   }
   yield* run("format", ["fmt", output], import.meta.dirname);

@@ -46,6 +46,7 @@ import {
   type ScheduledTask,
   type ScheduledTaskThreadMode,
   type ScheduledTaskUpsertInput,
+  isScheduledTaskNamed,
 } from "@t3tools/contracts/scheduledTask";
 import {
   resolveProjectProviderInstanceEnabled,
@@ -388,7 +389,10 @@ export function ScheduledTaskScreen() {
       </SettingsPage>
     );
   }
-  const task = taskId === null ? null : (data.tasks.find((entry) => entry.id === taskId) ?? null);
+  const task =
+    taskId === null
+      ? null
+      : (data.tasks.find((entry) => isScheduledTaskNamed(entry, taskId)) ?? null);
   if (taskId !== null && task === null) {
     return (
       <SettingsPage lazy>

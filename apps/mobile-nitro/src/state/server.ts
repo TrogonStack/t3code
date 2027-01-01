@@ -14,7 +14,10 @@ import {
   sessionGrantsScope,
 } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
-import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
+import {
+  isScheduledTaskNamed,
+  type ScheduledTaskListResult,
+} from "@t3tools/contracts/scheduledTask";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
@@ -120,7 +123,7 @@ export function useScheduledTaskTitle(
     (result) => {
       if (scheduledTaskId === undefined) return undefined;
       const title = AsyncResult.getOrElse(result, () => null)
-        ?.tasks.find((task) => task.id === scheduledTaskId)
+        ?.tasks.find((task) => isScheduledTaskNamed(task, scheduledTaskId))
         ?.title.trim();
       return title || undefined;
     },
