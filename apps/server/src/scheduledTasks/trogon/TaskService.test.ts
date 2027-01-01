@@ -21,6 +21,7 @@ import {
   TaskViewSchema,
   type TaskView,
 } from "../../_generated/proto/trogonai/t3code/tasks/queries/v1alpha1/task_view_pb.ts";
+import { EnableTaskSchema } from "../../_generated/proto/trogonai/t3code/tasks/v1alpha1/enable_task_pb.ts";
 import { FinishTaskRunSchema } from "../../_generated/proto/trogonai/t3code/tasks/v1alpha1/finish_task_run_pb.ts";
 import { RemoveTaskSchema } from "../../_generated/proto/trogonai/t3code/tasks/v1alpha1/remove_task_pb.ts";
 import { TaskRunSchema } from "../../_generated/proto/trogonai/t3code/tasks/v1alpha1/task_run_pb.ts";
@@ -139,6 +140,8 @@ function oneTimeTask(runAt: number) {
         if (finish.outcome === RunOutcome.FAILED) Deferred.doneUnsafe(state.failed, Effect.void);
       } else if (anyUnpack(any, RemoveTaskSchema)) {
         state.removed = true;
+      } else if (anyUnpack(any, EnableTaskSchema)) {
+        state.view.enabled = true;
       }
       return { _tag: "Accepted" };
     },
@@ -299,6 +302,8 @@ const racing = (task: ReturnType<typeof oneTimeTask>, write: (view: TaskView) =>
   let raced = false;
   const wire: TaskWire = {
     ...task.wire,
+    // A save waits for an enabled task's next run.
+    nextRunAt: async () => DateTime.formatIso(DateTime.makeUnsafe(NOW + 60_000)),
     list: async () => [
       create(TaskSummarySchema, { identity: task.state.view.identity!, threadId: "thread:old" }),
     ],
