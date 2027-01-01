@@ -464,7 +464,11 @@ describe("CursorAgentSdkProcessRunner", () => {
             env: { FAKE_WORKER_MODE: "echo-account" },
           }),
           protocolLoggerFor: () => undefined,
-        }).pipe(Effect.provideService(HostProcess.Environment, {}));
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            CURSOR_BACKEND_URL: "https://host.example",
+          }),
+        );
         const open = (apiKey: string, backendUrl?: string) =>
           runner.open({
             ...openInput,

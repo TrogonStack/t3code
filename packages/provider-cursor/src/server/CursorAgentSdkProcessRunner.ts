@@ -172,7 +172,8 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
       const env: NodeJS.ProcessEnv = {
         ...hostEnvironment,
         ...launch.env,
-        ...(backendUrl === undefined ? {} : { CURSOR_BACKEND_URL: backendUrl }),
+        // Undefined drops an inherited value, which the account may have cleared.
+        CURSOR_BACKEND_URL: backendUrl,
         ELECTRON_RUN_AS_NODE: "1",
       };
       const wrapped = yield* agentScope.wrap({
