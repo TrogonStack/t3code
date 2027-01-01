@@ -77,6 +77,23 @@ describe("Cursor usage limits", () => {
     }),
   );
 
+  it.effect("sends no credential to Cursor for an instance with its own backend", () =>
+    Effect.gen(function* () {
+      for (const credential of [{ CURSOR_API_KEY: "api-key" }, { CURSOR_AUTH_TOKEN: "token" }]) {
+        const limits = yield* readCursorUsageLimits(
+          {},
+          { ...credential, CURSOR_BACKEND_URL: "https://gateway.example/cursor" },
+        ).pipe(
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("must not send a credential to Cursor")),
+          ),
+        );
+        expect(limits.unavailable?.reason).toBe("unsupported");
+      }
+    }),
+  );
+
   it.effect("does not send an API key to a custom endpoint", () =>
     Effect.gen(function* () {
       for (const [apiEndpoint, environment] of [

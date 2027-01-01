@@ -27,6 +27,7 @@ import {
   type CursorAccountCache,
   type CursorCredentialSource,
 } from "./accountCache.ts";
+import { cursorBackendUrl } from "./apiKey.ts";
 import * as CursorAccountReader from "./CursorAccountReader.ts";
 import { readStoredCursorApiKey } from "./credentialStore.ts";
 
@@ -268,7 +269,11 @@ const make = Effect.gen(function* () {
 
   const scan: CursorUsageAccounts["Service"]["scan"] = Effect.fn("CursorUsageAccounts.scan")(
     function* ({ instances, windowStartMs, retentionCutoffMs, awaitRefresh }) {
-      const apiKeys = yield* Effect.forEach(instances, ({ instanceId, environment }) =>
+      // Account history comes from Cursor itself, which must not see another backend's key.
+      const cursorInstances = instances.filter(
+        ({ environment }) => cursorBackendUrl(environment) === undefined,
+      );
+      const apiKeys = yield* Effect.forEach(cursorInstances, ({ instanceId, environment }) =>
         environment.CURSOR_API_KEY?.trim()
           ? Effect.succeed(environment.CURSOR_API_KEY.trim())
           : readStoredCursorApiKey(instanceId).pipe(

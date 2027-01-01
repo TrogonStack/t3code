@@ -6,6 +6,11 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 export const DEFAULT_CURSOR_API_ENDPOINT = "https://api2.cursor.sh";
 
+/** The agent backend an instance set with the SDK's `CURSOR_BACKEND_URL`, if any. */
+export function cursorBackendUrl(environment: NodeJS.ProcessEnv): string | undefined {
+  return environment.CURSOR_BACKEND_URL?.trim().replace(/\/+$/, "") || undefined;
+}
+
 const ApiKeyExchange = Schema.Struct({ accessToken: Schema.NonEmptyString });
 
 /** Trades a user API key for the access token Cursor's RPCs accept, as `@cursor/sdk` does. */

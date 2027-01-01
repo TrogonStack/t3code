@@ -489,4 +489,82 @@ it.layer(layerTest)("CursorDriver", (it) => {
       });
     }),
   );
+
+  it.effect("keeps an instance with its own backend off Cursor's hosts and other instances", () =>
+    Effect.gen(function* () {
+      const requests: Array<string> = [];
+      const client = HttpClient.make((request) => {
+        requests.push(request.url);
+        const model = request.url.includes("/team-one/") ? "one" : "two";
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json(
+              request.url.endsWith("/v1/me")
+                ? { apiKeyName: "key", createdAt: "2026-01-01T00:00:00.000Z" }
+                : { items: [{ id: model, displayName: model }] },
+            ),
+          ),
+        );
+      });
+      const opened: Array<string | undefined> = [];
+      const runner = CursorAgentSdk.CursorAgentSdkRunner.of({
+        assertComplete: Effect.void,
+        open: (request) =>
+          Effect.sync(() => {
+            opened.push(request.backendUrl);
+            return {
+              agentId: "agent",
+              listMessages: Effect.succeed([]),
+              send: () => Effect.die("This test only opens a session"),
+              close: Effect.void,
+            };
+          }),
+      });
+      for (const team of ["team-one", "team-two"]) {
+        const instanceId = ProviderInstanceId.make(`cursor-${team}`);
+        const instance = yield* CursorDriver.create({
+          instanceId,
+          displayName: team,
+          enabled: true,
+          environment: [
+            { name: "CURSOR_API_KEY", value: "dummy", sensitive: true },
+            {
+              name: "CURSOR_BACKEND_URL",
+              value: `https://gateway.example/ai/${team}/`,
+              sensitive: false,
+            },
+          ],
+          config: CursorDriver.defaultConfig(),
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, client),
+          Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, runner),
+        );
+        const snapshot = yield* instance.snapshot.refresh;
+        expect(snapshot.models.map((model) => model.slug)).toEqual([team.slice(5)]);
+        yield* instance.snapshotForCwd!(process.cwd());
+        const threadId = ThreadId.make(`thread-${team}`);
+        const modelSelection = { instanceId, model: team.slice(5) };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const runtime = yield* instance.orchestrationAdapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(`session-${team}`),
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+      }
+      expect(opened).toEqual([
+        "https://gateway.example/ai/team-one",
+        "https://gateway.example/ai/team-two",
+      ]);
+      expect(requests.filter((url) => !url.startsWith("https://gateway.example/ai/team-"))).toEqual(
+        [],
+      );
+    }),
+  );
 });

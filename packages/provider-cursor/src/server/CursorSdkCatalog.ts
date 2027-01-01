@@ -1,6 +1,5 @@
 import type { SDKModel, SDKUser } from "@cursor/sdk";
 import * as Cache from "effect/Cache";
-import * as Config from "effect/Config";
 import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -108,17 +107,14 @@ const decodeApiError = Schema.decodeUnknownOption(ApiError);
 const decodeApiErrorEnvelope = Schema.decodeUnknownOption(ApiErrorEnvelope);
 const isCatalogError = Schema.is(CursorSdkCatalogError);
 
-const CURSOR_BACKEND_URL = "https://api.cursor.com";
+const DEFAULT_CATALOG_URL = "https://api.cursor.com";
 
 // Catalog discovery uses public HTTP routes so signed-in startup does not initialize the agent runtime.
-const makeLiveProbes = Effect.gen(function* () {
+const makeLiveProbes = Effect.fnUntraced(function* (backendUrl: string | undefined) {
   const client = yield* HttpClient.HttpClient;
-  const baseUrl = (yield* Config.String("CURSOR_BACKEND_URL").pipe(
-    Config.withDefault(CURSOR_BACKEND_URL),
-    Effect.orDie,
-  )).replace(/\/$/, "");
+  const baseUrl = backendUrl ?? DEFAULT_CATALOG_URL;
   const endpoint =
-    baseUrl === CURSOR_BACKEND_URL ? undefined : (URL.parse(baseUrl)?.origin ?? baseUrl);
+    baseUrl === DEFAULT_CATALOG_URL ? undefined : (URL.parse(baseUrl)?.origin ?? baseUrl);
   const request = Effect.fn("CursorSdkCatalog.request")(function* (apiKey: string, path: string) {
     const response = yield* client
       .execute(
@@ -198,10 +194,9 @@ export const makeCursorSdkCatalog = Effect.fn("CursorSdkCatalog.make")(function*
   });
 });
 
-export const layer = Layer.effect(
-  CursorSdkCatalog,
-  Effect.flatMap(makeLiveProbes, makeCursorSdkCatalog),
-);
+/** A new layer per call, so instances never share a model cache across backends. */
+export const layer = (backendUrl: string | undefined) =>
+  Layer.effect(CursorSdkCatalog, Effect.flatMap(makeLiveProbes(backendUrl), makeCursorSdkCatalog));
 
 export function layerTest(
   read: CursorSdkCatalog["Service"]["read"],

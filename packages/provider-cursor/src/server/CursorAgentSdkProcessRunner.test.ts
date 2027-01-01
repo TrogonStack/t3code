@@ -446,6 +446,92 @@ describe("CursorAgentSdkProcessRunner", () => {
       ).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.live("keeps one worker per backend URL and starts each with its own", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cursor-backend-test-" });
+        const log = path.join(dir, "frames.log");
+        const scriptPath = path.join(dir, "backend-worker.cjs");
+        yield* fs.writeFileString(
+          scriptPath,
+          `
+const fs = require("node:fs");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const req = JSON.parse(line);
+  const backend = process.env.CURSOR_BACKEND_URL ?? "default";
+  const key = req.apiKey ?? req.options?.apiKey;
+  if (key) fs.appendFileSync(process.env.FRAME_LOG, [req.type, key, backend].join(" ") + "\\n");
+  const result =
+    req.type === "open"
+      ? { agentId: "agent-" + req.id }
+      : req.type === "textGenerate"
+        ? { id: "run", requestId: "request", status: "finished", result: "ok" }
+        : null;
+  process.stdout.write(JSON.stringify({ type: "response", id: req.id, ok: true, result }) + "\\n");
+  if (req.type === "close") process.exit(0);
+});
+`,
+        );
+        const executable = yield* HostProcess.ExecutablePath;
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({
+            command: executable,
+            args: [scriptPath],
+            env: { FRAME_LOG: log },
+          }),
+          protocolLoggerFor: () => undefined,
+        }).pipe(Effect.provideService(HostProcess.Environment, {}));
+
+        const open = (apiKey: string, backendUrl?: string) =>
+          runner.open({
+            ...openInput,
+            options: { ...openInput.options, apiKey },
+            ...(backendUrl === undefined ? {} : { backendUrl }),
+          });
+        const first = "https://one.example/ai/sub/cursor/one";
+        const second = "https://two.example";
+        const a = yield* open("key-a", first);
+        const b = yield* open("key-b", second);
+        const plain = yield* open("key-plain");
+        const otherA = yield* open("key-a", first);
+        const otherPlain = yield* open("key-plain");
+        assert.equal(otherA.workerPid, a.workerPid);
+        assert.equal(otherPlain.workerPid, plain.workerPid);
+        assert.lengthOf(new Set([a.workerPid, b.workerPid, plain.workerPid]), 3);
+
+        const request = { prompt: "title", model: { id: "default" }, cwd: dir, stateRoot: dir };
+        yield* runner.textGenerate!({ ...request, apiKey: "key-b", backendUrl: second });
+        yield* Effect.scoped(
+          runner.prewarmWorkspace!({
+            backendUrl: first,
+            options: { ...openInput.options, apiKey: "key-a" },
+          }),
+        );
+
+        yield* a.close;
+        yield* otherA.close;
+        assert.isTrue(b.isAlive?.());
+        assert.isTrue(plain.isAlive?.());
+        const reopened = yield* open("key-a", first);
+        assert.notEqual(reopened.workerPid, a.workerPid);
+
+        const frames = new Set((yield* fs.readFileString(log)).trim().split("\n"));
+        assert.deepEqual(
+          [...frames].toSorted(),
+          [
+            `open key-a ${first}`,
+            `open key-b ${second}`,
+            "open key-plain default",
+            `prewarmWorkspace key-a ${first}`,
+            `textGenerate key-b ${second}`,
+          ].toSorted(),
+        );
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.live("forwards cancel and runs textGenerate in a disposable child process", () =>
     Effect.scoped(
       Effect.gen(function* () {
