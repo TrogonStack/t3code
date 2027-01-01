@@ -38,7 +38,7 @@ import {
   makeProviderSnapshotSettingsSource,
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
-import { DEFAULT_CURSOR_API_ENDPOINT } from "./apiKey.ts";
+import { cursorBackendUrl, DEFAULT_CURSOR_API_ENDPOINT } from "./apiKey.ts";
 import { readCursorEnabledPlugins } from "./enabledPlugins.ts";
 import { probeCursorSkills } from "./skills.ts";
 import { makeCursorAuth } from "./auth.ts";
@@ -55,6 +55,29 @@ const MAINTENANCE_CAPABILITIES = makeManualOnlyProviderMaintenanceCapabilities({
   provider: DRIVER_KIND,
   packageName: null,
 });
+
+function withBackendUrl(
+  runner: CursorAgentSdk.CursorAgentSdkRunner["Service"],
+  backendUrl: string,
+): CursorAgentSdk.CursorAgentSdkRunner["Service"] {
+  const { textGenerate, prewarmWorkspace } = runner;
+  return {
+    ...runner,
+    open: (input) => runner.open({ ...input, backendUrl }),
+    ...(textGenerate === undefined
+      ? {}
+      : {
+          textGenerate: (input: CursorAgentSdk.CursorAgentSdkTextGenerateInput) =>
+            textGenerate({ ...input, backendUrl }),
+        }),
+    ...(prewarmWorkspace === undefined
+      ? {}
+      : {
+          prewarmWorkspace: (input: CursorAgentSdk.CursorAgentSdkPrewarmInput) =>
+            prewarmWorkspace({ ...input, backendUrl }),
+        }),
+  };
+}
 
 export type CursorDriverEnv =
   | CursorAdapterDriverEnv
@@ -81,7 +104,7 @@ export const CursorDriver: ProviderDriver<
     kind: "scan",
     provider: "cursor",
     rateModel: cursorRateModel,
-    historyEnvironment: () => ["CURSOR_API_KEY"],
+    historyEnvironment: () => ["CURSOR_API_KEY", "CURSOR_BACKEND_URL"],
     scan: ({ instances, windowStartMs, retentionCutoffMs, awaitRefresh }) =>
       CursorUsageAccounts.CursorUsageAccounts.pipe(
         Effect.flatMap((accounts) =>
@@ -106,8 +129,11 @@ export const CursorDriver: ProviderDriver<
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const httpClient = yield* HttpClient.HttpClient;
-    const sdkRunner = yield* CursorAgentSdk.CursorAgentSdkRunner;
+    const baseRunner = yield* CursorAgentSdk.CursorAgentSdkRunner;
     const processEnv = yield* mergeProviderInstanceEnvironment(environment);
+    const backendUrl = cursorBackendUrl(processEnv);
+    const sdkRunner =
+      backendUrl === undefined ? baseRunner : withBackendUrl(baseRunner, backendUrl);
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
       instanceId,
@@ -165,7 +191,8 @@ export const CursorDriver: ProviderDriver<
     });
     const endpoint = config.apiEndpoint?.trim() || processEnv.CURSOR_API_ENDPOINT?.trim();
     const [enabledPlugins, invalidatePlugins] = yield* Effect.cachedInvalidateWithTTL(
-      endpoint && endpoint.replace(/\/$/, "") !== DEFAULT_CURSOR_API_ENDPOINT
+      backendUrl !== undefined ||
+        (endpoint && endpoint.replace(/\/$/, "") !== DEFAULT_CURSOR_API_ENDPOINT)
         ? Effect.succeed([])
         : auth.requireApiKey.pipe(
             Effect.flatMap(readCursorEnabledPlugins),
@@ -269,6 +296,7 @@ export const CursorDriver: ProviderDriver<
       ),
     });
 
+    const catalogLayer = CursorSdkCatalog.layer(backendUrl);
     const checkProvider = auth.readApiKey.pipe(
       Effect.orElseSucceed(() => undefined),
       Effect.flatMap((apiKey) =>
@@ -326,7 +354,7 @@ export const CursorDriver: ProviderDriver<
           }),
         ),
       ),
-      Effect.provide(CursorSdkCatalog.layer),
+      Effect.provide(catalogLayer),
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
 

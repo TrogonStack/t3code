@@ -32,6 +32,12 @@ const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity 
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const req = JSON.parse(line);
+  if (mode === "echo-account" && (req.type === "open" || req.type === "textGenerate")) {
+    const account = (req.apiKey ?? req.options.apiKey) + " " + (process.env.CURSOR_BACKEND_URL ?? "default");
+    const result = req.type === "open" ? { agentId: account } : { id: "run", requestId: "req", status: "finished", result: account };
+    send({ type: "response", id: req.id, ok: true, result });
+    return;
+  }
   if (req.type === "open") {
     if (mode === "config-error") {
       send({
@@ -444,6 +450,57 @@ describe("CursorAgentSdkProcessRunner", () => {
           yield* session.close;
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("never sends an account's key to another account's endpoint", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({
+            command: executable,
+            args: [scriptPath],
+            env: { FAKE_WORKER_MODE: "echo-account" },
+          }),
+          protocolLoggerFor: () => undefined,
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            CURSOR_BACKEND_URL: "https://host.example",
+          }),
+        );
+        const open = (apiKey: string, backendUrl?: string) =>
+          runner.open({
+            ...openInput,
+            options: { ...openInput.options, apiKey },
+            ...(backendUrl === undefined ? {} : { backendUrl }),
+          });
+        const gateway = "https://gateway.example/cursor/team";
+
+        const plain = yield* open("plain-key");
+        const routed = yield* open("gateway-key", gateway);
+        assert.equal(plain.agentId, "plain-key default");
+        assert.equal(routed.agentId, `gateway-key ${gateway}`);
+        assert.notEqual(routed.workerPid, plain.workerPid);
+
+        const sameEndpoint = yield* open("gateway-key", gateway);
+        assert.equal(sameEndpoint.workerPid, routed.workerPid);
+
+        const text = yield* runner.textGenerate!({
+          prompt: "title",
+          model: { id: "default" },
+          cwd: ".",
+          stateRoot: ".",
+          apiKey: "gateway-key",
+          backendUrl: gateway,
+        });
+        assert.equal(text.result, `gateway-key ${gateway}`);
+
+        yield* routed.close;
+        yield* sameEndpoint.close;
+        assert.isTrue(plain.isAlive?.());
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.live("forwards cancel and runs textGenerate in a disposable child process", () =>

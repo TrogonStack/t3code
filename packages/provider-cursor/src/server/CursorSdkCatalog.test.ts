@@ -92,7 +92,7 @@ describe("CursorSdkCatalog", () => {
         });
         const catalog = yield* CursorSdkCatalog.CursorSdkCatalog.pipe(
           Effect.provide(
-            CursorSdkCatalog.layer.pipe(
+            CursorSdkCatalog.layer(undefined).pipe(
               Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
             ),
           ),

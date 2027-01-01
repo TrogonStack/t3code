@@ -121,6 +121,8 @@ function sdkErrorReason(cause: unknown): string | undefined {
 export const isCursorAgentSdkRunnerError = Schema.is(CursorAgentSdkRunnerError);
 
 export interface CursorAgentSdkOpenInput {
+  /** Selects the worker process, because the SDK reads its backend once per process. */
+  readonly backendUrl?: string;
   readonly operation: "create" | "resume";
   readonly agentId?: string;
   readonly storeCwd?: string;
@@ -132,6 +134,7 @@ export interface CursorAgentSdkOpenInput {
 }
 
 export interface CursorAgentSdkPrewarmInput {
+  readonly backendUrl?: string;
   readonly options: CursorAgentSdkOpenInput["options"];
 }
 
@@ -225,6 +228,7 @@ export interface CursorAgentSdkSession {
 }
 
 export interface CursorAgentSdkTextGenerateInput {
+  readonly backendUrl?: string;
   readonly prompt: string;
   readonly apiKey: string;
   readonly model: NonNullable<AgentOptions["model"]>;

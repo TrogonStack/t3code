@@ -1212,6 +1212,7 @@ export const make = Effect.gen(function* () {
   const SAFE_USAGE_ENV_KEYS = new Set([
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
+    "CURSOR_BACKEND_URL",
     "COPILOT_HOME",
     "HOME",
     "USERPROFILE",

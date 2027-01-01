@@ -1786,6 +1786,30 @@ describe("UsageService", () => {
     }),
   );
 
+  it.effect("does not read Cursor account usage with the key of another backend", () =>
+    Effect.gen(function* () {
+      const { settings, home } = yield* setup;
+      const cursor = makeFakeCursor();
+      yield* Effect.gen(function* () {
+        const service = yield* makeWithCursor(cursor.read);
+        yield* service.readSummary({ ...WINDOW, awaitRefresh: true });
+      }).pipe(
+        Effect.provide(
+          layerService({
+            prefix: "usage-service-cursor-backend",
+            home,
+            settings: withDefaultInstances(settings, "cursor"),
+            environment: {
+              CURSOR_API_KEY: "gateway-key",
+              CURSOR_BACKEND_URL: "https://gateway.example",
+            },
+          }),
+        ),
+      );
+      assert.deepStrictEqual(cursor.state.credentials, []);
+    }),
+  );
+
   it.effect(
     "does not restore saved Cursor usage after the API key becomes an unresolved secret",
     () =>
